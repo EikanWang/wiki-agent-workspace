@@ -109,7 +109,7 @@ export const missionPath = (store: string, project: string, id: string) => `${mi
    workspace asks first, and leaving Studio keeps it mounted (hidden) while they exist. One project's panel is open at
    a time. */
 /** What has unsaved edits: "draft" (the templates and forces), "launch" (a mission being prepared), … */
-export type DirtyKey = "draft" | "launch";
+export type DirtyKey = "draft" | "launch" | "ideas";
 const dirty = new Set<DirtyKey>();
 /** Report whether `key` has unsaved edits; the owner clears it when the edits are saved, reset or unmounted. */
 export const setForceDirty = (d: boolean, key: DirtyKey = "draft") => { if (d) dirty.add(key); else dirty.delete(key); };
@@ -121,7 +121,8 @@ export const clearForceDirty = () => dirty.clear();
     state: they are only gone once the panel unmounts (a navigation that then fails asks again next time). */
 export async function confirmLeaveForces(what = "Opening another project"): Promise<boolean> {
   if (!dirty.size) return true;
-  const parts = [dirty.has("draft") ? "changes to the task forces" : "", dirty.has("launch") ? "a mission being prepared" : ""].filter(Boolean).join(" and ");
+  const parts = [dirty.has("draft") ? "changes to the task forces" : "", dirty.has("launch") ? "a mission being prepared" : "",
+    dirty.has("ideas") ? "an unsent message or mission draft edits" : ""].filter(Boolean).join(" and ");
   return confirmAction({ title: "Discard unsaved task force changes?", confirmLabel: "Discard changes",
     message: `The Task Forces of this project have ${parts || "changes"} that are not saved. ${what} discards them.` });
 }

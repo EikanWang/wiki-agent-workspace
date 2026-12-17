@@ -2613,6 +2613,35 @@ so you can follow the handoffs without a model account. To perform real work, us
 configured provider and model, or select your own frozen workflows. Live models require **Live model calls**
 under **Runs & history → Launch**. Your provider's normal settings and usage charges apply.
 
+**Discuss an idea before launch.** Each project has its own teams, conversations and missions. Save a team,
+then open **Task Forces → Designer → Discuss an idea**. Choose the team and an available agent CLI, model and
+reasoning level. Even with the local example team, discussion uses your chosen CLI and may incur provider charges.
+
+1. Start a conversation. Describe your goal and use **Send** to refine the scope. For example, ask how to export
+   a report, then agree on CSV with headers and a separate user guide. You can reopen the conversation later.
+2. Choose **Draft missions**. You can include a final instruction such as “Make the export and guide separate
+   missions.” The agent can propose one to eight missions. No team workflow starts at this step.
+3. Review each objective, worker assignment, dependency and acceptance criterion. Dependencies apply within a
+   mission. Save any edits, then choose **Launch mission** and confirm for each mission you want to start.
+   The team uses your saved graph directly. Open the launched mission to follow progress; other drafts can wait.
+4. To revise the scope, continue the conversation and draft again. Confirming replaces all unlaunched drafts
+   in that conversation, including local edits. The conversation and launched missions stay available. If the
+   project's task force catalog changes, draft again against the saved team before launching.
+
+**Delete conversation** removes the messages and drafts after confirmation. Missions you already launched
+remain in the project's mission history. Each project can keep up to 200 conversations. Start a new conversation
+after 100 exchanges or 64 launched drafts. For long discussions, restate essential decisions in the final request:
+the agent receives a limited selection of earlier messages and draft details.
+
+**If another window edits the same draft**, compare its saved version with your changes. **Use the saved version**
+discards your local edits. **Keep my edits** lets you save your whole draft over the other version. If the other
+window has launched or replaced the draft, copy any local edits you want to reuse before leaving the project.
+Unsent messages and unsaved edits are local to the open page. Save or copy them before reloading.
+
+**Edit a worker's workflow.** Select the worker template and choose **Open workflow in Designer**. This opens the
+workflow's editable design. Validate, save and freeze a new revision. Return to the template, choose the new
+revision and save the team. Existing missions keep their original revisions.
+
 **Create your own team.**
 
 1. In the project's **Library**, create and freeze a Role such as *Grade 6 engineer*. In the project Designer,

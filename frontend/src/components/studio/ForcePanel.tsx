@@ -14,13 +14,14 @@ import {
   STALE_GENERATION, clearForceDirty, forceDirty, forcePath, missionPath, missionsPath,
 } from "./forceApi";
 import { ForceDesigner } from "./ForceDesigner";
+import { ForceIdeas } from "./ForceIdeas";
 import { ForceBoard } from "./ForceBoard";
 import { ForceInsights } from "./ForceInsights";
 import "./ForcePanel.css";
 
 type Tab = "design" | "board" | "insights";
 const TABS: { id: Tab; label: string; hint: string }[] = [
-  { id: "design", label: "Designer", hint: "Templates, pools and the organisation of each force; launch a mission" },
+  { id: "design", label: "Designer", hint: "Build a team, discuss an idea or launch a mission" },
   { id: "board", label: "Board", hint: "Missions, their tasks and what each worker did" },
   { id: "insights", label: "Insights", hint: "How missions and workers went over time" },
 ];
@@ -55,13 +56,14 @@ function useSerial() {
 
 const summaryOf = (m: Mission): Summary => ({ id: m.id, objective: m.objective, status: m.status, created: m.created, updated: m.updated, forceName: m.snapshot.force.name });
 
-export function ForcePanel({ store, project, shown, revisions, onChanged, onOpenRun, onCancelRun }: {
+export function ForcePanel({ store, project, shown, revisions, onChanged, onOpenRun, onCancelRun, onOpenWorkflow }: {
   store: string; project: string; shown: boolean;
   /** changes whenever the project's components or their revisions change (the roles and workflows are read again) */
   revisions: string;
   /** the project's components changed (the starter made roles and workflows) */
   onChanged: () => void;
   onOpenRun: (run: string) => void;
+  onOpenWorkflow: (revision: string) => void;
   /** forget a run being looked up for onOpenRun (the user went elsewhere in the panel) */
   onCancelRun: () => void;
 }) {
@@ -300,7 +302,12 @@ export function ForcePanel({ store, project, shown, revisions, onChanged, onOpen
           <button className="btn primary" onClick={() => { setLoadError(null); void loadCatalog(true); void loadMissions(true); }} data-testid="as-force-load-retry">Try again</button>
         </> : <span>Opening task forces…</span>}
       </div> : <div className="as-forces-body">
-        <div id="as-force-pane-design" role="tabpanel" aria-labelledby="as-force-tab-design" className="as-forces-pane" hidden={tab !== "design"}><ForceDesigner {...props} /></div>
+        <div id="as-force-pane-design" role="tabpanel" aria-labelledby="as-force-tab-design" className="as-forces-pane" hidden={tab !== "design"}>
+          <ForceDesigner {...props} openWorkflow={onOpenWorkflow} ideas={(selected, initial, dirty) => (
+            <ForceIdeas base={base} catalog={props.catalog} active={shown && tab === "design" && selected} initialForceId={initial ?? undefined}
+              teamDirty={dirty} openMission={openMission} refreshMissions={loadMissions} reloadCatalog={reloadAll} />
+          )} />
+        </div>
         <div id="as-force-pane-board" role="tabpanel" aria-labelledby="as-force-tab-board" className="as-forces-pane" hidden={tab !== "board"}><ForceBoard {...props} /></div>
         <div id="as-force-pane-insights" role="tabpanel" aria-labelledby="as-force-tab-insights" className="as-forces-pane" hidden={tab !== "insights"}>
           {/* kept once opened (its own edits survive); it reads afresh each time it becomes active */}

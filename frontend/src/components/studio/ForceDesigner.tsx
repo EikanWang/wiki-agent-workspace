@@ -280,14 +280,18 @@ function Num({ value, onChange, label, test, min, max }: { value: number; onChan
     onChange={(e) => onChange(e.target.value === "" ? NaN : Number(e.target.value))} />;
 }
 
-type Tab = "library" | "forces" | "launch";
+type Tab = "library" | "forces" | "ideas" | "launch";
 const emptyTemplate = (id: string, c: Catalog): Template => ({ id, name: "New worker", role: c.roles[0]?.revision ?? "", workflow: c.workflows[0]?.revision ?? "", instructions: "", workspace: "scratch" });
 
-export function ForceDesigner({ catalog, missions, busy, save, launch, openMission, starter }: ForceProps) {
+export function ForceDesigner({ catalog, missions, busy, save, launch, openMission, starter, ideas, openWorkflow }: ForceProps & {
+  ideas: (active: boolean, selected: string | null, dirty: boolean) => React.ReactNode;
+  openWorkflow: (revision: string) => void;
+}) {
   const [draft, setDraft] = useState<Draft>(() => draftOf(catalog));
   const [base, setBase] = useState<Catalog>(catalog);
   const [conflict, setConflict] = useState(false);
   const [tab, setTab] = useState<Tab>(catalog.forces.length ? "forces" : "library");
+  const [ideasSeen, setIdeasSeen] = useState(false);
   const [selT, setSelT] = useState<string | null>(catalog.templates[0]?.id ?? null);
   const [selF, setSelF] = useState<string | null>(catalog.forces[0]?.id ?? null);
   const [selP, setSelP] = useState<string | null>(null);
@@ -361,13 +365,13 @@ export function ForceDesigner({ catalog, missions, busy, save, launch, openMissi
     ...f.pools.filter((p) => p.template === tid || Object.values(p.overrides ?? {}).includes(tid)).map((p) => `${f.name}: ${p.name}`),
   ]);
 
-  const tabs: [Tab, string][] = [["library", `Worker templates (${draft.templates.length})`], ["forces", `Task forces (${draft.forces.length})`], ["launch", "Launch a mission"]];
+  const tabs: [Tab, string][] = [["library", `Worker templates (${draft.templates.length})`], ["forces", `Task forces (${draft.forces.length})`], ["ideas", "Discuss an idea"], ["launch", "Launch a mission"]];
   return (
     <div className="tf-designer" data-testid="tf-designer">
       <div className="tf-bar">
         <div className="tf-tabs" role="tablist" aria-label="Task force designer">
           {tabs.map(([k, l]) => (
-            <button key={k} type="button" role="tab" aria-selected={tab === k} className={`btn small toggle${tab === k ? " on" : ""}`} onClick={() => setTab(k)} data-testid={`tf-tab-${k}`}>{l}</button>
+            <button key={k} type="button" role="tab" aria-selected={tab === k} className={`btn small toggle${tab === k ? " on" : ""}`} onClick={() => { if (k === "ideas") setIdeasSeen(true); setTab(k); }} data-testid={`tf-tab-${k}`}>{l}</button>
           ))}
         </div>
         <span className="spacer" />
@@ -392,12 +396,13 @@ export function ForceDesigner({ catalog, missions, busy, save, launch, openMissi
       }, "The example team is ready.")} />
       {tab === "library" && (
         <Library draft={draft} catalog={catalog} issues={issues} sel={selT} setSel={setSelT} updT={updT} setTemplates={setTemplates} setForces={setForces}
-          usesOf={usesOf} disabled={disabled} forceId={selF} setMsg={setMsg} />
+          usesOf={usesOf} disabled={disabled} forceId={selF} setMsg={setMsg} openWorkflow={openWorkflow} />
       )}
       {tab === "forces" && (
         <Forces draft={draft} catalog={catalog} issues={issues} sel={selF} setSel={(id) => { setSelF(id); setSelP(null); }} selP={selP} setSelP={setSelP}
           updF={updF} setForces={setForces} tName={tName} disabled={disabled} setMsg={setMsg} />
       )}
+      {ideasSeen && <div hidden={tab !== "ideas"} data-testid="tf-ideas-pane">{ideas(tab === "ideas", selF, dirty || conflict || disabled)}</div>}
       {/* always mounted: the launch being written survives the other tabs */}
       <div hidden={tab !== "launch"} data-testid="tf-launch-pane">
         <Launch catalog={catalog} draft={draft} missions={missions} disabled={disabled} initial={selF} openMission={openMission} save={doSave} canSave={dirty && !conflict}
@@ -439,11 +444,12 @@ function Starter({ compact, blocked, disabled, start }: { compact: boolean; bloc
 }
 
 interface LibraryProps {
+  openWorkflow: (revision: string) => void;
   draft: Draft; catalog: Catalog; issues: Issue[]; sel: string | null; setSel: (id: string | null) => void; updT: (id: string, p: Partial<Template>) => void;
   setTemplates: (f: (l: Template[]) => Template[]) => void; setForces: (f: (l: Force[]) => Force[]) => void; usesOf: (id: string) => string[];
   disabled: boolean; forceId: string | null; setMsg: (m: Msg) => void;
 }
-function Library({ draft, catalog, issues, sel, setSel, updT, setTemplates, setForces, usesOf, disabled, forceId, setMsg }: LibraryProps) {
+function Library({ draft, catalog, issues, sel, setSel, updT, setTemplates, setForces, usesOf, disabled, forceId, setMsg, openWorkflow }: LibraryProps) {
   const t = draft.templates.find((x) => x.id === sel) ?? null;
   const [dup, setDup] = useState<{ roles: string[]; workflows: string[]; addTo: string } | null>(null);
   useEffect(() => setDup(null), [sel]);
@@ -504,7 +510,9 @@ function Library({ draft, catalog, issues, sel, setSel, updT, setTemplates, setF
           <div className="tf-row">
             <label className="tf-field"><span>Role</span><ChoiceSelect choices={catalog.roles} value={t.role} onChange={(v) => updT(t.id, { role: v })} label="Role" test="tf-template-role" /><Err list={issues} path={`templates.${t.id}.role`} /></label>
             <label className="tf-field"><span>Workflow</span><ChoiceSelect choices={catalog.workflows} value={t.workflow} onChange={(v) => updT(t.id, { workflow: v })} label="Workflow" test="tf-template-workflow" /><Err list={issues} path={`templates.${t.id}.workflow`} /></label>
+            <button type="button" className="btn small" disabled={!t.workflow || disabled} data-testid="tf-template-open" onClick={() => openWorkflow(t.workflow)}>Open workflow in Designer</button>
           </div>
+          <span className="small muted">Edit the workflow draft in Designer. Freeze a revision, then select it here and save to use it in future missions.</span>
           <p className="small muted">The workflow keeps its pinned models, policy and Skills; the worker gets the role's title and these instructions with each task.</p>
           <label className="tf-field"><span>Instructions <span className="muted small">({t.instructions.length}/{LIMITS.instructions})</span></span>
             <textarea rows={6} value={t.instructions} onChange={(e) => updT(t.id, { instructions: e.target.value })} data-testid="tf-template-instructions" placeholder="How this worker works: conventions, what to check before submitting, how to report." />
@@ -899,27 +907,15 @@ function Launch({ catalog, draft, missions, disabled, initial, openMission, save
   // the hand-written graph, not sent, is kept)
   const [kept, setKept] = useState<null | "edited" | "manual">(null);
   const ok = !!force && objective.trim().length > 0 && !stale && (mode === "plan" || (!planIssues.length && !editingJson));
-  const editTasks = (f: (l: Spec[]) => Spec[]) => { setKept(null); setTasks(f); };
-  const updTask = (i: number, patch: Partial<Spec>) => editTasks((l) => l.map((t, n) => (n === i ? { ...t, ...patch } : t)));
-  const addTask = () => editTasks((l) => [...l, emptySpec(slug(`task-${l.length + 1}`, l.map((t) => t.id), "task"), force?.pools[0]?.id ?? "")]);
+  const editTasks = (next: Spec[]) => { setKept(null); setTasks(next); };
   const chooseManual = () => {
     setMode("manual");
     if (tasks.length) return;
     const first = [emptySpec("task-1", force?.pools[0]?.id ?? "")];
     setTasks(first); setAuto(canonical(first));
   };
-  const removeTask = (i: number) => editTasks((l) => {
-    const gone = l[i].id;
-    return l.filter((_, n) => n !== i).map((t) => ({ ...t, dependsOn: t.dependsOn.filter((d) => d !== gone) }));
-  });
-  /** Give task `i` a new id (checked by its field); the tasks depending on it follow when its old id named only it. */
-  const renameTask = (i: number, id: string) => editTasks((l) => {
-    const old = l[i].id;
-    const unique = l.filter((t) => t.id === old).length === 1;
-    return l.map((t, n) => (n === i ? { ...t, id } : unique ? { ...t, dependsOn: t.dependsOn.map((d) => (d === old ? id : d)) } : t));
-  });
   const applyJson = () => {
-    try { const next = parsePlan(json ?? ""); editTasks(() => next); setJson(null); setJsonErr(null); }
+    try { editTasks(parsePlan(json ?? "")); setJson(null); setJsonErr(null); }
     catch (e) { setJsonErr(e instanceof Error ? e.message : String(e)); }
   };
   const go = async () => {
@@ -969,12 +965,9 @@ function Launch({ catalog, draft, missions, disabled, initial, openMission, save
           {mode === "plan" && manualWork && <span className="small warn" data-testid="tf-launch-manual-unused">Your hand-written task graph{json !== null ? " (with JSON not used yet)" : ""} is kept but not sent while the manager plans; choose "I write the task graph" to launch it.</span>}
         </fieldset>
         {mode === "manual" && force && (
-          <section className="tf-plan" aria-label="Task graph" data-testid="tf-plan">
-            <div className="tf-row">
-              <button type="button" className="btn small" onClick={addTask} disabled={tasks.length >= force.maxTasks} data-testid="tf-plan-add">+ Task</button>
-              <button type="button" className="btn small" onClick={() => { setJson(JSON.stringify({ tasks }, null, 2)); setJsonErr(null); }} disabled={json !== null} aria-expanded={json !== null} data-testid="tf-plan-json">Edit as JSON</button>
-              <span className="small muted">{tasks.length}/{force.maxTasks} tasks</span>
-            </div>
+          <PlanEditor force={force} tasks={tasks} onChange={editTasks} issues={planIssues} tools={
+            <button type="button" className="btn small" onClick={() => { setJson(JSON.stringify({ tasks }, null, 2)); setJsonErr(null); }} disabled={json !== null} aria-expanded={json !== null} data-testid="tf-plan-json">Edit as JSON</button>
+          }>
             {json !== null && (
               <div className="tf-field">
                 <textarea rows={10} className="mono small" value={json} onChange={(e) => { setJson(e.target.value); setKept(null); }} aria-label="Task graph as JSON" data-testid="tf-plan-json-text" />
@@ -986,46 +979,7 @@ function Launch({ catalog, draft, missions, disabled, initial, openMission, save
                 </div>
               </div>
             )}
-            <Err list={planIssues} path="tasks" />
-            <ol className="tf-tasks">
-              {tasks.map((t, i) => {
-                const pool = force.pools.find((p) => p.id === t.pool);
-                return (
-                  <li key={i} className="tf-task" data-testid="tf-plan-task">
-                    <div className="tf-row">
-                      <label className="tf-field"><span>Id</span><IdInput value={t.id} taken={(id) => tasks.some((x, n) => n !== i && x.id === id)} onCommit={(id) => renameTask(i, id)} what="task" test="tf-plan-id" /><Err list={planIssues} path={`tasks.${i}.id`} /></label>
-                      <label className="tf-field"><span>Pool</span>
-                        <select value={t.pool} onChange={(e) => updTask(i, { pool: e.target.value, worker: undefined })} data-testid="tf-plan-pool">
-                          <option value="">choose…</option>
-                          {force.pools.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-                        </select>
-                        <Err list={planIssues} path={`tasks.${i}.pool`} />
-                      </label>
-                      <label className="tf-field"><span>Worker</span>
-                        <select value={t.worker ?? ""} onChange={(e) => updTask(i, { worker: e.target.value || undefined })} data-testid="tf-plan-worker" disabled={!pool}>
-                          <option value="">any free slot</option>
-                          {pool && slotIds(pool).map((s) => <option key={s} value={s}>{s}</option>)}
-                        </select>
-                        <Err list={planIssues} path={`tasks.${i}.worker`} />
-                      </label>
-                      <button type="button" className="btn small danger tf-task-remove" onClick={() => removeTask(i)} aria-label={`Remove task ${t.id}`} data-testid="tf-plan-remove">✕</button>
-                    </div>
-                    <label className="tf-field"><span>What to do</span><textarea rows={2} value={t.title} maxLength={LIMITS.title} onChange={(e) => updTask(i, { title: e.target.value })} data-testid="tf-plan-title" /><Err list={planIssues} path={`tasks.${i}.title`} /></label>
-                    <label className="tf-field"><span>Acceptance criteria</span><textarea rows={2} value={t.criteria} maxLength={LIMITS.criteria} onChange={(e) => updTask(i, { criteria: e.target.value })} data-testid="tf-plan-criteria" /></label>
-                    {tasks.length > 1 && (
-                      <fieldset className="tf-deps"><legend className="small">Depends on</legend>
-                        {tasks.filter((_, n) => n !== i).map((d) => (
-                          <label key={d.id} className="tf-check small"><input type="checkbox" checked={t.dependsOn.includes(d.id)} data-testid="tf-plan-dep" data-dep={d.id}
-                            onChange={(e) => updTask(i, { dependsOn: e.target.checked ? [...t.dependsOn, d.id] : t.dependsOn.filter((x) => x !== d.id) })} /> {d.id || "(no id)"}</label>
-                        ))}
-                        <Err list={planIssues} path={`tasks.${i}.dependsOn`} />
-                      </fieldset>
-                    )}
-                  </li>
-                );
-              })}
-            </ol>
-          </section>
+          </PlanEditor>
         )}
         <div className="tf-row">
           <button type="button" className="btn primary" onClick={() => void go()} disabled={disabled || !ok} data-testid="tf-launch-go">Launch mission</button>
@@ -1051,5 +1005,71 @@ function Launch({ catalog, draft, missions, disabled, initial, openMission, save
         </aside>
       )}
     </div>
+  );
+}
+
+/** Manual launches and agent proposals use the same editable task graph. */
+export function PlanEditor({ force, tasks, onChange, issues: planIssues = validatePlan(tasks, force), tools, children }: {
+  force: Force; tasks: Spec[]; onChange: (next: Spec[]) => void; issues?: Issue[]; tools?: React.ReactNode; children?: React.ReactNode;
+}) {
+  const updTask = (i: number, patch: Partial<Spec>) => onChange(tasks.map((t, n) => n === i ? { ...t, ...patch } : t));
+  const addTask = () => onChange([...tasks, emptySpec(slug(`task-${tasks.length + 1}`, tasks.map((t) => t.id), "task"), force.pools[0]?.id ?? "")]);
+  const removeTask = (i: number) => {
+    const gone = tasks[i].id;
+    onChange(tasks.filter((_, n) => n !== i).map((t) => ({ ...t, dependsOn: t.dependsOn.filter((d) => d !== gone) })));
+  };
+  const renameTask = (i: number, id: string) => {
+    const old = tasks[i].id;
+    const unique = tasks.filter((t) => t.id === old).length === 1;
+    onChange(tasks.map((t, n) => (n === i ? { ...t, id } : unique ? { ...t, dependsOn: t.dependsOn.map((d) => (d === old ? id : d)) } : t)));
+  };
+  return (
+          <section className="tf-plan" aria-label="Task graph" data-testid="tf-plan">
+            <div className="tf-row">
+              <button type="button" className="btn small" onClick={addTask} disabled={tasks.length >= force.maxTasks} data-testid="tf-plan-add">+ Task</button>
+              {tools}
+              <span className="small muted">{tasks.length}/{force.maxTasks} tasks</span>
+            </div>
+            {children}
+            <Err list={planIssues} path="tasks" />
+            <ol className="tf-tasks">
+              {tasks.map((t, i) => {
+                const pool = force.pools.find((p) => p.id === t.pool);
+                return (
+                  <li key={i} className="tf-task" data-testid="tf-plan-task">
+                    <div className="tf-row">
+                      <label className="tf-field"><span>Id</span><IdInput value={t.id} taken={(id) => tasks.some((x, n) => n !== i && x.id === id)} onCommit={(id) => renameTask(i, id)} what="task" test="tf-plan-id" /><Err list={planIssues} path={`tasks.${i}.id`} /></label>
+                      <label className="tf-field"><span>Pool</span>
+                        <select value={t.pool} onChange={(e) => updTask(i, { pool: e.target.value, worker: undefined })} data-testid="tf-plan-pool">
+                          <option value="">choose…</option>
+                          {force.pools.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                        </select>
+                        <Err list={planIssues} path={`tasks.${i}.pool`} />
+                      </label>
+                      <label className="tf-field"><span>Worker</span>
+                        <select value={t.worker ?? ""} onChange={(e) => updTask(i, { worker: e.target.value || undefined })} data-testid="tf-plan-worker" disabled={!pool}>
+                          <option value="">any free slot</option>
+                          {pool && slotIds(pool).map((s) => <option key={s} value={s}>{s}</option>)}
+                        </select>
+                        <Err list={planIssues} path={`tasks.${i}.worker`} />
+                      </label>
+                      <button type="button" className="btn small danger tf-task-remove" onClick={() => removeTask(i)} aria-label={`Remove task ${t.id}`} data-testid="tf-plan-remove">✕</button>
+                    </div>
+                    <label className="tf-field"><span>What to do</span><textarea rows={2} value={t.title} maxLength={LIMITS.title} onChange={(e) => updTask(i, { title: e.target.value })} data-testid="tf-plan-title" /><Err list={planIssues} path={`tasks.${i}.title`} /></label>
+                    <label className="tf-field"><span>Acceptance criteria</span><textarea rows={2} value={t.criteria} maxLength={LIMITS.criteria} onChange={(e) => updTask(i, { criteria: e.target.value })} data-testid="tf-plan-criteria" /><Err list={planIssues} path={`tasks.${i}.criteria`} /></label>
+                    {tasks.length > 1 && (
+                      <fieldset className="tf-deps"><legend className="small">Depends on</legend>
+                        {tasks.filter((_, n) => n !== i).map((d) => (
+                          <label key={d.id} className="tf-check small"><input type="checkbox" checked={t.dependsOn.includes(d.id)} data-testid="tf-plan-dep" data-dep={d.id}
+                            onChange={(e) => updTask(i, { dependsOn: e.target.checked ? [...t.dependsOn, d.id] : t.dependsOn.filter((x) => x !== d.id) })} /> {d.id || "(no id)"}</label>
+                        ))}
+                      </fieldset>
+                    )}
+                    <Err list={planIssues} path={`tasks.${i}.dependsOn`} />
+                  </li>
+                );
+              })}
+            </ol>
+          </section>
   );
 }

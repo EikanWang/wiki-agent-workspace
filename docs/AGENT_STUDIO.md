@@ -96,11 +96,19 @@ Reuse that id with the same body after an interrupted request. A mission replay 
 |---|---|
 | `GET` / `POST` at the base | Read the catalog or replace `templates` and `forces` using the `generation` just read. A stale edit or launch is refused. |
 | `POST /starter` | Add an example to the current `generation`; optional `liveModel` selects a configured provider and model. |
+| `GET /ideas` | Agent CLI availability, provider choices and project conversation summaries. |
+| `POST /ideas` | Start a conversation with `{forceId, generation, provider, model, variant}`. |
+| `GET /ideas/{id}` | Read the conversation, its `version`, messages, mission drafts and links to launched missions. |
+| `POST /ideas/{id}` | Send `version` and `action`. `discuss` and `plan` use `generation` and `text` (optional for planning after discussion). `save` takes a `draft` id, `objective` and `tasks`; `launch` takes a `draft` id. `delete` removes the conversation and its drafts, retaining launched missions. |
 | `GET /missions` | Project mission history, newest first. |
 | `POST /missions` | Launch `{forceId, generation, objective, tasks?}`. An initial task list skips planning. |
 | `GET /missions/{id}` | Frozen team, task graph, manager and worker attempts, events, status and result. `run` links an attempt to its Studio workflow. |
 | `POST /missions/{id}` | `action`: `pause`, `resume`, `cancel`, `add`, `retry`, `revise`, `accept`, `cancelTask`, `message`, `replan` or `summarize`. Use `tasks` for additions, `task` for a task id, `note` for feedback and `worker` for reassignment. |
 | `GET` / `POST /insights` | Read project history and guidance or `add`, `edit` or `remove` a lesson. An addition includes `mission`, `body` and optionally `enabled`. Edits and removals identify the `lesson`. |
+
+Migration `015_force_ideas.sql` adds saved conversations. A `plan` replaces unlaunched drafts after validation.
+Each launch records its mission id on the draft in the same transaction. On a version conflict read the thread
+again before making another change. A changed task force catalog requires a fresh plan.
 
 For `accept` and `revise`, send `expectedAttempt` with the id of the attempt you reviewed. `retry` and `cancelTask`
 also support this check (use `null` if the task has never started). If a new attempt has replaced it, the server

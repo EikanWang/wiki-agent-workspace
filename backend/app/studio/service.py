@@ -410,6 +410,8 @@ def remove_project(db, actor: str, project: str) -> dict[str, str]:
     if db.execute("SELECT 1 FROM copilot_thread JOIN copilot_message USING(thread_id) "
                   "WHERE project_id=? AND status='pending'", (project,)).fetchone():
         raise conflict("Wait for Copilot to finish before removing this project.", "project_busy")
+    from . import force_ideas
+    force_ideas.remove_project(db, project)
     db.execute("UPDATE project_grant SET revoked=1 WHERE project_id=?", (project,))
     db.execute("DELETE FROM project_meta WHERE project_id=?", (project,))
     return {"removed": project}

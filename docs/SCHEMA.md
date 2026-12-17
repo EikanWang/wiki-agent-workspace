@@ -1025,7 +1025,7 @@ ledgers side by side:
 - **WAW's schema at Alembic head**, created by `Database.migrate()`, so the reused workflow engine has its `wf_*`
   tables (documented above; the Studio writes only the `wf_*` tables the engine writes). The other WAW tables stay
   empty in a store.
-- **The Studio ledger**: `schema_migration` and migrations `backend/app/studio/migrations/001…014` (STRICT tables,
+- **The Studio ledger**: `schema_migration` and migrations `backend/app/studio/migrations/001…015` (STRICT tables,
   each script pinned by its SHA-256; drift, an unknown object or a foreign `application_id` is refused). The
   tables below are those migrations. `008_sources` rebuilds `definition` (SQLite cannot change a `CHECK`) so that
   its `kind` also accepts `source`, and `014_agentsmd` rebuilds it again for `agentsmd` (after `013_task_forces` adds the Task Force tables); the runner turns foreign-key enforcement off around a rebuild and checks
@@ -1703,3 +1703,27 @@ Project guidance curated by the owner. A change affects subsequent launches.
 | `body` | TEXT | Owner's note. |
 | `enabled` | INTEGER | 1 includes it in new missions, 0 excludes it. |
 | `created` | REAL | Creation time (Unix seconds). |
+
+### `force_idea`
+
+A saved discussion (since 015) of a project with one of the host's agent CLIs about work for one task force, and the
+mission drafts it made. A turn is recorded only once the agent answered, at the version the user read. The user saves
+and launches a draft; its mission id is recorded in the launch's transaction, so a draft is launched at most once. Deleting
+a discussion removes its row only (the missions launched from it stay); a project keeps at most 200.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `thread_id` | TEXT PK | `fi_…` identity of the discussion. |
+| `project_id` | TEXT FK → `project` | Project of the discussion (its rows are deleted when the project is removed). |
+| `created_by` | TEXT | Principal who started it; only they see it. |
+| `force_id` | TEXT | Task force id in `force_catalog.body` the drafts are for. |
+| `force_version` | INTEGER | That force's version when the drafts were last made (or the thread started). |
+| `title` | TEXT | First words of the user's first message (`New discussion` before). |
+| `provider` | TEXT | Agent CLI that answers. |
+| `model` | TEXT | Model of the CLI (empty: its default). |
+| `variant` | TEXT | Reasoning level (empty: the default). |
+| `generation` | INTEGER | `force_catalog.generation` the drafts were made at; any other generation refuses saving and launching them. |
+| `version` | INTEGER | Positive version of the thread, increased by every recorded change; a change at another version is refused. |
+| `created` | REAL | Creation time (Unix seconds). |
+| `updated` | REAL | Last recorded change (Unix seconds). |
+| `body` | TEXT (JSON) | `messages` (`{role, text}`, role `user` or `assistant`) and `drafts` (`{id, objective, tasks, mission?}`). |

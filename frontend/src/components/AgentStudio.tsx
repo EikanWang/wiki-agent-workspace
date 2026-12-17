@@ -420,6 +420,7 @@ export default function AgentStudioView({ nav, onNav, machines, link, hidden = f
             </> : !projects ? <span data-testid="as-opening">Opening {label}…</span> : <>
               <strong>{projects.length ? "Open a project" : "Start your first project"}</strong>
               <span className="muted">{projects.length ? "Choose a project above, or start a new one with a blank workflow." : "A project holds your workflows and their components. It starts with a blank workflow."}</span>
+              <span className="small muted">Open or create a project to see Task Forces. Each project has its own worker templates, teams and missions.</span>
               <div className="as-row">
                 <button className="btn primary" disabled={creating} data-testid="as-start-project" onClick={() => { setSettings(false); setPlanning(false); setNaming(true); }}>New project</button>
                 <button className="btn as-two-line" data-testid="as-start-project-agent" aria-label="New Project / Agent" title="Describe a project in your own words and let an agent plan its workflows"
@@ -666,6 +667,7 @@ function StudioProject({ shown, store, project, projectName, item, library, forc
   const [component, setComponent] = useState<string | null>(null);
   const [catalog, setCatalog] = usePersistentState("studio.catalog", false);
   const flowItem = sel?.kind === "workflow" ? sel : items?.find((i) => i.definition === flow) ?? starter;
+  const [designRequest, setDesignRequest] = useState<{ definition: string }>();
   const editing = sel && sel.kind !== "workflow" ? sel : items?.find((i) => i.definition === component);
   const inLibrary = library || !flowItem || !!(sel && sel.kind !== "workflow");
   const inDesigner = !forces && !inLibrary;
@@ -677,6 +679,19 @@ function StudioProject({ shown, store, project, projectName, item, library, forc
       user went elsewhere (Studio navigation, another panel tab or mission) before the run was found. */
   const runAsk = useRef(0);
   const cancelRun = useCallback(() => { runAsk.current++; }, []);
+  const openTemplateWorkflow = async (revision: string) => {
+    cancelRun();
+    const owner = items?.find((i) => i.kind === "workflow" && i.revisions.some((r) => r.revision === revision));
+    if (!owner) {
+      reload();
+      onMsg({ text: "Refreshing project workflows. Try again or check the workflow in the project Library.", error: true });
+      return;
+    }
+    const choice = flowItem && guard.current ? await guard.current(owner.definition) : "replace";
+    if (choice === "cancel") return;
+    setDesignRequest({ definition: owner.definition });
+    select(choice === "shown" && flowItem ? flowItem.definition : owner.definition);
+  };
   // hidden (another Studio section, or Studio left and kept mounted for unsaved edits): a late lookup never navigates
   useEffect(() => { if (!shown) cancelRun(); }, [shown, cancelRun]);
   const openRun = useCallback((run: string) => {
@@ -719,10 +734,10 @@ function StudioProject({ shown, store, project, projectName, item, library, forc
   if (!items) return <div className="agentsys-empty muted">Opening project…</div>;
   return <>
     {flowItem && <div className="as-keep" hidden={!inDesigner} data-testid="as-designer-slot" data-shown={shown && inDesigner}>
-      <StudioDesigner key={flowItem.definition} store={store} project={project} projectName={projectName} item={flowItem} items={items} onChanged={reload} onOpen={select} guard={guard} shown={shown && inDesigner} linkedRun={linkedRun} />
+      <StudioDesigner key={flowItem.definition} store={store} project={project} projectName={projectName} item={flowItem} items={items} onChanged={reload} onOpen={select} guard={guard} shown={shown && inDesigner} linkedRun={linkedRun} designRequest={designRequest} />
     </div>}
     {(forces || forcesSeen) && <div className="as-keep" hidden={!forces} data-testid="as-forces-slot" data-shown={shown && forces}>
-      <ForcePanel store={store} project={project} shown={shown && forces} revisions={revisionsKey} onChanged={reload} onOpenRun={openRun} onCancelRun={cancelRun} />
+      <ForcePanel store={store} project={project} shown={shown && forces} revisions={revisionsKey} onChanged={reload} onOpenRun={openRun} onCancelRun={cancelRun} onOpenWorkflow={openTemplateWorkflow} />
     </div>}
     <section hidden={forces || !inLibrary} aria-label="Project library" className="as-keep" data-testid="as-library-space">
       <div className="agentsys-head as-library-head" role="group" aria-label="Library views">

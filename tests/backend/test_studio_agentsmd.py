@@ -283,9 +283,9 @@ def test_a_store_at_the_task_forces_schema_upgrades_to_agentsmd_keeping_its_rows
                    "VALUES('ag_2','p1','agentsmd','M',0,'me',2)")
     db.commit()
     db.close()
-    assert store.initialize(path)["schema"] == 14
+    assert store.initialize(path)["schema"] == 15
     db = sqlite3.connect(path)
-    assert db.execute("SELECT max(version) FROM schema_migration").fetchone()[0] == 14
+    assert db.execute("SELECT max(version) FROM schema_migration").fetchone()[0] == 15
     assert db.execute("SELECT kind,name FROM definition WHERE def_id='ag_1'").fetchone() == ("agent", "A")
     assert db.execute("SELECT body FROM force_catalog WHERE project_id='p1'").fetchone() == ("{}",)
     db.execute("INSERT INTO definition(def_id,project_id,kind,name,archived,created_by,created_seq) "

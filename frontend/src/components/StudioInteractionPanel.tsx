@@ -183,7 +183,7 @@ function QuestionBox({ store, q, onDone, onError }: { store: string; q: Question
   };
   const deadline = q.deadline ? new Date(q.deadline * 1000).toLocaleString() : null;
   return (
-    <form className="as-block" data-testid="as-ip-question" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+    <form className="as-block" data-testid="as-ip-question" data-unsaved={!!text.trim()} onSubmit={(e) => { e.preventDefault(); void submit(); }}>
       <div className="small"><b>{q.prompt}</b></div>
       <div className="small muted">
         {q.callPath ?? q.node} · round {q.round ?? "?"} · fields {q.fields.join(", ")}

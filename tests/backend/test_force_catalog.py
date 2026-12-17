@@ -32,7 +32,7 @@ def test_upgrade_preserves_project_agent_and_frozen_components(tmp_path, monkeyp
             prior.close()
     with pytest.raises(store.Invalid, match="migration required"):
         store.status(path)
-    assert store.initialize(path)["schema"] == 14
+    assert store.initialize(path)["schema"] == 15
     upgraded = Studio(path)
     try:
         assert upgraded.r(planner.thread_view, upgraded.actor, thread["thread"]) == thread
@@ -41,6 +41,37 @@ def test_upgrade_preserves_project_agent_and_frozen_components(tmp_path, monkeyp
         assert upgraded.r(lambda db: db.execute("PRAGMA foreign_key_check").fetchall()) == []
     finally:
         upgraded.close()
+
+
+def test_upgrade_keeps_existing_task_force_and_mission(tmp_path, monkeypatch):
+    from backend.app.studio import force_ideas, force_runtime, force_starter
+
+    migrations = tmp_path / "v14"
+    migrations.mkdir()
+    for script in sorted(store.MIGRATIONS.glob("*.sql"))[:14]:
+        shutil.copy(script, migrations)
+    path = tmp_path / "missions.sqlite3"
+    with monkeypatch.context() as patch:
+        patch.setattr(store.plan, "__defaults__", (migrations,))
+        patch.setattr(store.migrate, "__defaults__", (None, migrations))
+        before = Studio(path)
+        try:
+            project = before.new_project("Reports")
+            catalog = before.w(force_starter.create, before.actor, project, {"generation": 0, "requestId": "example"})
+            launch = {"forceId": catalog["forces"][0]["id"], "generation": catalog["generation"],
+                      "objective": "Review reports", "requestId": "first"}
+            mission = before.w(force_runtime.change, before.actor, project, None, launch)
+        finally:
+            before.close()
+    assert store.initialize(path)["schema"] == 15
+    after = Studio(path)
+    try:
+        assert after.r(fc.catalog, after.actor, project)["forces"] == catalog["forces"]
+        assert after.w(force_runtime.change, after.actor, project, None, launch) == mission
+        assert after.r(force_ideas.overview, after.actor, project)["threads"] == []
+        assert after.r(lambda db: db.execute("PRAGMA foreign_key_check").fetchall()) == []
+    finally:
+        after.close()
 
 
 def git_repo(path, commit=True):

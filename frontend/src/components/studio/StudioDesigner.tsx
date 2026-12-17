@@ -35,6 +35,7 @@ import { confirmAction } from "../Confirm";
 export interface DesignerProps { store: string; project: string; projectName: string; item: Item; items: Item[]; onChanged: () => void; onOpen: (definition: string) => void; shown?: boolean;
   /** a run to show (`at` tells two requests for the same run apart) */
   linkedRun?: { run: string; at: number };
+  designRequest?: { definition: string };
   /** The root Designer's guard of the workflows opened from outside it (the project catalog, the component list): set
       to a function that shows the tab of that workflow when one is open ("shown"), or, after a confirmation when
       this Designer or a child tab has unsaved changes, lets the host replace it ("replace"; "cancel" if declined).
@@ -133,7 +134,7 @@ export default function StudioDesigner(p: DesignerProps) {
   return <CanvasApiContext.Provider value={capi}><Designer {...p} capi={capi} skill={skill} agent={agent} kid={kid} /></CanvasApiContext.Provider>;
 }
 
-function Designer({ store, project, projectName, item, items, onChanged, onOpen, shown = true, guard, tab, capi, skill, agent, kid, linkedRun }: DesignerProps & { capi: CanvasApi; skill: React.MutableRefObject<CanvasApi["openSkill"]>; agent: React.MutableRefObject<CanvasApi["newAgent"]>; kid: React.MutableRefObject<CanvasApi["openChild"]> }) {
+function Designer({ store, project, projectName, item, items, onChanged, onOpen, shown = true, guard, tab, capi, skill, agent, kid, linkedRun, designRequest }: DesignerProps & { capi: CanvasApi; skill: React.MutableRefObject<CanvasApi["openSkill"]>; agent: React.MutableRefObject<CanvasApi["newAgent"]>; kid: React.MutableRefObject<CanvasApi["openChild"]> }) {
   // a pinned revision opened with Open child: read-only, its own selection and viewport
   const fixed = tab?.spec.mode === "view" ? tab.spec.revision : null;
   const key = `${store}|${item.definition}${fixed != null ? `@${fixed}` : ""}`;
@@ -239,8 +240,10 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
     setRuns((await sget<{ runs: RunRowS[] }>(`${base}/projects/${cap(project)}/runs`)).runs);
   }, [base, project]);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const currentLoad = useRef<{ revision?: number } | null>(null);
   const load = useCallback(async (asked?: number) => {
     const revision = asked ?? fixed ?? undefined;
+    const request = currentLoad.current = { revision };
     try {
       // after the saves of this workflow still on their way (a Designer of it closed a moment ago): it is read with them
       await savesSettled(capi, item.definition);
@@ -248,6 +251,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
       const d = v.draft;
       // the palette with the exact Agent revisions this graph pins (an older one keeps its own ports)
       const reg = await capi.registry("studio@1", agentPins(((d && !revision ? d.body : v.body) ?? { nodes: {} }) as WDef));
+      if (currentLoad.current !== request) return;
       const draft: DraftInfo | null = d ? { definition: asDef(v, d.body), layout: d.layout, baseRevision: v.revisions.find((r) => r.revision === d.baseRevision)?.number ?? null, token: `${d.draft}:${d.generation}` } : null;
       const head = Math.max(0, ...v.revisions.map((r) => r.number));
       // the name as read with the revision (a rename later does not load the Designer again)
@@ -255,11 +259,15 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
       setSt({ view: v, reg: { ...reg, source: capi.key }, src: { stamp: ++stamp.current, id: item.definition, saved: v.body ? asDef(v, v.body, v.number) : null, layout: revisionLayout(store, v.revision, v.layout), draft, head, readOnly } });
       setView(v);
       setLoadError(null);
+      request.revision = undefined; // Run history does not replace the editable source.
       await loadRuns();
     } catch (e) {
+      if (currentLoad.current !== request) return;
       const text = `The workflow could not be loaded — ${errText(e)}`;
       setMsg({ text, error: true });
       setLoadError(text);
+    } finally {
+      if (currentLoad.current === request) currentLoad.current = null;
     }
   }, [base, capi, item.definition, fixed, loadRuns]);
   useEffect(() => { void load(); }, [load]);
@@ -512,6 +520,14 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
     if (r !== run) { lastStop.current = null; setRunSel(null); setPinned(false); setDebugRun(null); setRunView(null); }
     setRun(r); setReplay(!!r); void loadRuns();
   };
+  const lastDesignRequest = useRef(designRequest);
+  useEffect(() => {
+    if (lastDesignRequest.current === designRequest) return;
+    lastDesignRequest.current = designRequest;
+    if (fixed != null || designRequest?.definition !== item.definition) return;
+    if (currentLoad.current?.revision || edNow.current?.readOnly) void load();
+    setReplay(false); setDockMax(false); openDock("inspector");
+  }, [designRequest]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     // A linked run selects the root workflow without closing any child tabs.
     if (linkedRun) { ownHub.show(ROOT); pickRun(linkedRun.run); setFollow(true); openDock("runs"); }
@@ -898,7 +914,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
         const on = active === t.id;
         return it && (
           <div key={t.id} className="as-child-slot" hidden={!on} role="tabpanel" aria-label={tabLabel(it.name, t)} data-testid="as-child-slot" data-tab={t.id} data-definition={t.definition} data-mode={t.mode} data-revision={t.revision ?? ""}>
-            <StudioDesigner store={store} project={project} projectName={projectName} item={it} items={items} onChanged={onChanged} onOpen={ownHub.openWorkflow} shown={shown && on}
+            <StudioDesigner store={store} project={project} projectName={projectName} item={it} items={items} onChanged={onChanged} onOpen={ownHub.openWorkflow} shown={shown && on} designRequest={designRequest}
               tab={{ spec: t, hub: ownHub, caller: callerOf(t), sites: childOf(t.id), back: back?.tab === t.id ? back : null }} />
           </div>
         );

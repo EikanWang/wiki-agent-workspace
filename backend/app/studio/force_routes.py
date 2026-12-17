@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request
 
 from ..deps import AppContext, require_auth, require_auth_mutating
-from . import force_catalog, force_insights, force_runtime as runtime, force_starter, service
+from . import force_catalog, force_ideas, force_insights, force_runtime as runtime, force_starter, planner, service
 from .routes import _actor, _host, _host_actor
 
 router = APIRouter(prefix='/stores/{name}/projects/{project}/task-forces')
@@ -86,3 +86,33 @@ async def launch(name: str, project: str, request: Request, body: dict[str, Any]
 async def act(name: str, project: str, mid: str, request: Request, body: dict[str, Any],
               ctx: AppContext = Depends(require_auth_mutating)):
     return await _change(ctx, name, request, project, mid, body)
+
+
+@router.get('/ideas')
+def ideas(name: str, project: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    """Whether an agent CLI can answer on this host, and the project's task force discussions (newest first)."""
+    h = _host(ctx, name)
+    threads = h.session.read(force_ideas.overview, _actor(request, h), project)
+    a = planner.availability(ctx)
+    return {k: a[k] for k in ('available', 'reason', 'providers', 'behaviour')} | threads
+
+
+@router.post('/ideas', status_code=201)
+def idea_new(name: str, project: str, request: Request, body: dict[str, Any],
+             ctx: AppContext = Depends(require_auth_mutating)):
+    h = _host(ctx, name)
+    return h.session.write(force_ideas.create, _actor(request, h), project, body)
+
+
+@router.get('/ideas/{tid}')
+def idea(name: str, project: str, tid: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return h.session.read(force_ideas.thread, _actor(request, h), project, tid)
+
+
+@router.post('/ideas/{tid}')
+async def idea_act(name: str, project: str, tid: str, request: Request, body: dict[str, Any],
+                   ctx: AppContext = Depends(require_auth_mutating)):
+    """A turn (`discuss`, `plan`: answered before this returns), `save` of a draft or `launch` of a saved draft."""
+    h, actor = await _host_actor(ctx, name, request)
+    return await force_ideas.act(ctx, h, actor, project, tid, body)
