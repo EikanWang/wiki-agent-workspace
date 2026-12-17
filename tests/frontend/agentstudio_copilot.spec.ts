@@ -210,15 +210,50 @@ test("several nodes marked on the canvas are discussed and refined together with
   await lasso(page, wf, ["End"]);
   await expect(wf.getByTestId("as-d-discuss-sel")).toHaveText("💬 Discuss 1 selected");
   await expect(op(wf, "Check")).toHaveAttribute("data-marked", "false");
+
+  // the canvas past the diagram starts a rectangle too: zoomed out, a drag from the empty space below and right of it takes every node
+  for (let i = 0; i < 4; i++) await wf.getByTestId("ncv-zoom-out").click();
+  const area = (await wf.getByTestId("ncv-box").boundingBox())!, sheet = (await wf.getByTestId("dat-graph").boundingBox())!;
+  const past = { x: Math.min(sheet.x + sheet.width + 30, area.x + area.width - 30), y: Math.min(sheet.y + sheet.height + 30, area.y + area.height - 30) };
+  expect(past.x > sheet.x + sheet.width || past.y > sheet.y + sheet.height, "there is canvas past the diagram").toBe(true);
+  await drag(page, past, { x: sheet.x + 1, y: sheet.y + 1 }, wf);
+  await expect(wf.getByTestId("as-d-discuss-sel")).toHaveText("💬 Discuss 4 selected");
+  for (let i = 0; i < 4; i++) await wf.getByTestId("ncv-zoom-in").click();
+
+  // an open Loop moves by its title bar; a drag on its body draws a rectangle around the nodes inside it
+  await lasso(page, wf, ["Check", "Edit"]);
+  await wf.getByTestId("as-more").click();
+  await wf.getByTestId("ncv-group").click();
+  const loop = wf.locator('[data-testid="dat-op"][data-kind="loop"]');
+  await expect(loop).toHaveCount(1);
+  const L = (await loop.getAttribute("data-node"))!;
+  const at0 = await loop.getAttribute("transform");
+  await lasso(page, wf, [`${L}/Check`], false, 3);
+  await expect(op(wf, `${L}/Check`)).toHaveAttribute("data-marked", "true");
+  await expect(op(wf, `${L}/Edit`)).toHaveAttribute("data-marked", "false");
+  await expect(wf.getByTestId("as-d-discuss-sel")).toHaveText("💬 Discuss 1 selected");
+  await expect(loop).toHaveAttribute("transform", at0!); // the Loop stayed where it was
+  const head = (await loop.locator("> rect").boundingBox())!;
+  await drag(page, { x: head.x + 60, y: head.y + 10 }, { x: head.x + 60, y: head.y + 90 });
+  await expect(loop).not.toHaveAttribute("transform", at0!);
   expect(errs).toEqual([]);
 });
 
-/** Drag a rectangle from just outside the boxes of `nodes` on the empty background (a margin with no node in it). */
-async function lasso(page: Page, wf: Locator, nodes: string[], shift = false) {
+async function drag(page: Page, from: { x: number; y: number }, to: { x: number; y: number }, marquee?: Locator) {
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move((from.x + to.x) / 2, (from.y + to.y) / 2, { steps: 4 });
+  if (marquee) await expect(marquee.getByTestId("ncv-marquee")).toBeVisible();
+  await page.mouse.move(to.x, to.y, { steps: 4 });
+  await page.mouse.up();
+}
+
+/** Drag a rectangle from just outside the boxes of `nodes` on the empty background or a Loop's body (a margin with no node in it). */
+async function lasso(page: Page, wf: Locator, nodes: string[], shift = false, margin = 6) {
   const boxes = await Promise.all(nodes.map(async (n) => (await op(wf, n).locator("rect").first().boundingBox())!));
-  const x0 = Math.min(...boxes.map((b) => b.x)) - 6, y0 = Math.min(...boxes.map((b) => b.y)) - 6;
-  const x1 = Math.max(...boxes.map((b) => b.x + b.width)) + 6, y1 = Math.max(...boxes.map((b) => b.y + b.height)) + 6;
-  const free = await page.evaluate(([x, y]) => !document.elementFromPoint(x, y)?.closest(".wf-node, .ncv-port"), [x0, y0]);
+  const x0 = Math.min(...boxes.map((b) => b.x)) - margin, y0 = Math.min(...boxes.map((b) => b.y)) - margin;
+  const x1 = Math.max(...boxes.map((b) => b.x + b.width)) + margin, y1 = Math.max(...boxes.map((b) => b.y + b.height)) + margin;
+  const free = await page.evaluate(([x, y]) => { const t = document.elementFromPoint(x, y); return !!t && (t.classList.contains("ncv-body") || !t.closest(".wf-node, .ncv-port")); }, [x0, y0]);
   expect(free, "the rectangle starts on the background").toBe(true);
   if (shift) await page.keyboard.down("Shift");
   await page.mouse.move(x0, y0);

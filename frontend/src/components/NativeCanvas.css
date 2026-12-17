@@ -73,6 +73,8 @@
 .ncv-graph .ncv-marquee { fill: color-mix(in srgb, var(--primary) 10%, transparent); stroke: var(--primary); stroke-dasharray: 4 3; pointer-events: none; }
 .ncv-graph .wf-node.k-decision > rect, .ncv-graph .wf-node.k-branch > rect { stroke: var(--warn); }
 .ncv-graph .wf-node.k-loop { cursor: move; }
+.ncv-graph .wf-node.k-loop > rect.ncv-body { cursor: crosshair; }
+.ncv-graph .wf-node.k-loop > .ncv-loop-head { cursor: move; }
 .ncv-graph .wf-node text.ncv-warn { fill: var(--red); font-weight: 600; }
 .ncv-graph .wf-node text.dat-port.bad { fill: var(--red); font-weight: 600; }
 .ncv-graph .wf-node text.ncv-outcome { font-style: italic; }

@@ -1553,8 +1553,8 @@ profile (see **Runs** below). See
   collection, such as the profile's counters, stays one folded value on one port. Pinning a row shows it on the
   canvas and changes only the layout, never the definition. Operations and data nodes can be reached with **Tab**
   and opened with **Enter** or **Space**. A kind of node the editor has no special view for is drawn with its kind,
-  ports and routes. Drag a node to reposition it. It stays visible as you move it into empty canvas space to the
-  right or below the graph.
+  ports and routes. Drag a node to reposition it (an open Loop by its title bar). It stays visible as you move it into
+  empty canvas space to the right or below the graph.
 - **Building the graph.** The Design tab is also the editor of a native workflow.
   - **Stencils** (left of the canvas) list a data node, every handler of the registry release and the control
     nodes (Loop, Decision, Branch, Merge, Fork, Join). Focus a stencil and press **Enter** to place it, or drag it onto
@@ -2060,8 +2060,8 @@ which close with Escape.
       workflow). The Copilot can design or change any part: inputs and data, Agents (new ones, or the instructions
       and ports of an existing one), Branches, a Loop, approval and question Waits, calls of other workflows, the End.
     - **Several steps together.** Shift+click or Ctrl+click (⌘+click) nodes on the canvas to mark them (click a
-      marked one again to unmark it). Or hold the left mouse button on an empty part of the canvas and drag a
-      rectangle: on release, the nodes wholly inside it are marked instead of the earlier marks (hold Shift or Ctrl
+      marked one again to unmark it). Or hold the left mouse button on an empty part of the canvas (also the space
+      past the diagram, or the empty body of an open Loop, to take nodes inside it) and drag a rectangle: on release, the nodes wholly inside it are marked instead of the earlier marks (hold Shift or Ctrl
       while you drag to add them to the marks). A Loop taken whole is marked as one node, with its body. The design bar then shows **💬 Discuss *n* selected**. It opens the Copilot
       about the marked nodes and the selected node or data, listed under **about *n* selected**. **✕** unmarks them
       all. Every message is about all of them together until you untick it. With a selection, one click asks:

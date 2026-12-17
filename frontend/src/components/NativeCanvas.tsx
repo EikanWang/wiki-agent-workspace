@@ -1146,13 +1146,21 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
   const start = sizing && (sizing.key.startsWith("data:") ? original.dat[sizing.key.slice(5)] : original.op[sizing.key]);
   const preview = sizing && start ? { w: start.w + sizing.dx, h: start.h + sizing.dy } : undefined;
   const geo = sizing && preview ? geometry(def, reg, resizeLayout(layout, original, sizing.key, preview), mode, !!overlay) : original;
-  const live = useRef({ onMove, onWire, onResize, onMarks, onSel, zoom, original, enclosed: (_b: Box): string[] => [] });
-  live.current = { onMove, onWire, onResize, onMarks, onSel, zoom, original, enclosed: (b: Box) => enclosed(b) };
+  const live = useRef({ onMove, onWire, onResize, onMarks, onSel, zoom, original, enclosed: (_b: Box): string[] => [], lasso: (_e: PointerEvent) => {} });
+  live.current = { onMove, onWire, onResize, onMarks, onSel, zoom, original, enclosed: (b: Box) => enclosed(b), lasso: (e: PointerEvent) => lasso(e) };
   const at = (e: { clientX: number; clientY: number }) => {
     const r = svg.current?.getBoundingClientRect();
     return { x: (e.clientX - (r?.left ?? 0)) / live.current.zoom, y: (e.clientY - (r?.top ?? 0)) / live.current.zoom };
   };
   const acting = act?.type ?? null;
+  // the canvas around the diagram (not its scroll bars) starts a selection rectangle too
+  useEffect(() => {
+    const host = svg.current?.parentElement;
+    if (!host) return;
+    const down = (e: PointerEvent) => { if (e.target === host && e.offsetX < host.clientWidth && e.offsetY < host.clientHeight) live.current.lasso(e); };
+    host.addEventListener("pointerdown", down);
+    return () => host.removeEventListener("pointerdown", down);
+  }, []);
   useEffect(() => {
     if (!acting) return;
     const move = (e: PointerEvent) => {
@@ -1257,8 +1265,10 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
     const inside = ents.map((e) => e.path).filter((k) => { const b = op[k]; return !!b && b.x >= r.x && b.y >= r.y && b.x + b.w <= r.x + r.w && b.y + b.h <= r.y + r.h; });
     return inside.filter((k) => !inside.some((o) => k.startsWith(`${o}/`)));
   };
-  const lasso = (e: React.PointerEvent) => {
-    if (e.button !== 0 || readOnly || !onMarks || (e.target as Element).closest?.(".wf-node, .ncv-port, .ncv-folded")) return;
+  const lasso = (e: { button: number; target: EventTarget | null; clientX: number; clientY: number; shiftKey: boolean; ctrlKey: boolean; metaKey: boolean; preventDefault: () => void }) => {
+    const t = e.target as Element;
+    if (e.button !== 0 || readOnly || !onMarks || (!t.classList?.contains("ncv-body") && t.closest?.(".wf-node, .ncv-port, .ncv-folded"))) return;
+    e.preventDefault(); // no text selection while the rectangle is dragged
     moved.current = false;
     const p = at(e);
     setAct({ type: "box", x0: p.x, y0: p.y, x: p.x, y: p.y, add: e.shiftKey || e.ctrlKey || e.metaKey });
@@ -1296,7 +1306,7 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
   const stateOf = (p: string, port: string) => overlay?.nodes[p]?.inputs[port]?.state;
   return (
     <svg ref={svg} className={`wf-graph dat-graph ncv-graph m-${mode}${acting === "wire" ? " wiring" : ""}`} width={geo.width * zoom} height={geo.height * zoom} viewBox={`0 0 ${geo.width} ${geo.height}`}
-      style={acting === "move" ? { overflow: "visible" } : undefined}
+      style={acting === "move" || acting === "box" ? { overflow: "visible" } : undefined}
       onPointerDown={lasso} data-testid="dat-graph" data-mode={mode} role="group" aria-label={`Graph of ${def.id}: ${ents.length} operations and ${data.length} data nodes, ${MODES[mode]} view`} onClick={() => { if (!moved.current) onSel(null); moved.current = false; }}>
       <defs>
         <marker id="ncv-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" className="wf-arrowhead forward" /></marker>
@@ -1322,11 +1332,14 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
         return (
           <g key={e.path} className={`wf-node dat-op k-${kind}${sel === e.path ? " selected" : ""}${bad ? " bad" : ""}${dimNode(e.path) ? " dim" : ""}${hl.has(e.path) ? " hl" : ""}${marks.includes(e.path) ? " marked" : ""}${here ? " pointer" : ""}`} transform={`translate(${b.x},${b.y})`}
             tabIndex={0} role="button" aria-pressed={sel === e.path} aria-label={`Operation ${e.path} (${meta})${bad ? `, ${bad} diagnostics` : ""}${st ? `, ${STATE[st.state] ?? st.state}` : ""}${here ? `, ${here.label}` : ""}`}
-            onClick={click(e.path)} onKeyDown={onKey(() => (kind === "workflowAgent" && sel === e.path && onOpen ? onOpen(e.path) : onSel(e.path)))} onPointerDown={press(e.path)}
+            onClick={click(e.path)} onKeyDown={onKey(() => (kind === "workflowAgent" && sel === e.path && onOpen ? onOpen(e.path) : onSel(e.path)))}
+            onPointerDown={(ev) => { if (!(ev.target as Element).classList?.contains("ncv-body")) press(e.path)(ev); }}
             onDoubleClick={kind === "workflowAgent" && onOpen ? (ev) => { ev.stopPropagation(); onOpen(e.path); } : undefined}
             data-testid="dat-op" data-node={e.path} data-kind={kind} data-bad={bad ? "true" : "false"} data-state={st?.state} data-pointer={here?.phase} data-hl={hl.has(e.path) ? "true" : "false"} data-marked={marks.includes(e.path) ? "true" : "false"}>
             <title>{`${e.path} — ${meta}`}</title>
-            <rect width={b.w} height={b.h} rx={loop ? 12 : kind === "decision" || kind === "branch" ? 2 : 8} />
+            <rect width={b.w} height={b.h} rx={loop ? 12 : kind === "decision" || kind === "branch" ? 2 : 8} className={body ? "ncv-body" : undefined} />
+            {/* an open Loop moves by its title bar: a drag on its body draws a selection rectangle */}
+            {body && <g className="ncv-loop-head"><rect width={b.w} height={HEAD} style={{ fill: "transparent", stroke: "none" }} /></g>}
             <text x={10} y={17} className="name">{ICON[kind] ?? "◻"} {cut(e.id, Math.floor((b.w - 40 - (bad ? 30 : 0) - (marks.includes(e.path) ? 54 : 0)) / 8))}</text>
             <text x={10} y={31} className="meta" data-testid="ncv-node-meta" data-cut={subtitle !== sub ? "true" : undefined}>{subtitle}</text>
             {bad > 0 && <text x={b.w - 8} y={17} textAnchor="end" className="ncv-warn" data-testid="ncv-node-bad">⚠ {bad}</text>}
