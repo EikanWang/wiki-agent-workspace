@@ -115,7 +115,7 @@ def thread_view(db, actor: str, thread_id: str) -> dict[str, Any]:
     msgs = [_message_view(r) for r in db.execute("SELECT * FROM copilot_message WHERE thread_id=? ORDER BY seq",
                                                  (thread_id,))]
     return {"thread": t["thread_id"], "project": t["project_id"], "workflow": t["def_id"], "title": t["title"],
-            "provider": t["provider"], "model": t["model"], "messages": msgs}
+            "provider": t["provider"], "model": t["model"], "variant": t["variant"], "messages": msgs}
 
 
 def list_threads(db, actor: str, def_id: str) -> dict[str, Any]:
@@ -126,7 +126,7 @@ def list_threads(db, actor: str, def_id: str) -> dict[str, Any]:
     rows = db.execute("SELECT t.*, (SELECT count(*) FROM copilot_message m WHERE m.thread_id=t.thread_id) AS n "
                       "FROM copilot_thread t WHERE def_id=? AND created_by=? ORDER BY updated_seq DESC", (def_id, actor))
     return {"workflow": def_id, "threads": [{"thread": r["thread_id"], "title": r["title"], "provider": r["provider"],
-                                             "model": r["model"], "messages": r["n"]} for r in rows]}
+                                             "model": r["model"], "variant": r["variant"], "messages": r["n"]} for r in rows]}
 
 
 def create_thread(db, actor: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -143,6 +143,11 @@ def create_thread(db, actor: str, body: dict[str, Any]) -> dict[str, Any]:
         raise bad("choose the agent CLI that answers (provider)", location="provider")
     if not isinstance(model, str) or len(model) > 120 or any(c.isspace() for c in model):
         raise bad("model is a model identifier without spaces (empty: the provider's default)", location="model")
+    from ..sessions import clean_model
+    variant = body.get("variant", "")
+    if not isinstance(variant, str) or len(variant) > 40:
+        raise bad("invalid reasoning level", location="variant")
+    _, variant = clean_model(model, variant)
     probs = _refusal(provider)
     if probs:
         raise conflict(probs[0]["message"], probs[0]["code"], diagnostics=probs)
@@ -151,8 +156,8 @@ def create_thread(db, actor: str, body: dict[str, Any]) -> dict[str, Any]:
         tid = "ct_" + service.new_id()[:14]
         seq = service.tick(db)
         db.execute("INSERT INTO copilot_thread(thread_id,project_id,def_id,title,provider,model,created_by,created_seq,"
-                   "updated_seq) VALUES(?,?,?,?,?,?,?,?,?)",
-                   (tid, d["project_id"], def_id, f"Copilot · {d['name']}", provider, model, actor, seq, seq))
+                   "updated_seq,variant) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                   (tid, d["project_id"], def_id, f"Copilot · {d['name']}", provider, model, actor, seq, seq, variant or ""))
         return thread_view(db, actor, tid)
     return service.receipt(db, actor, "copilot.thread:" + def_id, body.get("requestId"), service.strip_key(body), make)
 
@@ -1018,7 +1023,7 @@ class _savepoint:
 
 
 # --------------------------------------------------------------------------- one turn
-async def _ask(ctx: Any, provider: str, model: str, prompt: str) -> tuple[str, dict[str, Any]]:
+async def _ask(ctx: Any, provider: str, model: str, variant: str, prompt: str) -> tuple[str, dict[str, Any]]:
     """One fresh session of the CLI started in an empty scratch folder (the host asks Codex and Antigravity for their
     read-only modes; OpenCode keeps its own configured permissions, `hostcli.behaviour`): its answer and who answered."""
     from ..models import AgentSession
@@ -1031,8 +1036,8 @@ async def _ask(ctx: Any, provider: str, model: str, prompt: str) -> tuple[str, d
         raise TransientError(probs[0]["message"])
     sandbox = Path(ctx.settings.state_dir) / "workflow-sandbox"
     try:
-        sess = await SessionService(ctx).session_for_model(None, ModelChoiceIn(provider=provider, model=model or None),
-                                                           "Studio Copilot")
+        choice = ModelChoiceIn(provider=provider, model=model or None, variant=variant or None)
+        sess = await SessionService(ctx).session_for_model(None, choice, "Studio Copilot")
     except service.ApiError as exc:
         raise TransientError(f"{provider}: {exc.message}") from exc
     with ctx.db.write() as s:
@@ -1076,9 +1081,9 @@ async def _answer(ctx: Any, session: Any, actor: str, msg_id: str) -> None:
     attempts: list[dict[str, Any]] = []
     ask = prompt
     for attempt in range(REPAIRS + 2):
-        text, seen = await _ask(ctx, t["provider"], t["model"], ask)
+        text, seen = await _ask(ctx, t["provider"], t["model"], t["variant"], ask)
         got = _parse(text)
-        attempts.append({"at": _now_iso(), "observed": {k: seen.get(k) for k in ("provider", "model", "reported")}})
+        attempts.append({"at": _now_iso(), "observed": {k: seen.get(k) for k in ("provider", "model", "variant", "reported")}})
         if got is None:
             if info["mode"] == "discuss" and text.strip() and attempt == 0 and "{" not in text:
                 got = {"reply": text.strip()}

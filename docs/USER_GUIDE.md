@@ -2043,7 +2043,9 @@ which close with Escape.
     example *"I want to ask questions about our wiki. Show me where the answer came from. If the documents disagree,
     tell me. Have somebody double-check the facts and the wording before I see it."*
     - **Opt in first.** Choose the agent CLI that answers, then pick one of its models, keep **Default**, or choose
-      **Other…** to enter a model ID. Switching agents resets the model to **Default**. Choose **Start Copilot**
+      **Other…** to enter a model ID. When available, choose a **Reasoning** level for Copilot's replies or leave
+      it at **Default**. Follow-ups keep that choice. Switching agents resets both choices; switching models clears
+      a level the new model doesn't offer. Choose **Start Copilot**
       to use that selection for this conversation. If the host does not allow live model
       calls, the tab says so and the Copilot is unavailable. By starting, you agree that each message goes to that CLI
       with this workflow, the selected or marked steps, the conversation so far and the project's Agents (names, instructions,

@@ -1023,7 +1023,7 @@ ledgers side by side:
 - **WAW's schema at Alembic head**, created by `Database.migrate()`, so the reused workflow engine has its `wf_*`
   tables (documented above; the Studio writes only the `wf_*` tables the engine writes). The other WAW tables stay
   empty in a store.
-- **The Studio ledger**: `schema_migration` and migrations `backend/app/studio/migrations/001…010` (STRICT tables,
+- **The Studio ledger**: `schema_migration` and migrations `backend/app/studio/migrations/001…011` (STRICT tables,
   each script pinned by its SHA-256; drift, an unknown object or a foreign `application_id` is refused). The
   tables below are those migrations. `008_sources` rebuilds `definition` (SQLite cannot change a `CHECK`) so that
   its `kind` also accepts `source`; the runner turns foreign-key enforcement off around a rebuild and checks
@@ -1552,6 +1552,7 @@ kept: a follow-up, a reload or a restart continues it.
 | `title` | TEXT | Title (`Copilot · <workflow>`). |
 | `provider` | TEXT | The agent CLI that answers (one the host enables). |
 | `model` | TEXT | The model identifier asked for (empty: the provider's default). |
+| `variant` | TEXT | Copilot reasoning level for this conversation (`011_copilot_variant`); empty uses the default, including for existing threads. |
 | `created_by` | TEXT | Principal that started it (a thread is listed to its author only). |
 | `created_seq` | INTEGER | Clock value. |
 | `updated_seq` | INTEGER | Clock value of the last message. |
