@@ -826,7 +826,9 @@ Each workspace has one of two editors (switch with the **Web editor / VS Code** 
   for Python (also found next to the workspace's Python interpreter). Completion, hover, signature help, go to
   definition / declaration / type / implementation (`F12`, also into other files), references (`Shift+F12`),
   rename (`F2`), outline (`Ctrl+Shift+O`), format, quick fixes (`Ctrl+.`) and diagnostics. The status-bar item shows
-  the server's state; click it to restart. When none is installed it says what to install.
+  the server's state; click it to restart. If the connection drops (1006), the editor retries for the active file
+  and reconnects when you return or come back online. Unsaved edits stay in the editor. When no server is installed
+  it says what to install.
 - **Tab menu**: right-click a file tab for **Close**, **Close Others**, **Close to the Left / Right**, **Close
   Saved**, **Close All** and **Copy Path** (one question when unsaved files would close), like the wiki reader's tabs
   — also in Local files.

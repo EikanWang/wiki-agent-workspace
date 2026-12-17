@@ -12,6 +12,7 @@ export interface LspStatus {
   message?: string;
   command?: string;
   progress?: string;
+  disconnected?: boolean;
   /** a running server works with limits (e.g. clangd without compile_commands.json) */
   note?: string;
 }
@@ -73,6 +74,7 @@ export class LspClient {
   }
 
   private setStatus(s: Partial<LspStatus>) {
+    if (this.closed) return;
     this.status = { ...this.status, ...s };
     this.onStatus(this.status);
   }
@@ -82,15 +84,16 @@ export class LspClient {
     const ws = new WebSocket(`${proto}//${location.host}/api/v1/dev/workspaces/${this.devId}/lsp/${this.lang}`, [`waw-csrf.${getCsrf() ?? ""}`]);
     this.ws = ws;
     ws.onmessage = (e) => this.onMessage(String(e.data));
+    // Browsers report a failed WebSocket with an error followed by close; only close has the code.
     ws.onclose = (e) => {
       for (const p of this.pending.values()) p.reject(new Error("language server connection closed"));
       this.pending.clear();
       if (this.status.state === "connecting" || this.status.state === "ready") {
-        this.setStatus({ state: e.code === 4412 ? "unavailable" : "exited", message: this.status.message ?? `connection closed (${e.code})` });
+        this.setStatus({ state: e.code === 4412 ? "unavailable" : "exited", disconnected: e.code === 1006,
+          message: e.code === 1006 ? "Language server connection lost (1006). Click its status to reconnect." : `connection closed (${e.code})` });
       }
       this.disposeProviders();
     };
-    ws.onerror = () => this.setStatus({ state: "error", message: "could not connect to the language server" });
   }
 
   private onMessage(text: string) {
@@ -100,6 +103,7 @@ export class LspClient {
     } catch {
       return;
     }
+    if (this.closed && (msg.method !== undefined || msg.id === undefined)) return;
     if (msg.waw) {
       if (msg.waw === "started") {
         this.setStatus({ command: msg.command, note: msg.note ?? undefined });
@@ -246,6 +250,7 @@ export class LspClient {
         },
         initializationOptions: this.lang === "cpp" ? { clangdFileStatus: true } : undefined,
       });
+      if (this.closed) return;
       this.caps = res?.capabilities ?? {};
       this.notify("initialized", {});
       this.notify("workspace/didChangeConfiguration", { settings: { python: this.configuration("python") } });
@@ -254,7 +259,9 @@ export class LspClient {
       this.readyResolve();
       for (const model of this.m.editor.getModels()) if (this.owns(model)) this.open(model);
     } catch (e: any) {
-      this.setStatus({ state: "error", message: `initialize failed: ${e?.message ?? e}` });
+      if (this.status.state === "connecting" || this.status.state === "ready") {
+        this.setStatus({ state: "error", message: `initialize failed: ${e?.message ?? e}` });
+      }
     }
   }
 

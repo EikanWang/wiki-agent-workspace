@@ -160,14 +160,15 @@ export default function WebIde({ dev, completionEnabled, refreshKey, onAsk, thre
     }
     return c;
   }, []);
-  const restartLsp = (lang: string) => {
+  const restartLsp = useCallback((lang: string) => {
     lsps.current.get(lang)?.dispose();
     lsps.current.delete(lang);
     for (const m of monaco.editor.getModels()) {
+      if (!LSP_LANGS[lang].includes(m.getLanguageId())) continue;
       const c = lspFor(m);
-      if (c) void c.whenReady().then(() => c.open(m));
+      if (c) break; // initialize opens all matching models, including unsaved buffers
     }
-  };
+  }, [lspFor]);
   // clangd's flags come from the workspace settings: restart it when they change
   const cppFlags = `${dev.settings.include_paths ?? ""}|${dev.settings.compile_commands_dir ?? ""}|${dev.settings.clangd ?? ""}`;
   const cppFlagsSeen = useRef(cppFlags);
@@ -905,6 +906,32 @@ export default function WebIde({ dev, completionEnabled, refreshKey, onAsk, thre
   const langOfActive = activeTab ? langFor(activeTab.rel) : null;
   const lspLang = langOfActive ? Object.keys(LSP_LANGS).find((l) => LSP_LANGS[l].includes(langOfActive)) : undefined;
   const ls = lspLang ? lspStatus[lspLang] : undefined;
+
+  // A sleeping tab can retain a dead socket for hours. Retry on return, and once per
+  // activation while visible; a persistent outage must not spin up servers in a loop.
+  const retried = useRef(false);
+  useEffect(() => {
+    retried.current = false;
+    if (!lspLang) return;
+    const resume = () => {
+      if (lsps.current.get(lspLang)?.status.disconnected) restartLsp(lspLang);
+    };
+    window.addEventListener("online", resume);
+    window.addEventListener("focus", resume);
+    return () => {
+      window.removeEventListener("online", resume);
+      window.removeEventListener("focus", resume);
+    };
+  }, [active, lspLang, restartLsp]);
+  useEffect(() => {
+    if (!lspLang || !ls?.disconnected || retried.current) return;
+    const timer = window.setTimeout(() => {
+      if (document.hidden || !navigator.onLine || !lsps.current.get(lspLang)?.status.disconnected) return;
+      retried.current = true;
+      restartLsp(lspLang);
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [active, lspLang, ls?.disconnected, restartLsp]);
 
   return (
     <div className="webide" onKeyDown={onKeyDown} data-testid="webide">

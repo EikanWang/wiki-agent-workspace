@@ -4372,6 +4372,38 @@ test("PR Development: discuss a selection (marked in the margin), selected files
 });
 
 // e2e shard split: the tests from here on pass without the ones above (scripts/test.sh --e2e may run them on a server of their own)
+test("PR Development: reconnect clangd after a dropped socket and reopen the unsaved header", async ({ page }) => {
+  const opened: string[] = [];
+  let drop: () => Promise<void>;
+  await page.routeWebSocket("**/lsp/cpp", (socket) => {
+    drop = () => socket.close({ code: 1006 });
+    socket.onMessage((data) => {
+      const msg = JSON.parse(String(data));
+      if (msg.method === "initialize") socket.send(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { capabilities: {} } }));
+      if (msg.method === "textDocument/didOpen") opened.push(msg.params.textDocument.text);
+    });
+    socket.send(JSON.stringify({ waw: "started", command: "clangd" }));
+  });
+  await login(page);
+  await openE2eDevWorkspace(page);
+  await page.getByTestId("dev-view-file").click();
+  await page.locator('[data-testid="webide-tree-item"][data-path="Sleep.h"] .webide-name').click();
+  await expect.poll(() => opened.length).toBe(1);
+  await page.locator(".monaco-editor .view-lines").click();
+  await page.keyboard.press("Control+Home");
+  await page.keyboard.type("// unsaved");
+  await drop!();
+  await expect.poll(() => opened[1]).toBe("// unsaved" + opened[0]);
+  // A background connection can also die long before the next header is selected.
+  await page.locator('[data-testid="webide-tree-item"][data-path="lib.py"] .webide-name').click();
+  await expect(page.locator('[data-testid="webide-tab"][data-path="lib.py"]')).toHaveAttribute("aria-selected", "true");
+  await drop!();
+  await page.locator('[data-testid="webide-tab"][data-path="Sleep.h"]').click();
+  await expect.poll(() => opened[2]).toBe(opened[1]);
+  await expect(page.getByTestId("webide-lsp")).toContainText("✓ clangd");
+  await expect(page.getByTestId("webide-lsp-note")).toHaveCount(0);
+});
+
 test("PR Development: Markdown like a wiki page, Bazel/YAML navigation, a session per file", async ({ page }) => {
   await login(page);
   await openE2eDevWorkspace(page);
