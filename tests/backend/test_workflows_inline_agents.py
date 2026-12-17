@@ -371,3 +371,30 @@ async def test_library_agents_md_files_are_named_revised_explicitly_and_listed_w
     got = (await api.get(f"{L}/agents-md/docs")).json()["revisions"]
     assert [u["where"] for u in got[0]["callers"]] == ["agent halver"] and got[1]["callers"] == []
     assert (await api.get(f"{L}/agents-md/nope")).status_code == 404
+
+
+async def test_a_bad_shared_ref_is_a_diagnostic_and_conflicting_copies_of_a_revision_are_refused(running_app):
+    h = await running_app()
+    api = h.api
+    spec = agent(agentsMd={"inherit": True, "files": [{"ref": "team@1", "title": "team r1", "text": "Team."}]})
+    # a ref of the wrong type (a list, a dict) is reported, never a crash
+    for bad in (["x"], {"a": 1}):
+        shared = [{"ref": bad, "text": "Odd."}]
+        assert [n for n, _ in inline.agents_md_of(spec, shared)] == ["AGENTS.md 1", "team r1"]
+        r = await api.post(f"{W}/agents/agents-md/preview", json={"spec": spec, "shared": shared})
+        assert r.status_code == 200 and "bad_ref" in [p["code"] for p in r.json()["problems"]], r.text
+        d = graph(halver=spec)
+        d["agentsMd"] = shared
+        assert "bad_ref" in [e["code"] for e in (await _validate(api, d))["errors"]]
+    # the same revision with the same text is given once; with another text, both stay and it is refused
+    same = [{"ref": "team@1", "title": "team r1", "text": "Team."}]
+    assert inline.agents_md_of(spec, same) == [("team r1", "Team.")]
+    assert (await api.post(f"{W}/agents/agents-md/preview", json={"spec": spec, "shared": same})).json()["problems"] == []
+    other = [{"ref": "team@1", "title": "team r1", "text": "Team, edited."}]
+    assert [t for _, t in inline.agents_md_of(spec, other)] == ["Team, edited.", "Team."]
+    pv = (await api.post(f"{W}/agents/agents-md/preview", json={"spec": spec, "shared": other})).json()
+    assert [p["code"] for p in pv["problems"]] == ["conflicting_agents_md"]
+    d = graph(halver=spec)
+    d["agentsMd"] = other
+    errs = {(e["path"], e["code"]) for e in (await _validate(api, d))["errors"]}
+    assert ("agents.halver.agentsMd", "conflicting_agents_md") in errs, errs

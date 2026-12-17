@@ -946,8 +946,8 @@ publish.
 
 An Agent spec may add `agentsMd: {inherit?, files: [{ref?, title?, text}], isolate?}`, and the schema-4 graph a
 top-level `agentsMd: [{ref?, title?, text}]` of shared files. The Agent is given, in order, the shared files (when
-it `inherit`s them; a shared library revision the Agent also lists itself is given once, where the Agent lists
-it) and then its own, in the system message of each model call ("Project instructions
+it `inherit`s them; a shared library revision the Agent also lists itself, with the same copied text, is given
+once, where the Agent lists it, and with different texts is refused: `conflicting_agents_md`) and then its own, in the system message of each model call ("Project instructions
 (AGENTS.md)"). With `isolate` (default true) its agent CLI runs with its own AGENTS.md discovery turned off, as an
 Agent Studio Agent's (codex still reads `$CODEX_HOME/AGENTS.md`; Antigravity, the OpenCode server and remote
 machines can't turn it off, and the run's job notice says so). A file is either written in place or copied from a
@@ -963,7 +963,7 @@ the same text and description as the latest revision returns it with `created: f
 is `agents_md_unreadable`). `POST /workflows/agents/agents-md/preview {spec, shared}` returns what a placed Agent
 spec is given: the files in order (label, bytes, sha256), the exact system-message part its calls get and its
 problems. The limits count every file an Agent is given, the shared ones it inherits included. Diagnostics: `bad_agents_md`, `empty_agents_md`, `agents_md_too_large` (64 KB a
-file, 256 KB an Agent), `too_many_agents_md`, `duplicate_agents_md`, `bad_ref`, `bad_title`, `unknown_field`. The
+file, 256 KB an Agent), `too_many_agents_md`, `duplicate_agents_md`, `conflicting_agents_md`, `bad_ref`, `bad_title`, `unknown_field`. The
 files are part of the composed release (`config.inline.agentsMdSha256`, the role's `agentsMd` in the manifest), so
 another text is another digest. An Agent without `agentsMd`, in a graph without one, composes exactly as before.
 

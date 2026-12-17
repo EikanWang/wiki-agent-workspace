@@ -99,14 +99,26 @@ def agents_md_of(spec: Any, shared: list[Any] = ()) -> list[tuple[str, str]]:
     if not isinstance(am, dict):
         return []
     own = am.get("files") if isinstance(am.get("files"), list) else []
-    mine = {f["ref"] for f in own if isinstance(f, dict) and isinstance(f.get("ref"), str) and f["ref"]}
-    # a shared library revision the Agent also lists itself is given once, where the Agent lists it
-    common = [f for f in shared if not (isinstance(f, dict) and f.get("ref") in mine)] if am.get("inherit") else []
+    mine = _refs(own)
+    # a shared library revision the Agent also lists itself, with the same copied text, is given once, where the
+    # Agent lists it (copies that differ are both kept, and conflicting_agents_md refuses them)
+    common = [f for f in (shared if isinstance(shared, list) else []) if not (
+        _ref(f) in mine and f.get("text") == mine[_ref(f)])] if am.get("inherit") else []
     out = []
     for i, f in enumerate([*common, *own]):
         if isinstance(f, dict) and isinstance(f.get("text"), str):
-            out.append((str(f.get("title") or f.get("ref") or f"AGENTS.md {i + 1}"), f["text"]))
+            title = f.get("title") if isinstance(f.get("title"), str) else None
+            out.append((title or _ref(f) or f"AGENTS.md {i + 1}", f["text"]))
     return out
+
+
+def _ref(f: Any) -> str | None:
+    """The library ref of a file, or None (written in place, or a ref of the wrong type: bad_ref says so)."""
+    return f["ref"] if isinstance(f, dict) and isinstance(f.get("ref"), str) and f["ref"] else None
+
+
+def _refs(files: list[Any]) -> dict[str, Any]:
+    return {r: f.get("text") for f in files if (r := _ref(f)) is not None}
 
 
 def preview(spec: Any, shared: list[Any] = ()) -> dict[str, Any]:
@@ -132,6 +144,15 @@ def given_problems(spec: Any, shared: list[Any], where: str) -> list[dict[str, A
     given = agents_md_of(spec, list(shared))
     total = sum(len(t.encode()) for _, t in given)
     out = []
+    am = spec.get("agentsMd") if isinstance(spec, dict) else None
+    if isinstance(am, dict) and am.get("inherit") and isinstance(am.get("files"), list):
+        mine = _refs(am["files"])
+        for ref, text in _refs(list(shared) if isinstance(shared, (list, tuple)) else []).items():
+            if ref in mine and mine[ref] != text:
+                out.append({"path": where, "code": "conflicting_agents_md", "repair": "copy the library revision again "
+                            "into both lists, or remove one of them",
+                            "message": f"{ref} is in the workflow's shared files and in this Agent's own with different "
+                                       f"copied text: an Agent is given a library revision once, with one text"})
     if total > instructions.MAX_TOTAL:
         out.append({"path": where, "code": "agents_md_too_large", "message": f"the AGENTS.md files of an Agent have at "
                     f"most {instructions.MAX_TOTAL // 1024} KB together"})
