@@ -6861,7 +6861,7 @@ test("Agents dashboard: a new turn after leaving a conversation appears in catch
   await card.getByTestId("mon-reply-input").fill("Can you rerun this?");
   await card.getByTestId("mon-park").click();
   await expect(card).toHaveAttribute("data-bucket", "parked");
-  if (!(await card.getByTestId("mon-reply-input").isVisible())) await card.getByTestId("mon-reply").click();
+  await expect(card.getByTestId("mon-reply-input")).toBeVisible();
   await expect(card.getByTestId("mon-reply-input")).toHaveValue("Can you rerun this?");
   await other.getByTestId("mon-pick").check();
   await expect(page.getByTestId("mon-delete-selected")).toBeVisible();
@@ -6884,6 +6884,10 @@ test("Agents dashboard: a new turn after leaving a conversation appears in catch
   await expect(card.getByTestId("mon-reply-input")).toHaveValue("/model");
   await card.getByTestId("mon-card").click();
   await expect(page.getByTestId("mon-input")).toHaveValue("Keep this draft");
+  await page.getByTestId("mon-stage-close").click();
+  await card.getByTestId("mon-reply-to-conversation").click();
+  await page.getByTestId("confirm-ok").click();
+  await expect(page.getByTestId("mon-input")).toHaveValue("/model");
 });
 
 test("Agents: a sound of your choice when a session starts needing you", async ({ page }) => {
