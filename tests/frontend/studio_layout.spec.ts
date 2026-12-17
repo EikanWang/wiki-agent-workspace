@@ -423,3 +423,86 @@ test("Projects: the dock has height presets and a focus mode that keeps the canv
   await page.keyboard.press("Home");
   expect(errs).toEqual([]);
 });
+
+test("Projects: the palette and the inspector resize by drag and keyboard, keep the canvas room, and keep their widths after a reload", async ({ page }, info) => {
+  const { errs } = await fresh(page);
+  const { panel, view } = await newStore(page, `panes${randomUUID().slice(0, 6)}`);
+  await panel.getByTestId("as-project-new").click();
+  await panel.getByTestId("as-new-project").fill("Panes");
+  await panel.getByTestId("as-new-project-go").click();
+  const wf = view.getByTestId("as-workflow");
+  await expect(wf.getByTestId("as-title")).toHaveText("Panes");
+  const pal = wf.getByTestId("ncv-palette"), insp = wf.getByTestId("wf-inspector"), canvas = wf.locator(".agentsys-canvas");
+  const palBar = wf.getByTestId("ncv-palette-splitter"), inspBar = wf.getByTestId("ncv-inspector-splitter");
+  await expect(palBar).toHaveAttribute("role", "separator");
+  await expect(palBar).toHaveAttribute("aria-valuemin", "150");
+  await expect(inspBar).toHaveAttribute("aria-valuemin", "240");
+  await expect(palBar.locator(".splitter-fold")).toHaveCount(0);
+  const p0 = await width(pal), i0 = await width(insp);
+  expect(p0).toBe(196);
+  expect(i0).toBe(320);
+  // keyboard: the arrows step 16 px (Shift: 64) toward the pane they grow, Home is the default width
+  await palBar.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(() => width(pal)).toBe(p0 + 16);
+  await expect(palBar).toHaveAttribute("aria-valuenow", String(p0 + 16));
+  await page.keyboard.press("Home");
+  await expect.poll(() => width(pal)).toBe(p0);
+  await inspBar.focus();
+  await page.keyboard.press("Shift+ArrowLeft");
+  await expect.poll(() => width(insp)).toBe(i0 + 64);
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(() => width(insp)).toBe(i0 + 48);
+  await page.keyboard.press("Home");
+  await expect.poll(() => width(insp)).toBe(i0);
+  // drag: the palette grows to the right, the inspector to the left
+  const drag = async (bar: Locator, dx: number) => {
+    const b = (await bar.boundingBox())!;
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(b.x + b.width / 2 + dx / 2, b.y + b.height / 2, { steps: 4 });
+    await page.mouse.move(b.x + b.width / 2 + dx, b.y + b.height / 2, { steps: 4 });
+    await page.mouse.up();
+  };
+  await drag(palBar, 60);
+  await expect.poll(() => width(pal)).toBe(p0 + 60);
+  await drag(inspBar, -80);
+  await expect.poll(() => width(insp)).toBe(i0 + 80);
+  // the limits: never narrower than the minimum, never so wide that the canvas loses its room
+  const room = () => width(wf.getByTestId("as-d-canvas"));
+  const body = await room();
+  await drag(palBar, -400);
+  await expect.poll(() => width(pal)).toBe(150);
+  await drag(palBar, 900);
+  const palMax = Math.min(420, Math.round(body * 0.3));
+  await expect.poll(() => width(pal)).toBe(palMax);
+  await drag(inspBar, -900);
+  await expect.poll(() => width(insp)).toBe(Math.max(240, Math.min(720, Math.round(body * 0.45), body - palMax - 372)));
+  expect(await width(canvas)).toBeGreaterThanOrEqual(358);
+  await shoot(page, info, "designer-panes-wide");
+  await palBar.dblclick();
+  await expect.poll(() => width(pal)).toBe(p0);
+  await inspBar.focus();
+  await page.keyboard.press("Home");
+  await drag(inspBar, -40);
+  await expect.poll(() => width(insp)).toBe(i0 + 40);
+  // narrow window: the limits follow the room (the canvas keeps its share), and under 900 px the panes stack
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await expect.poll(room).toBeLessThan(1000);
+  const narrow = await room();
+  await expect.poll(() => width(insp)).toBe(Math.max(240, Math.min(i0 + 40, Math.round(narrow * 0.45), narrow - p0 - 372)));
+  expect(await width(canvas)).toBeGreaterThanOrEqual(358);
+  await page.setViewportSize({ width: 860, height: 768 });
+  await expect(palBar).toBeHidden();
+  await expect(inspBar).toBeHidden();
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await expect(palBar).toBeVisible();
+  await expect.poll(() => width(insp)).toBe(i0 + 40);
+  // the widths are the account's: a reload keeps them
+  await page.reload();
+  const again = page.getByTestId("as-workflow");
+  await expect(again.getByTestId("as-title")).toHaveText("Panes");
+  await expect.poll(() => width(again.getByTestId("wf-inspector"))).toBe(i0 + 40);
+  await expect.poll(() => width(again.getByTestId("ncv-palette"))).toBe(p0);
+  expect(errs).toEqual([]);
+});

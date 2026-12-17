@@ -12,6 +12,9 @@ export interface Pane {
   setSize: (n: number) => void;
   setFolded: (f: boolean) => void;
   reset: () => void;
+  /** the size limits (px), announced by a keyboard bar */
+  min?: number;
+  max?: number;
 }
 
 /** The fold buttons sit where the pointer entered the bar (not at its middle), so they are at hand; they stay put
@@ -114,6 +117,8 @@ export function usePane(key: string, def: number, min: number, max: number, defF
     setSize: (n) => save({ size: Math.round(Math.max(min, Math.min(max, n))), folded: false }),
     setFolded: (f) => save({ ...st, folded: f }),
     reset: () => save({ size: def, folded: false }),
+    min,
+    max,
   };
 }
 
@@ -122,12 +127,14 @@ export function usePane(key: string, def: number, min: number, max: number, defF
  * `side`: which pane it sizes — "before" (left / top) or "after" (right / bottom); dragging toward the other pane
  * makes it bigger.
  */
-export function Splitter({ dir, side, pane, label, testId, className = "", style, other, keyboard = false }: {
+export function Splitter({ dir, side, pane, label, testId, className = "", style, other, keyboard = false, fold = true }: {
   dir: "x" | "y"; side: "before" | "after"; pane: Pane; label: string; testId?: string; className?: string; style?: React.CSSProperties;
   /** the pane on the other side of the bar can be folded too: a second button, pointing its way */
   other?: { label: string; onFold: () => void };
   /** opt-in: the bar takes focus and the arrow keys resize the pane (Shift: bigger steps), Home resets it */
   keyboard?: boolean;
+  /** opt-out: no fold button (a pane that is always shown) */
+  fold?: boolean;
 }) {
   const sign = side === "before" ? 1 : -1;
   const arrow = dir === "x"
@@ -146,9 +153,9 @@ export function Splitter({ dir, side, pane, label, testId, className = "", style
   }
   return (
     <div className={`splitter ${dir} ${pane.folded ? "folded" : ""} ${className}`} style={style} role="separator" aria-orientation={dir === "x" ? "vertical" : "horizontal"}
-      title={`Drag to resize the ${label} · double-click: default size`} data-testid={testId}
+      title={`Drag to resize the ${label} · double-click: default size${keyboard ? " · arrow keys when focused" : ""}`} data-testid={testId}
       {...(keyboard ? {
-        tabIndex: 0, "aria-label": `Resize the ${label}`, "aria-valuenow": pane.size,
+        tabIndex: 0, "aria-label": `Resize the ${label}`, "aria-valuenow": pane.size, "aria-valuemin": pane.min, "aria-valuemax": pane.max,
         onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => {
           if (e.target !== e.currentTarget) return;
           const [less, more] = dir === "x" ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"];
@@ -182,8 +189,8 @@ export function Splitter({ dir, side, pane, label, testId, className = "", style
         el.addEventListener("pointercancel", up);
         e.preventDefault();
       }}>
-      <button className="splitter-fold" onClick={() => pane.setFolded(!pane.folded)} title={pane.folded ? `Show the ${label}` : `Fold the ${label}`}
-        aria-label={pane.folded ? `Show the ${label}` : `Fold the ${label}`} data-testid={testId ? `${testId}-fold` : undefined}>{arrow}</button>
+      {fold && <button className="splitter-fold" onClick={() => pane.setFolded(!pane.folded)} title={pane.folded ? `Show the ${label}` : `Fold the ${label}`}
+        aria-label={pane.folded ? `Show the ${label}` : `Fold the ${label}`} data-testid={testId ? `${testId}-fold` : undefined}>{arrow}</button>}
       {other && (
         <button className="splitter-fold second" onClick={other.onFold} title={`Fold the ${other.label}`} aria-label={`Fold the ${other.label}`}
           data-testid={testId ? `${testId}-fold-other` : undefined}>{dir === "x" ? (side === "before" ? "›" : "‹") : (side === "before" ? "▾" : "▴")}</button>

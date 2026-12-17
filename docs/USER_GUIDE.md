@@ -1973,6 +1973,13 @@ which close with Escape.
     *draft*) and what it can be used for (a node, bound by an Agent, granted to an Agent, a port and data type);
     click its name to open it (a workflow in the Designer, anything else in the dock), and place a frozen Agent or
     another frozen workflow with **＋ place**.
+  - Drag the bar between the palette and the canvas, or between the canvas and the inspector, to widen or
+    narrow that side panel. Double-click a bar for its default width. A bar also takes keyboard focus (`Tab`):
+    the arrow keys resize the panel by 16 px (with `Shift`, 64 px), and `Home` restores the default. The palette
+    is 150–420 px wide and the inspector 240–720 px; neither may take more than about a third (palette) or
+    nearly half (inspector) of the Designer's width, so the canvas always keeps room. The widths are kept for
+    your account and shared by every Designer. Below 900 px the panels stack above and below the canvas and the
+    bars are hidden.
   - On a new blank workflow the **First workflow** guide lets you create an input, focus palette search or
     configure the existing End. **Dismiss** hides the guide; those actions remain available in the palette and inspector.
   - The inspector follows the selection. **Overview** returns to workflow properties; **Values** jumps to data
