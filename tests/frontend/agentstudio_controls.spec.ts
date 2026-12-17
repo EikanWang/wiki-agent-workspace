@@ -9,6 +9,43 @@ import { blankProject, type Call, components, create, dat, input, login, op, pla
 test.use({ viewport: { width: 1680, height: 1100 } });
 test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
 
+test("Studio document data preserves HTML, Markdown, XML and JSON source in frozen inputs and literals", async ({ page }) => {
+  const { call } = await login(page);
+  const store = `formats-${Date.now().toString(36)}`;
+  const { view, project } = await blankProject(page, store);
+  const wf = await create(view, "workflow", "Documents");
+  await input(wf, "payload", "JSON");
+  const values = wf.getByTestId("as-data-values");
+  await values.getByTestId("dat-edit-as_payload_set").click();
+  const source = values.locator("textarea").first();
+  await source.fill("{");
+  await source.blur();
+  await expect(values).toContainText("Invalid JSON");
+  const json = '{\n  "id": 9007199254740993\n}';
+  await source.fill(json);
+  await values.getByTestId("as-data-freeze").click();
+  await expect(values).toHaveAttribute("data-count", "1");
+  const result = await call("GET", `/studio/stores/${store}/projects/${project}/data/values?port=payload`);
+  expect(result.body.values[0].value).toEqual({ mediaType: "application/json", text: json });
+  await wf.getByTestId("ncv-data-origin").selectOption("literal");
+  const literal = wf.getByTestId("as-data-literal");
+  const editor = literal.locator("textarea").first();
+  for (const [type, media, text] of [["HTML", "text/html", "<b id='example-source'>Hello</b>"], ["Markdown", "text/markdown", "# Title\n\nBody"], ["XML", "application/xml", "<title>Hello</title>"]]) {
+    await wf.getByTestId("ncv-data-type").selectOption(type);
+    await expect(literal).toContainText(media);
+    if (type === "XML") {
+      await editor.fill("<title>");
+      await editor.blur();
+      await expect(literal).toContainText("Invalid XML");
+    }
+    await editor.fill(text);
+    await literal.getByTestId("as-data-literal-apply").click();
+    await expect(literal.getByTestId("as-data-literal-apply")).toBeDisabled();
+    await expect(editor).toHaveValue(text);
+    await expect(page.locator("#example-source")).toHaveCount(0);
+  }
+});
+
 const defOf = async (call: Call, store: string, wf: Locator) => (await call("GET", `/studio/stores/${store}/definitions/${await wf.getAttribute("data-definition")}`)).body;
 async function valid(wf: Locator) {
   await expect(wf.getByTestId("ncv-diagnostics")).toHaveAttribute("data-state", "ready");

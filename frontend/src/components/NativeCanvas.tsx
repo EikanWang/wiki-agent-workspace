@@ -2017,7 +2017,8 @@ function RowsPanel({ ed, reg, d, fixtures, onCommitted }: { ed: Editor; reg: NRe
   );
 }
 
-function DataProps({ ed, reg, dkey, ro, fixtures, askDelete, onCommitted }: {
+function DataProps({ ed, reg, dkey, ro, fixtures, askDelete, onCommitted, typedLiteral }: {
+  typedLiteral: boolean;
   ed: Editor; reg: NRegistry; dkey: string; ro: boolean; fixtures: Fixture[]; askDelete: (target: string) => void; onCommitted: (revision: number, text: string) => Promise<void>;
 }) {
   const def = ed.def, d = dataList(def).find((x) => x.key === dkey);
@@ -2028,18 +2029,27 @@ function DataProps({ ed, reg, dkey, ro, fixtures, askDelete, onCommitted }: {
   const change = (f: (rec: DataRec) => void) => { const c = clone(def); f(scopeAt(c, d.scope).data[d.id]); ed.run({ def: c }); };
   const free = entries(def).filter((e) => inside(d.scope, e.loop)).flatMap((e) => portsOf(e.node, reg).ins.filter((p) => !boundTo(e.node, p.name)).map((p) => ({ value: `${e.path}|${p.name}`, label: `${e.path}.${p.name}${p.type ? ` (${p.type})` : ""}`, disabled: !!p.type && p.type !== d.rec.type })));
   const literal = lit ?? (has(d.rec, "literal") ? JSON.stringify(d.rec.literal) : "");
+  const mediaOf = (type: string) => reg.types[type]?.kind === "document" ? reg.types[type].mediaType : undefined;
+  const mediaType = mediaOf(d.rec.type);
   const setLiteral = () => { if (lit == null) return; let v: unknown = lit; try { v = JSON.parse(lit); } catch { /* kept as text */ } change((rec) => { rec.literal = v; }); setLit(null); };
   return (
     <div className="agentsys-form ncv-inspector" data-testid="ncv-data-inspector" data-data={dkey}>
       <h4>▤ {d.id} <span className="muted small">data node{d.scope ? ` of the Loop ${d.scope}` : ""}</span></h4>
       <NameField value={d.id} label="Data id (label)" test="ncv-data-name" disabled={ro} hint="Renaming is an executable change: the id is renamed in every port, slot, feedback, publication and case that names it."
         onRename={(to) => { const r = renameData(def, ed.layout, dkey, to); if (ed.run(r) && "key" in r) ed.select(`data:${r.key}`); }} />
-      <Pick label="Type" test="ncv-data-type" value={d.rec.type} disabled={ro} none={false} options={Object.keys(reg.types).map((t) => ({ value: t }))} onChange={(v) => change((rec) => { rec.type = v; })} />
+      <Pick label="Type" test="ncv-data-type" value={d.rec.type} disabled={ro} none={false} options={Object.keys(reg.types).map((t) => ({ value: t }))} onChange={(v) => change((rec) => {
+        const next = mediaOf(v);
+        if (origin === "literal" && next) {
+          if (typeof rec.literal === "string") rec.literal = { mediaType: next, text: rec.literal };
+          else if (mediaType && rec.literal && typeof rec.literal === "object" && "text" in rec.literal) rec.literal = { ...rec.literal, mediaType: next };
+        }
+        rec.type = v;
+      })} />
       <Pick label="Origin" test="ncv-data-origin" value={origin} disabled={ro} none={false}
         options={[{ value: "produced", label: "produced by a node" }, { value: "input", label: "run input", disabled: !!d.scope }, { value: "literal", label: "literal (a constant)", disabled: !!d.scope }]}
-        onChange={(v) => change((rec) => { if (v === "input") { rec.input = rec.input ?? d.id; delete rec.literal; } else if (v === "literal") { rec.literal = has(rec, "literal") ? rec.literal : ""; delete rec.input; } else { delete rec.input; delete rec.literal; } })} />
+         onChange={(v) => change((rec) => { if (v === "input") { rec.input = rec.input ?? d.id; delete rec.literal; } else if (v === "literal") { rec.literal = has(rec, "literal") ? rec.literal : mediaType ? { mediaType, text: "" } : ""; delete rec.input; } else { delete rec.input; delete rec.literal; } })} />
       {origin === "input" && <label>Run input name<input value={d.rec.input ?? ""} disabled={ro} onChange={(e) => change((rec) => { rec.input = e.target.value; })} spellCheck={false} data-testid="ncv-data-input" /></label>}
-      {origin === "literal" && <label>Literal (JSON; plain text is kept as a string)<input value={literal} disabled={ro} onChange={(e) => setLit(e.target.value)} onBlur={setLiteral} onKeyDown={(e) => { if (e.key === "Enter") setLiteral(); }} spellCheck={false} data-testid="ncv-data-literal" /></label>}
+      {origin === "literal" && !(typedLiteral && mediaType) && <label>Literal (JSON; plain text is kept as a string)<input value={literal} disabled={ro} onChange={(e) => setLit(e.target.value)} onBlur={setLiteral} onKeyDown={(e) => { if (e.key === "Enter") setLiteral(); }} spellCheck={false} data-testid="ncv-data-literal" /></label>}
       <div className="small" data-testid="ncv-data-producer">Producer: {prod ? <><button className="link-btn" onClick={() => ed.select(prod.node)}>{prod.node}</button>.{prod.port} <span className="muted">({prod.what})</span></> : origin === "produced" ? "— none yet" : `— none (${origin === "input" ? `run input ${d.rec.input}` : "literal"})`}</div>
       <div className="small">Consumers ({cons.length}):</div>
       <ul className="ncv-list" data-testid="ncv-data-consumers">
@@ -2768,7 +2778,7 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
           {rp?.replay && rp.def && <ReplayPanel rp={rp.replay} def={rp.def} sel={sel} pointer={held} />}
           {sel && !selData && opDetails(sel)}
         </> : selData != null ? <>
-          <DataProps key={`props:${selData}`} ed={ed} reg={reg} dkey={selData} ro={ro} fixtures={fixtures} askDelete={setPending} onCommitted={onCommitted} />
+          <DataProps key={`props:${selData}`} ed={ed} reg={reg} dkey={selData} ro={ro} typedLiteral={!!defs} fixtures={fixtures} askDelete={setPending} onCommitted={onCommitted} />
           {defs && <div tabIndex={-1} ref={details} className="as-section-title">Values and history</div>}
           {dataEditor(selData) ?? <div className="small muted" data-testid="ncv-no-data-editor">Values, mapping and history open once this data node is part of a saved revision.</div>}
         </> : sel ? <>

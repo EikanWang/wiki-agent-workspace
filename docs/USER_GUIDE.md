@@ -2156,6 +2156,11 @@ which close with Escape.
     merged value; removing the last merged port brings `completion` back. A Loop holds the rest of the graph: put
     Decisions, Branches and Merges inside its body, followed by the End.
   - **Data inspector.** Select a data node:
+    - Choose **HTML**, **Markdown** (.md), **XML** or **JSON** under **Type**. For a run input, click **+ set**
+      to start a value, or paste the source directly in the run dock. For a literal, edit the source and click
+      **Apply to the draft**. Markup stays visible as text. JSON and XML show syntax hints when you leave the
+      editor. The document keeps its source text and media type; use a record or map for individually typed fields.
+      In the Type editor, choose **document** to select a format, including plain text or a custom media type.
     - A run input lists its frozen **value versions**. Edit one in the typed form (add a row, a map entry, change a
       document) or **Attach** a file (it is shown by its reference, never by its bytes), then **Freeze value**: a new
       version based on the one shown. No type or workflow revision changes.

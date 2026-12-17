@@ -2,7 +2,8 @@
    assertion rules from a form), follow its event log (SSE, or paged with a principal token), answer its waits, act
    on its gate, show its verdicts and Rounds and fork one from a recorded Round boundary. */
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { RunRow } from "../DataEditor";
+import type { RunRow, T } from "../DataEditor";
+import { DocumentSource } from "../DocumentSource";
 import {
   type Boundary, type DefView, type Event, type ForkPreview, requestId, type Rule, type RunView, sget, spost, storePath, studioToken, type Verdict, type Wait,
 } from "../agentStudioApi";
@@ -40,7 +41,7 @@ export function RunsPanel({ store, project, view, runs, run, ready, setRun, mode
   const [rules, setRules] = useState<Rule[]>([]);
   const [rule, setRule] = useState<{ kind: "break" | "assert"; site: string; expr: string; round: string }>({ kind: "break", site: "", expr: "", round: "" });
   const [budget, setBudget] = useState("");
-  const [types, setTypes] = useState<Record<string, unknown>>({});
+  const [types, setTypes] = useState<Record<string, T>>({});
   const [msg, setMsg] = useState<Msg>(null);
   // the run this form launched: its line reads the run's status from the run list as it is followed
   const [launched, setLaunched] = useState<{ run: string; status: string } | null>(null);
@@ -65,7 +66,7 @@ export function RunsPanel({ store, project, view, runs, run, ready, setRun, mode
     const body = panel.current?.closest(".as-dock-body");
     if (body) body.scrollTop = 0;
   }, [run, replay]);
-  useEffect(() => { sget<{ types: Record<string, unknown> }>(`${base}/types`).then((r) => setTypes(r.types)).catch(() => undefined); }, [base]);
+  useEffect(() => { sget<{ types: Record<string, T> }>(`${base}/types`).then((r) => setTypes(r.types)).catch(() => undefined); }, [base]);
   useEffect(() => { if (view.revisions.length && (number == null || !view.revisions.some((r) => r.number === number))) setNumber(view.revisions[view.revisions.length - 1].number); }, [view.revisions]);
   const pick = view.revisions.find((r) => r.number === number);
   useEffect(() => {
@@ -86,7 +87,9 @@ export function RunsPanel({ store, project, view, runs, run, ready, setRun, mode
       for (const p of ports) {
         if (frozen[p.name] && values.some((x) => x.inputVersion === frozen[p.name])) { inputs[p.name] = frozen[p.name]; continue; }
         const b = baseOf(p.type, types), v = vals[p.name];
-        const r = await spost<{ inputVersion: string }>(`${base}/inputs`, { project, port: p.name, type: p.type, value: b === "other" && typeof v === "string" ? parseOther(v) : v, requestId: requestId("input") });
+        const value = types[p.type]?.kind === "document" ? { mediaType: types[p.type].mediaType, text: String(v ?? "") }
+          : b === "other" && typeof v === "string" ? parseOther(v) : v;
+        const r = await spost<{ inputVersion: string }>(`${base}/inputs`, { project, port: p.name, type: p.type, value, requestId: requestId("input") });
         inputs[p.name] = r.inputVersion;
       }
       let plan: string | undefined;
@@ -139,7 +142,9 @@ export function RunsPanel({ store, project, view, runs, run, ready, setRun, mode
                   <option value="">a new value…</option>
                   {values.filter((x) => x.port === p.name).map((x) => <option key={x.inputVersion} value={x.inputVersion}>v{x.number}</option>)}
                 </select>}
-                {!frozen[p.name] && <ValueInput base={b === "other" ? "string" : b} value={vals[p.name]} onChange={(v) => setVals((x) => ({ ...x, [p.name]: v }))} test="as-run-input" port={p.name} />}
+                {!frozen[p.name] && (types[p.type]?.kind === "document"
+                  ? <DocumentSource media={types[p.type].mediaType ?? ""} text={String(vals[p.name] ?? "")} label={`${p.name}: ${p.type} source`} onChange={(v) => setVals((x) => ({ ...x, [p.name]: v }))} test="as-run-input" port={p.name} />
+                  : <ValueInput base={b === "other" ? "string" : b} value={vals[p.name]} onChange={(v) => setVals((x) => ({ ...x, [p.name]: v }))} test="as-run-input" port={p.name} />)}
               </label>
             );
           })}

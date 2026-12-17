@@ -658,15 +658,6 @@ def latest_type(db, project: str, name: str) -> str | None:
     return row[0] if row else None
 
 
-def _port_types(spec: Any) -> list[str]:
-    out = []
-    for t in (spec or {}).values() if isinstance(spec, dict) else ():
-        name = t if isinstance(t, str) else (t or {}).get("type") if isinstance(t, dict) else None
-        if isinstance(name, str):
-            out.append(name)
-    return out
-
-
 def pins(db, project: str, kind: str, body: dict[str, Any]) -> tuple[list[tuple[str, str]], list[dict[str, Any]]]:
     """The exact revisions a component body pins (site, revision) and the problems of its references. A type is
     referenced by name and pinned at the project's latest revision of that name when the component is saved."""
@@ -701,7 +692,7 @@ def pins(db, project: str, kind: str, body: dict[str, Any]) -> tuple[list[tuple[
                     out.append((f"nodes.{path}.workflow", row[0]))
     elif kind == "agent":
         iface = body.get("interface") or {}
-        names |= set(_port_types(iface.get("inputs"))) | set(_port_types(iface.get("outputs")))
+        names |= release.interface_types(iface)
         need("model", body.get("model"), "model")
         need("skill", body.get("skill"), "skill")
         for i, t in enumerate(body.get("tools") or []):
