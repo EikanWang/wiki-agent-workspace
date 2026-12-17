@@ -150,7 +150,7 @@ export default function ModelChoice({ value, onChange, session, provider, provid
   ) : null;
   if (value?.agent_system) {
     return (
-      <span className="model-choice" data-testid="model-choice" title={flow ? "Each question starts a Studio run. The project saves the question and discussion text as inputs." : "An agent system answers: its entry agent gets the question with its context"}>
+      <span className="model-choice" data-testid="model-choice" title={flow ? "Each run saves your question, discussion context and matching wiki excerpts as project inputs." : "An agent system answers: its entry agent gets the question with its context"}>
         {agentMenu}
         <span className="muted small" data-testid="model-choice-system">{flow ? "Project · text only" : team ? `${team.agents} agent${team.agents === 1 ? "" : "s"} · each question is a run` : "agent system"}</span>
         <button className="link-btn small" onClick={() => onChange(null)} title="Back to the default agent" data-testid="model-choice-reset">default</button>

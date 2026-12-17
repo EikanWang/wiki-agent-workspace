@@ -7,6 +7,8 @@ from ..errors import ApiError, bad_request
 from ..kv import kv_put
 from . import runs, service
 
+LIVE_HINT = "Enable Live model calls in Agent Studio → Runs & history → Launch."
+
 
 @dataclass(frozen=True)
 class Choice:
@@ -52,6 +54,12 @@ def resolve(ctx, sid):
     host = _host(ctx, sid.split(":")[1])
     for choice in host.session.read(choices, host.path.stem):
         if choice.id == sid:
+            # Report an unavailable model before saving the question or collecting wiki text.
+            release, _ = runs._release(host, choice.revision)
+            problems = runs.live_problems(host.engine.releases[release])
+            if problems:
+                problem = problems[0]
+                raise bad_request(LIVE_HINT if problem['code'] == 'live_off' else problem['message'], problem['code'])
             return host, choice
     raise bad_request("This Studio workflow is no longer available. Choose another answerer.", "WORKFLOW_UNAVAILABLE")
 
@@ -62,7 +70,7 @@ def answer(ctx, selected, *, question, evidence, session_id, thread_id, message_
     rid = None
     cancelled = ("cancelled", "", "CANCELLED", "Workflow stopped")
 
-    def freeze(db):
+    def freeze(db, evidence):
         values = {"question": question, "evidence": evidence} if choice.evidence else {
             "question": f"{question}\n\nDiscussion context:\n{evidence}"}
         return {port: service.freeze_input(db, service.OWNER, {
@@ -75,7 +83,11 @@ def answer(ctx, selected, *, question, evidence, session_id, thread_id, message_
         if stopped:
             return cancelled
         try:
-            inputs = await asyncio.to_thread(host.session.write, freeze)
+            emit("notice", {"message": "Looking up wiki evidence…"})
+            excerpts = await asyncio.to_thread(evidence)
+            if stopped:
+                return cancelled
+            inputs = await asyncio.to_thread(host.session.write, freeze, excerpts)
             if stopped:
                 return cancelled
             launched = await asyncio.to_thread(runs.launch, host, service.OWNER, {
@@ -105,7 +117,7 @@ def answer(ctx, selected, *, question, evidence, session_id, thread_id, message_
             return "failed", "", "WORKFLOW_FAILED", f"{choice.name}: {reason}. See Runs & history in Agent Studio."
         except ApiError as exc:
             if exc.code == "live_off":
-                return "failed", "", exc.code, "Enable Live model calls in Agent Studio → Runs & history → Launch."
+                return "failed", "", exc.code, LIVE_HINT
             return "failed", "", exc.code, exc.message
 
     def stop():

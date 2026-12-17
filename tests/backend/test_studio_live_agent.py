@@ -89,7 +89,7 @@ async def test_a_live_model_is_an_explicit_choice_the_host_settings_decide(api, 
     assert _turns() == []  # choosing a live Model calls nothing
 
 
-async def test_project_answers_wiki_discussions(api, settings):
+async def test_project_answers_wiki_discussions(api, settings, workspace):
     settings.workflows = {"live_models": True}
     h, p, r, c = await _project(api)
     r = (await _apply(h, r, "a1", liveModel=LIVE, interface=READER)).json()
@@ -100,6 +100,7 @@ async def test_project_answers_wiki_discussions(api, settings):
     [choice] = [w for w in choices if w["name"] in ("Wiki", "Research")]
     assert choice["name"] == "Wiki"
     doc = await api.open_doc()
+    (workspace / "operations.md").write_text("The captured trace is saved as graph.json.")
     _queue(*[_reply("done", {"answer": "Operations"}), _reply("done", {"verdict": "Verified.", "ok": True})] * 2)
     response = await api.post(f"/api/v1/documents/{doc['document_id']}/threads", json={
         "whole_document": True, "version_sha256": doc["sha256"], "question": "What is captured?",
@@ -111,6 +112,7 @@ async def test_project_answers_wiki_discussions(api, settings):
     rid = next(e["payload"]["run_id"] for e in events if e["type"] == "agent_system")
     assert (await h.ok("get", f"/runs/{rid}"))["revision"] == workflow["revision"]
     assert "captures PyTorch operations" in _turns()[0]["prompt"]
+    assert "graph.json" in _turns()[0]["prompt"]
     reply = await api.post(f"/api/v1/threads/{response.json()['thread_id']}/messages", json={"text": "Why?"})
     events = await api.wait_job(reply.json()["job_id"])
     assert events[-1]["type"] == "completed", events[-1]
@@ -161,6 +163,12 @@ async def test_a_live_run_is_refused_at_launch_when_the_host_no_longer_calls_it(
     denied = await h.api.post(url, json={"live": True}, headers={"X-Studio-Token": "project"})
     assert denied.status_code == 403
     assert (await h.ok("get", "/live"))["live"] is False
+    doc = await app.api.open_doc()
+    choice = (await app.api.get('/api/v1/studio/discussion-workflows')).json()['workflows'][0]
+    refused = await app.api.post(f"/api/v1/documents/{doc['document_id']}/threads", json={
+        'whole_document': True, 'version_sha256': doc['sha256'], 'question': 'Test?',
+        'model_choice': {'agent_system': choice['id']}})
+    assert refused.status_code == 400 and 'Enable Live model calls' in refused.text
     off = await h.api.post(f"{h.base}/runs", json={"project": p, "revision": w["revision"], "inputs": ins, "requestId": "r1"})
     assert off.status_code == 422 and off.json()["error"]["code"] == "live_off", off.text
     assert (await h.api.post(url, json={"live": True})).json() == {"live": True}
