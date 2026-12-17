@@ -854,8 +854,13 @@ function QuickReply({ item, ctx, onClose, onOpen }: { item: MonItem; ctx: TileCt
   // a control command (/model …) is for the conversation's composer: it sets what the next messages run with there
   const cmd = /^\/(\w+)/.exec(text.trim());
   const isCommand = !!cmd && commandsFor(item.provider).some((c) => c.name === cmd[1].toLowerCase() || (cmd[1].toLowerCase() === "variant" && c.name === "effort"));
-  const toConversation = () => {
-    ctx.kept.set(`text:${keyOf(item)}`, text);
+  const toConversation = async () => {
+    const key = `text:${keyOf(item)}`;
+    const draft = ctx.kept.get(key);
+    if (draft && draft !== text && !await confirmAction({ title: "Replace conversation draft?",
+      message: "This conversation already has an unsent message. Replace it with the command from Quick Reply?",
+      confirmLabel: "Replace draft" })) return;
+    ctx.kept.set(key, text);
     setText("");
     onClose();
     onOpen();

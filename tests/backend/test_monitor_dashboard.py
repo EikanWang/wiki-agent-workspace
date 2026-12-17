@@ -518,3 +518,6 @@ def test_long_history_works_out_only_the_visible_lines(monkeypatch):
     assert d["today"] == [f"… {len(today) - (mctx.MAX_TODAY - 1)} earlier today"] + today[-(mctx.MAX_TODAY - 1):]
     # nothing to cap: unchanged
     assert mctx._condense(msgs[-3:], "/proj", limit=5) == mctx._condense(msgs[-3:], "/proj")
+    code = {"role": "assistant", "text": "```py\nprint(42)\n```"}
+    assert mctx._condense([code], None) == ["Agent: See conversation for the full response."]
+    assert mctx._condense([code, *msgs[-3:]], None, limit=2)[0].startswith("… 2 earlier")

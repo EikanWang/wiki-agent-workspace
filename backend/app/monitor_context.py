@@ -356,7 +356,10 @@ def _condense(msgs: list[dict[str, Any]], directory: str | None, stamp: bool = F
             return tools_line(msgs[e[1]:e[2]])
         m = msgs[e[1]]
         user = m.get("role") == "user"
-        text = brief(m.get("text"), 140) if user else outcome(m.get("text"), 140)
+        raw = m.get("text") or ""
+        text = brief(raw, 140) if user else outcome(raw, 140)
+        if not user and not text and re.search(r"\w", raw):
+            text = "See conversation for the full response."
         return f"{hhmm(m)}{'You' if user else 'Agent'}: {text}" if text else ""
 
     def shown(e: tuple[Any, ...]) -> bool:

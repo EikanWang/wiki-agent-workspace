@@ -6874,6 +6874,16 @@ test("Agents dashboard: a new turn after leaving a conversation appears in catch
   await expect(page.getByTestId("view-diff")).toHaveClass(/active/);
   await page.getByTestId("nav-back").click();
   await expect(card).toBeVisible();
+  await card.getByTestId("mon-card").click();
+  await page.getByTestId("mon-input").fill("Keep this draft");
+  await page.getByTestId("mon-stage-close").click();
+  await card.getByTestId("mon-reply").click();
+  await card.getByTestId("mon-reply-input").fill("/model");
+  await card.getByTestId("mon-reply-to-conversation").click();
+  await page.getByTestId("confirm-cancel").click();
+  await expect(card.getByTestId("mon-reply-input")).toHaveValue("/model");
+  await card.getByTestId("mon-card").click();
+  await expect(page.getByTestId("mon-input")).toHaveValue("Keep this draft");
 });
 
 test("Agents: a sound of your choice when a session starts needing you", async ({ page }) => {
