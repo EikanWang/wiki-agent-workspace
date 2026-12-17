@@ -2615,7 +2615,9 @@ browser opened again, starts where you were last in any tab.
   reviewed by scrolling.
 - When a file changes on disk (agent, terminal, Git), a banner offers **Refresh**; your position is kept.
 - **↻** (file tree, diff view) re-reads from disk. Its icon spins until the refresh is done, at least one full turn.
-  Normally not needed: the file watcher keeps the tree up to date. If a folder cannot be listed (server
+  Normally not needed: the file watcher keeps the tree up to date. If the watcher starts with a “Too many
+  open files” error, the app automatically checks that folder every few seconds instead. Restart the server
+  after freeing up file watchers to resume native notifications. If a folder cannot be listed (server
   unreachable), the tree keeps the earlier listing with a **Retry** link.
 - **Refresh one folder**: hover a folder (or a root folder) in the tree and click its **↻**. Only that folder and
   the folders open inside it are re-read. Expanding a folder always re-reads it too.

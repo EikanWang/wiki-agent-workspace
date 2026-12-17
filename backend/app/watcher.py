@@ -9,6 +9,7 @@ The server stays responsive; until registration completes the UI's manual refres
 from __future__ import annotations
 
 import asyncio
+import errno
 import logging
 import multiprocessing as mp
 import os
@@ -24,12 +25,34 @@ from .events import EventBus
 log = logging.getLogger("waw.watcher")
 
 
+def _watch_batches(root: str, flt):
+    from watchfiles import watch
+
+    def batches(**options):
+        return watch(root, debounce=500, step=100, watch_filter=flt, recursive=True,
+                     ignore_permission_denied=True, rust_timeout=1000, yield_on_timeout=True, **options)
+
+    # watchfiles creates the native watcher lazily. Only retry before the first batch (even an empty one).
+    ready = False
+    try:
+        for changes in batches():
+            ready = True
+            yield changes
+        return
+    except (RuntimeError, OSError) as exc:
+        # Linux also reports EMFILE when the user's inotify instances are exhausted.
+        if ready or (getattr(exc, "errno", None) != errno.EMFILE and "(os error 24)" not in str(exc)):
+            raise
+        log.warning("Cannot start native watcher for %s: %s; switching to polling", root, exc)
+    yield from batches(force_polling=True, poll_delay_ms=2000)
+
+
 def _child_main(root: str, conn, excluded: list[str]) -> None:  # pragma: no cover - separate process
     """Child process: run watchfiles.watch and send one message per batch over the pipe."""
     import signal
 
     signal.signal(signal.SIGINT, signal.SIG_IGN)
-    from watchfiles import Change, watch
+    from watchfiles import Change
 
     excluded_set = set(excluded)
 
@@ -42,8 +65,7 @@ def _child_main(root: str, conn, excluded: list[str]) -> None:  # pragma: no cov
     try:
         conn.send({"type": "starting"})
         first = True
-        for changes in watch(root, debounce=500, step=100, watch_filter=flt, recursive=True, ignore_permission_denied=True,
-                             rust_timeout=1000, yield_on_timeout=True):
+        for changes in _watch_batches(root, flt):
             if first:
                 first = False
                 conn.send({"type": "ready"})

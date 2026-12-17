@@ -12,8 +12,27 @@ import time
 from pathlib import Path
 
 import pytest
+import watchfiles
 
 from backend.app import watcher as W
+
+
+def test_watcher_polls_after_native_instance_exhaustion(monkeypatch):
+    change = {(watchfiles.Change.added, "/wiki/new.md")}
+
+    def watch(root, **options):
+        if not options.get("force_polling"):
+            raise RuntimeError("Error creating recommended watcher: Too many open files (os error 24)")
+        yield set()
+        yield change
+        raise OSError(24, "polling failed")
+
+    monkeypatch.setattr(watchfiles, "watch", watch)
+    batches = W._watch_batches("/wiki", None)
+    assert next(batches) == set()
+    assert next(batches) == change
+    with pytest.raises(OSError, match="polling failed"):
+        next(batches)
 
 
 class Docs:
