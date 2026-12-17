@@ -206,7 +206,7 @@ export default function AgentStudioView({ nav, onNav, machines, link, hidden = f
     setSettings(false);
     setLibrary(false);
     setLinkedRun(null);
-    if (next.item) setForces(false);
+    if (next.item || next.project !== project || next.store !== store) setForces(false);
     if (next.project !== project) setWorkflow(null);
     if (next.store !== store) setProjectsOf(null);
     onNav(next);
@@ -360,7 +360,11 @@ export default function AgentStudioView({ nav, onNav, machines, link, hidden = f
           onCreated={async (c) => {
             if (activeStore.current !== store) return;
             refresh();
-            if (navigation.current !== plannerNavigation || !(await confirmLeaveForces("Opening the new project"))) return;
+            if (navigation.current !== plannerNavigation) return;
+            if (!(await confirmLeaveForces("Opening the new project"))) {
+              if (navigation.current === plannerNavigation) setMsg({ text: `Project ${c.name} created: open it from the conversation or the project picker` });
+              return;
+            }
             if (navigation.current !== plannerNavigation) return;
             navigate({ store, project: c.project, item: c.first });
             setMsg({ text: `Project ${c.name} created with ${c.workflows.length} workflow${c.workflows.length === 1 ? "" : "s"}` });

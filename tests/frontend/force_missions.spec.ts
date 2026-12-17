@@ -2,13 +2,14 @@ import { expect, test, type Page } from "@playwright/test";
 import { blankProject, login } from "./agentstudio_helpers";
 
 async function example(page: Page) {
-  const { errs } = await login(page);
-  const { view } = await blankProject(page, `force-${Date.now().toString(36)}`);
+  const { call, errs } = await login(page);
+  const store = `force-${Date.now().toString(36)}`;
+  const { view, project } = await blankProject(page, store);
   await view.getByTestId("as-tab-forces").click();
   await view.getByTestId("tf-starter-add").click();
   await expect(view.getByTestId("tf-tab-forces")).toContainText("(1)", { timeout: 15000 });
   await view.getByTestId("tf-tab-forces").click();
-  return { view, errs };
+  return { view, errs, call, missions: `/studio/stores/${store}/projects/${project}/task-forces/missions` };
 }
 
 test("Task Forces: three independent engineers, QA, summary, and a lesson for the next mission", async ({ page, request }) => {
@@ -87,5 +88,47 @@ test("Task Forces: save review settings, assign a manual task, revise on a diffe
   await board.getByTestId("fb-accept").click();
   await expect(board).toHaveAttribute("data-status", "completed", { timeout: 20000 });
   await expect(node).toHaveAttribute("data-status", "accepted");
+  expect(errs).toEqual([]);
+});
+
+test("Task Forces: another reviewer's revision cannot silently take over a draft", async ({ page, request }) => {
+  await request.post("/e2e/reset-ui-state");
+  const { view, errs, call, missions } = await example(page);
+  await view.getByTestId("tf-force-review").check();
+  await view.getByTestId("tf-force-maxattempts").fill("3");
+  await view.getByTestId("tf-save").click();
+  await expect(view.getByTestId("tf-dirty")).toBeHidden();
+  await view.getByTestId("tf-tab-launch").click();
+  await view.getByTestId("tf-launch-objective").fill("Review a proposal");
+  await view.getByTestId("tf-launch-mode-manual").check();
+  await view.getByTestId("tf-plan-title").fill("Write the proposal");
+  await view.getByTestId("tf-plan-criteria").fill("Include the timeline");
+  await view.getByTestId("tf-launch-go").click();
+  const board = view.getByTestId("fb-mission-view");
+  await expect(board.getByTestId("fb-node")).toHaveAttribute("data-status", "submitted", { timeout: 20000 });
+  await board.getByTestId("fb-node").click();
+  await board.getByTestId("fb-task-note").fill("Add milestone dates");
+  await board.getByTestId("fb-task-worker").selectOption("engineers:3");
+  const id = await view.getByTestId("fb-mission").getAttribute("data-id");
+  const task = await board.getByTestId("fb-task").getAttribute("data-task");
+  const expectedAttempt = await board.getByTestId("fb-attempt").getAttribute("data-id");
+  const other = await call("POST", `${missions}/${id}`, { action: "revise", task, expectedAttempt,
+    requestId: "other-review", note: "Clarify the delivery plan", worker: "engineers:2" });
+  expect(other.status).toBe(200);
+  await expect(board.getByTestId("fb-stale-draft")).toContainText("attempt #1", { timeout: 20000 });
+  await expect(board.getByTestId("fb-node")).toHaveAttribute("data-status", "submitted", { timeout: 20000 });
+  await expect(board.getByTestId("fb-accept")).toBeDisabled();
+  await expect(board.getByTestId("fb-revise")).toBeDisabled();
+  await expect(board.getByTestId("fb-task-note")).toHaveValue("Add milestone dates");
+  await expect(board.getByTestId("fb-task-worker")).toBeDisabled();
+  await board.getByTestId("fb-stale-keep").click();
+  await board.getByTestId("fb-revise").click();
+  await expect(board.getByTestId("fb-attempt")).toHaveCount(3);
+  await expect(board.getByTestId("fb-node")).toHaveAttribute("data-status", "submitted", { timeout: 20000 });
+  await expect(board.getByTestId("fb-attempt").first()).toContainText("Engineers #3");
+  await expect(board.getByTestId("fb-attempt").nth(1).getByTestId("fb-revision-note")).toContainText("Add milestone dates");
+  await expect(board.getByTestId("fb-attempt").last().getByTestId("fb-revision-note")).toContainText("Clarify the delivery plan");
+  await board.getByTestId("fb-accept").click();
+  await expect(board).toHaveAttribute("data-status", "completed", { timeout: 20000 });
   expect(errs).toEqual([]);
 });

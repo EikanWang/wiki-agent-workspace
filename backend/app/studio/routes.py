@@ -309,7 +309,9 @@ async def deliver(name: str, project: str, request: Request, body: dict[str, Any
     """The fake-provider inbox (an operator action): one external event into a run's synthetic world, optionally
     with the observation rows it reports."""
     h, actor = await _host_actor(ctx, name, request)
-    return await runs.deliver(h, actor, project, body)
+    result = await runs.deliver(h, actor, project, body)
+    await force_runtime.run_changed(ctx, h, result["run"])
+    return result
 
 
 @router.get("/stores/{name}/projects/{project}/catalog")

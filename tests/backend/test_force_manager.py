@@ -489,4 +489,41 @@ def test_large_organizations_keep_every_pool_id():
     m["tasks"] = [task(f"t{i}", "accepted", pool=pools[0]["id"], attempts=[attempt(f"a{i}", output="x" * 9000)])
                   for i in range(128)]
     p = fm.prompt(m, "update")
-    assert len(p) <= fm.PROMPT_LIMIT and all(f"- pool `{q['id']}`" in p for q in pools)
+    assert len(p) <= fm.PROMPT_LIMIT and all(f"- `{q['id']}` slots 1-1" in p for q in pools)  # compact keys
+    assert all(f"\n{'  ' * (1 + i % 6)}- `{q['id']}`" in p for i, q in enumerate(pools))  # the hierarchy
+
+
+def test_large_organizations_keep_every_pool_override_and_task_in_the_worst_case():
+    m = mission(maxTasks=128)
+    tpl, names = m["snapshot"]["templates"], m["snapshot"]["roleNames"]
+    for t in tpl:
+        t["instructions"] = "I" * 8000
+    tpl[1]["instructions"] = "Cite sources " + "I" * 8000
+    wfs = [f"wf{i:02d}-" + "w" * 36 for i in range(64)]
+    for i, wf in enumerate(wfs):
+        tpl.append({"id": f"o{i:02d}-" + "t" * 60, "name": f"Name{i:02d}" + "M" * 94, "role": f"role{i}",
+                    "workflow": wf, "instructions": f"Focus{i:02d} " + "J" * 8000, "workspace": "scratch"})
+        names[f"role{i}"] = f"Role{i:02d}" + "R" * 94
+    pools = [{"id": f"p{i:02d}-" + "y" * 61, "name": "N" * 100, "template": "res", "min": 1, "max": 1,
+              "concurrency": 1, "overrides": {"1": tpl[3 + i]["id"]},
+              **({"reportsTo": f"p{i - 1:02d}-" + "y" * 61} if i % 6 else {})} for i in range(64)]
+    m["snapshot"]["force"]["pools"] = pools
+    m["objective"] = "O" * 16_000
+    m["notes"] = ["N" * 5000] * 20
+    m["events"] = [{"at": 1, "message": "E" * 1000}] * 50
+    m["manager"] = [{"id": f"x{ph}", "worker": "manager", "template": "boss", "status": "rejected", "started": 1,
+                     "phase": ph, "error": "X" * 5000} for ph in ("update", "summary")]
+    m["tasks"] = [task(f"t{i:03d}-" + "k" * 59, "accepted", pool=pools[i % 64]["id"], worker=f"{pools[i % 64]['id']}:1",
+                       attempts=[attempt(f"a{i}", output="x" * 20_000)]) for i in range(128)]
+    for t in m["tasks"]:
+        t["title"] = "T" * 4000
+    keys = [k for k, _, _ in fm.organization(m)]
+    assert sum(map(len, keys)) <= fm.ORG_KEYS and "default" not in keys[1]  # every slot overridden
+    for phase in ("update", "summary"):
+        p = fm.prompt(m, phase)
+        assert len(p) <= fm.PROMPT_LIMIT and p.startswith(f"TASK FORCE PHASE: {phase}\n") and "YOUR JOB" in p
+        for q, wf in zip(pools, wfs):
+            assert f"- `{q['id']}` slots 1-1 (1 standing, 1 at once): 1: \"Name" in p and f"`{wf}`" in p
+        assert all(f"- `{t['id']}` [accepted]" in p for t in m["tasks"])
+        assert all(f"slot 1 focus: Focus{i:02d}" in p for i in range(64))  # every active override's focus
+        assert "Cite sources" not in p and "focus: III" not in p  # the unused default template's focus is omitted

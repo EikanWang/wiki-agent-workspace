@@ -81,6 +81,7 @@ test("Unsaved task force edits are kept or explicitly discarded when leaving the
   // discarding them opens the other project
   await panel.getByTestId("as-picker-project").selectOption({ label: "First" });
   await page.getByTestId("confirm-ok").click();
+  await expect(view.getByTestId("as-designer-slot")).toBeVisible();
   await expect(view.getByTestId("as-workflow").getByTestId("as-title")).toHaveText("First");
   expect(errs).toEqual([]);
 });

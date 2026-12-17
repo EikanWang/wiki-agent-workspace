@@ -5,6 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { choiceLabel, ID_RULE as ID_RE, LIMITS, setForceDirty, type Catalog, type Choice, type Force, type ForceProps, type Pool, type Spec, type Template } from "./forceApi";
 import { Status, type Msg } from "./common";
+import { confirmAction } from "../Confirm";
 import "./ForceDesigner.css";
 
 export interface Issue { path: string; message: string }
@@ -378,7 +379,7 @@ export function ForceDesigner({ catalog, missions, busy, save, launch, openMissi
       </div>
       {conflict && (
         <div className="tf-banner warn" role="alert" data-testid="tf-conflict">
-          The saved engineers and task forces changed elsewhere while you were editing.
+          The saved worker templates and task forces changed elsewhere while you were editing.
           <button type="button" className="btn small" onClick={discard} data-testid="tf-conflict-discard">Load the saved ones (drop my edits)</button>
           <button type="button" className="btn small" onClick={overwrite} data-testid="tf-conflict-keep">Keep my edits and save over them</button>
         </div>
@@ -656,7 +657,7 @@ function Forces({ draft, catalog, issues, sel, setSel, selP, setSelP, updF, setF
         <fieldset className="tf-limits">
           <legend>Limits</legend>
           <label className="tf-field"><span>Run at once</span><Num value={f.concurrency} onChange={(v) => set({ concurrency: v })} min={1} max={LIMITS.concurrency} label="Workers running at once" test="tf-force-concurrency" /><Err list={issues} path={`${fp}.concurrency`} /></label>
-          <label className="tf-field"><span>Runs per mission</span><Num value={f.budget} onChange={(v) => set({ budget: v })} min={1} max={LIMITS.budget} label="Workflow runs per mission" test="tf-force-budget" /><Err list={issues} path={`${fp}.budget`} /></label>
+          <label className="tf-field"><span>Steps per run</span><Num value={f.budget} onChange={(v) => set({ budget: v })} min={1} max={LIMITS.budget} label="Steps per workflow run, including child workflows" test="tf-force-budget" /><Err list={issues} path={`${fp}.budget`} /></label>
           <label className="tf-field"><span>Tasks</span><Num value={f.maxTasks} onChange={(v) => set({ maxTasks: v })} min={1} max={LIMITS.maxTasks} label="Most tasks" test="tf-force-maxtasks" /><Err list={issues} path={`${fp}.maxTasks`} /></label>
           <label className="tf-field"><span>Attempts per task</span><Num value={f.maxAttempts} onChange={(v) => set({ maxAttempts: v })} min={1} max={LIMITS.maxAttempts} label="Attempts per task" test="tf-force-maxattempts" /><Err list={issues} path={`${fp}.maxAttempts`} /></label>
           <label className="tf-check"><input type="checkbox" checked={f.review} onChange={(e) => set({ review: e.target.checked })} data-testid="tf-force-review" /> I accept each submission myself <span className="small muted">(off: successful submissions are accepted automatically)</span></label>
@@ -873,24 +874,40 @@ function Launch({ catalog, draft, missions, disabled, initial, openMission, save
   const [tasks, setTasks] = useState<Spec[]>([]);
   const [json, setJson] = useState<string | null>(null);
   const [jsonErr, setJsonErr] = useState<string | null>(null);
-  const [touched, setTouched] = useState(false);
+  // the graph as it was made for you (the first empty task); anything else in it was written by hand
+  const [auto, setAuto] = useState("[]");
   const force = catalog.forces.find((f) => f.id === fid) ?? null;
   const stale = !!fid && unsaved(fid, draft, catalog);
   const planIssues = force && mode === "manual" ? validatePlan(tasks, force) : [];
   const editingJson = mode === "manual" && json !== null;
   // a launch being written is unsaved work (the leave guards ask), apart from the catalog's edits
-  // `touched`: the task graph was changed by hand (any field, a task added or removed, JSON used), whichever mode is on
-  const pending = objective.trim() !== "" || touched || json !== null;
+  // a hand-written task graph (or JSON being written) is kept whichever mode is on, until launched or discarded
+  const manualWork = json !== null || (tasks.length > 0 && canonical(tasks) !== auto);
+  const pending = objective.trim() !== "" || manualWork;
   useEffect(() => { setForceDirty(pending, "launch"); }, [pending]);
-  const reset = () => { setObjective(""); setMode("plan"); setTasks([]); setTouched(false); setJson(null); setJsonErr(null); };
+  const resetGraph = () => { setTasks([]); setAuto("[]"); setJson(null); setJsonErr(null); };
+  const reset = () => { setObjective(""); setMode("plan"); resetGraph(); };
+  const discard = async () => {
+    if (!await confirmAction({ title: "Discard this launch?", confirmLabel: "Discard", danger: true,
+      message: "The objective and the task graph written here are cleared. Saved task forces are not changed." })) return;
+    reset(); setKept(null);
+  };
   // what the form holds now, for a launch that answers after it was edited further
-  const now = useRef({ objective, mode, tasks, json, touched });
-  now.current = { objective, mode, tasks, json, touched };
-  const [kept, setKept] = useState(false);
+  const now = useRef({ fid, objective, mode, tasks, json });
+  now.current = { fid, objective, mode, tasks, json };
+  // after a launch: "edited" (edits made while it was on its way are kept), "manual" (manager planning was launched;
+  // the hand-written graph, not sent, is kept)
+  const [kept, setKept] = useState<null | "edited" | "manual">(null);
   const ok = !!force && objective.trim().length > 0 && !stale && (mode === "plan" || (!planIssues.length && !editingJson));
-  const editTasks = (f: (l: Spec[]) => Spec[]) => { setTouched(true); setKept(false); setTasks(f); };
+  const editTasks = (f: (l: Spec[]) => Spec[]) => { setKept(null); setTasks(f); };
   const updTask = (i: number, patch: Partial<Spec>) => editTasks((l) => l.map((t, n) => (n === i ? { ...t, ...patch } : t)));
-  const addTask = (byHand = true) => (byHand ? editTasks : setTasks)((l) => [...l, emptySpec(slug(`task-${l.length + 1}`, l.map((t) => t.id), "task"), force?.pools[0]?.id ?? "")]);
+  const addTask = () => editTasks((l) => [...l, emptySpec(slug(`task-${l.length + 1}`, l.map((t) => t.id), "task"), force?.pools[0]?.id ?? "")]);
+  const chooseManual = () => {
+    setMode("manual");
+    if (tasks.length) return;
+    const first = [emptySpec("task-1", force?.pools[0]?.id ?? "")];
+    setTasks(first); setAuto(canonical(first));
+  };
   const removeTask = (i: number) => editTasks((l) => {
     const gone = l[i].id;
     return l.filter((_, n) => n !== i).map((t) => ({ ...t, dependsOn: t.dependsOn.filter((d) => d !== gone) }));
@@ -912,20 +929,30 @@ function Launch({ catalog, draft, missions, disabled, initial, openMission, save
     if (!launched) return;
     // cleared only when it is still what was launched: edits made while it was on its way stay (still unsaved work)
     const c = now.current;
-    if (c.objective === sent.objective && c.mode === sent.mode && c.tasks === sent.tasks && c.json === sent.json) reset();
-    else setKept(true);
+    if (c.fid !== sent.fid || c.objective !== sent.objective || c.mode !== sent.mode || c.tasks !== sent.tasks || c.json !== sent.json) setKept("edited");
+    else if (sent.mode === "plan" && manualWork) { setObjective(""); setKept("manual"); }
+    else { reset(); setKept(null); }
   };
-  if (!choices.length) return <p className="muted tf-empty">Make and save a task force first; then launch it here with an objective.</p>;
+  const discardButton = pending && <button type="button" className="btn small" onClick={() => void discard()} disabled={disabled} data-testid="tf-launch-discard">Discard this launch…</button>;
+  if (!choices.length) {
+    return (
+      <div className="tf-empty">
+        <p className="muted">Make and save a task force first; then launch it here with an objective.</p>
+        {pending && <p className="small muted" data-testid="tf-launch-orphan">A launch written earlier is still kept here (its objective or task graph).</p>}
+        {discardButton}
+      </div>
+    );
+  }
   return (
     <div className="tf-launch" data-testid="tf-launch">
       <section className="tf-form" aria-label="Launch a mission">
         <div className="tf-row">
           <label className="tf-field"><span>Task force</span>
-            <select value={fid} onChange={(e) => setFid(e.target.value)} data-testid="tf-launch-force">
+            <select value={fid} onChange={(e) => { setFid(e.target.value); setKept(null); }} data-testid="tf-launch-force">
               {choices.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
             </select>
           </label>
-          {force && <span className="small muted">{force.pools.length} pools · {force.concurrency} at once · {force.budget} runs · {force.review ? "you accept each submission" : "submissions are accepted automatically"}</span>}
+          {force && <span className="small muted">{force.pools.length} pools · {force.concurrency} at once · {force.budget} steps per run · {force.review ? "you accept each submission" : "submissions are accepted automatically"}</span>}
         </div>
         {stale && (
           <div className="tf-banner warn" role="alert" data-testid="tf-launch-stale">{force ? "This task force has unsaved edits; save them to launch what you see." : "This task force is not saved yet; save it to launch it."}
@@ -933,23 +960,24 @@ function Launch({ catalog, draft, missions, disabled, initial, openMission, save
           </div>
         )}
         <label className="tf-field"><span>Objective</span>
-          <textarea rows={4} value={objective} onChange={(e) => { setObjective(e.target.value); setKept(false); }} placeholder="What the team should achieve, and what done looks like." data-testid="tf-launch-objective" />
+          <textarea rows={4} value={objective} onChange={(e) => { setObjective(e.target.value); setKept(null); }} placeholder="What the team should achieve, and what done looks like." data-testid="tf-launch-objective" />
         </label>
         <fieldset className="tf-field">
           <legend>Tasks</legend>
           <label className="tf-check"><input type="radio" name="tf-mode" checked={mode === "plan"} onChange={() => setMode("plan")} data-testid="tf-launch-mode-plan" /> The manager plans them</label>
-          <label className="tf-check"><input type="radio" name="tf-mode" checked={mode === "manual"} onChange={() => { setMode("manual"); if (!tasks.length) addTask(false); }} data-testid="tf-launch-mode-manual" /> I write the task graph</label>
+          <label className="tf-check"><input type="radio" name="tf-mode" checked={mode === "manual"} onChange={chooseManual} data-testid="tf-launch-mode-manual" /> I write the task graph</label>
+          {mode === "plan" && manualWork && <span className="small warn" data-testid="tf-launch-manual-unused">Your hand-written task graph{json !== null ? " (with JSON not used yet)" : ""} is kept but not sent while the manager plans; choose "I write the task graph" to launch it.</span>}
         </fieldset>
         {mode === "manual" && force && (
           <section className="tf-plan" aria-label="Task graph" data-testid="tf-plan">
             <div className="tf-row">
-              <button type="button" className="btn small" onClick={() => addTask()} disabled={tasks.length >= force.maxTasks} data-testid="tf-plan-add">+ Task</button>
+              <button type="button" className="btn small" onClick={addTask} disabled={tasks.length >= force.maxTasks} data-testid="tf-plan-add">+ Task</button>
               <button type="button" className="btn small" onClick={() => { setJson(JSON.stringify({ tasks }, null, 2)); setJsonErr(null); }} disabled={json !== null} aria-expanded={json !== null} data-testid="tf-plan-json">Edit as JSON</button>
               <span className="small muted">{tasks.length}/{force.maxTasks} tasks</span>
             </div>
             {json !== null && (
               <div className="tf-field">
-                <textarea rows={10} className="mono small" value={json} onChange={(e) => { setJson(e.target.value); setKept(false); }} aria-label="Task graph as JSON" data-testid="tf-plan-json-text" />
+                <textarea rows={10} className="mono small" value={json} onChange={(e) => { setJson(e.target.value); setKept(null); }} aria-label="Task graph as JSON" data-testid="tf-plan-json-text" />
                 {jsonErr && <span className="small error-text" role="alert">{jsonErr}</span>}
                 <div className="tf-row">
                   <button type="button" className="btn small primary" onClick={applyJson} data-testid="tf-plan-json-apply">Use this</button>
@@ -980,7 +1008,7 @@ function Launch({ catalog, draft, missions, disabled, initial, openMission, save
                         </select>
                         <Err list={planIssues} path={`tasks.${i}.worker`} />
                       </label>
-                      <button type="button" className="btn small danger tf-task-remove" onClick={() => removeTask(i)} aria-label={`Remove task ${t.id}`}>✕</button>
+                      <button type="button" className="btn small danger tf-task-remove" onClick={() => removeTask(i)} aria-label={`Remove task ${t.id}`} data-testid="tf-plan-remove">✕</button>
                     </div>
                     <label className="tf-field"><span>What to do</span><textarea rows={2} value={t.title} maxLength={LIMITS.title} onChange={(e) => updTask(i, { title: e.target.value })} data-testid="tf-plan-title" /><Err list={planIssues} path={`tasks.${i}.title`} /></label>
                     <label className="tf-field"><span>Acceptance criteria</span><textarea rows={2} value={t.criteria} maxLength={LIMITS.criteria} onChange={(e) => updTask(i, { criteria: e.target.value })} data-testid="tf-plan-criteria" /></label>
@@ -1001,7 +1029,9 @@ function Launch({ catalog, draft, missions, disabled, initial, openMission, save
         )}
         <div className="tf-row">
           <button type="button" className="btn primary" onClick={() => void go()} disabled={disabled || !ok} data-testid="tf-launch-go">Launch mission</button>
-          {kept && <span className="small muted" data-testid="tf-launch-kept">Launched what was here when you clicked; your later edits are kept for another launch.</span>}
+          {discardButton}
+          {kept === "edited" && <span className="small muted" data-testid="tf-launch-kept">Launched what was here when you clicked; your later edits are kept for another launch.</span>}
+          {kept === "manual" && <span className="small muted" data-testid="tf-launch-kept">Launched with manager planning; your hand-written task graph was not sent and is kept here.</span>}
           {!objective.trim() ? <span className="small muted">Write the objective first.</span>
             : editingJson ? <span className="small muted" data-testid="tf-launch-json-pending">Use or cancel the JSON task graph first.</span> : null}
         </div>

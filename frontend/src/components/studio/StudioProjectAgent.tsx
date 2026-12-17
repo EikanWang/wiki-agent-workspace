@@ -155,6 +155,9 @@ export default function StudioProjectAgent({ store, onCreated, onOpen, onClose }
     sending.current = true; setError(null); setBusy(true);
     try {
       const c = await spost<Created>(`${base}/planner/messages/${cap(m.message)}/create`, { name: name.trim(), agents, requestId: requestId("planner-create") });
+      // the conversation and the list show the project whether or not it is opened now (opening can be declined)
+      refreshList();
+      void load(id).catch(() => undefined);
       onCreated(c);
     } catch (e) {
       setError(errText(e));

@@ -681,6 +681,7 @@ function AttemptView({ a, ctx, open, number, manager }: { a: Attempt; ctx: Ctx; 
       </div>
       {a.workspace ? <p className="small fb-ws">Workspace <code data-testid="fb-workspace">{a.workspace}</code></p> : null}
       {a.feedback ? <p className="small fb-pre"><span className="muted">Asked for: </span>{a.feedback}</p> : null}
+      {a.revisionNote ? <p className="small fb-pre" data-testid="fb-revision-note"><span className="muted">Revision requested: </span>{a.revisionNote}</p> : null}
       {a.error ? <p className="error-text" data-testid="fb-attempt-error">{a.error}</p> : null}
       {a.output ? (
         <details className="fb-output" open={open}>

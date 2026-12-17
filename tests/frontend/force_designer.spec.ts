@@ -108,6 +108,7 @@ test("an unsaved copy stays chosen in Launch and is saved before it can launch",
   await designer.getByTestId("tf-force-item").first().click();
   await designer.getByTestId("tf-force-duplicate").click();
   await expect(designer.getByTestId("tf-force-name")).toHaveValue(/\(copy\)$/);
+  await designer.getByTestId("tf-force-budget").fill("48");
   await designer.getByTestId("tf-tab-launch").click();
   const pick = designer.getByTestId("tf-launch-force");
   await expect(pick.locator("option:checked")).toHaveText(/\(not saved yet\)/);
@@ -117,6 +118,7 @@ test("an unsaved copy stays chosen in Launch and is saved before it can launch",
   await designer.getByTestId("tf-launch-save").click();
   await expect(designer.getByTestId("tf-launch-stale")).toHaveCount(0);
   await expect(pick.locator("option:checked")).toHaveText(/\(copy\) \(v1\)/);
+  await expect(designer.getByTestId("tf-launch")).toContainText("48 steps per run");
   await expect(designer.getByTestId("tf-launch-go")).toBeEnabled();
   expect((await call("GET", base)).body.forces).toHaveLength(2);
   expect(errs).toEqual([]);
@@ -281,5 +283,112 @@ test("edits made while a launch is on its way are kept, not cleared by its succe
   const list = (await call("GET", `${base}/missions`)).body.missions;
   expect(list).toHaveLength(1);
   expect(list[0].objective).toBe("First mission");
+  expect(errs).toEqual([]);
+});
+
+test("a manager-planned launch keeps the hand-written task graph it did not send", async ({ page }) => {
+  const { call, errs, designer, forces, base } = await setup(page, "fd-unsent");
+  await designer.getByTestId("tf-tab-launch").click();
+  await designer.getByTestId("tf-launch-mode-manual").click();
+  await designer.getByTestId("tf-plan-title").first().fill("Hand-written task");
+  await designer.getByTestId("tf-plan-json").click();
+  await designer.getByTestId("tf-launch-mode-plan").click();
+  await expect(designer.getByTestId("tf-launch-manual-unused")).toContainText("JSON not used yet");
+  await designer.getByTestId("tf-launch-objective").fill("Let the manager plan");
+  await designer.getByTestId("tf-launch-go").click();
+  await expect(forces).toHaveAttribute("data-tab", "board");
+  await forces.getByTestId("as-force-tab-design").click();
+  await expect(designer.getByTestId("tf-launch-objective")).toHaveValue("");
+  await expect(designer.getByTestId("tf-launch-kept")).toContainText("not sent");
+  await designer.getByTestId("tf-launch-mode-manual").click();
+  await expect(designer.getByTestId("tf-plan-title").first()).toHaveValue("Hand-written task");
+  await expect(designer.getByTestId("tf-plan-json-text")).toBeVisible();
+  const list = (await call("GET", `${base}/missions`)).body.missions;
+  expect(list).toHaveLength(1);
+  expect(list[0].objective).toBe("Let the manager plan");
+  expect(errs).toEqual([]);
+});
+
+test("a task graph put back as it was is not pending work, and Discard clears a launch after asking", async ({ page }) => {
+  const { errs, designer } = await setup(page, "fd-discard");
+  await designer.getByTestId("tf-tab-launch").click();
+  const discard = designer.getByTestId("tf-launch-discard");
+  await designer.getByTestId("tf-launch-mode-manual").click();
+  await expect(discard).toHaveCount(0);
+  const id = designer.getByTestId("tf-plan-id").first();
+  const first = await id.inputValue();
+  await id.fill("renamed");
+  await id.press("Enter");
+  await expect(discard).toBeVisible();
+  await id.fill(first);
+  await id.press("Enter");
+  await expect(discard).toHaveCount(0);
+  await designer.getByTestId("tf-plan-add").click();
+  await designer.getByTestId("tf-plan-remove").nth(1).click();
+  await expect(discard).toHaveCount(0);
+  await designer.getByTestId("tf-launch-objective").fill("Something");
+  await designer.getByTestId("tf-plan-title").first().fill("A task");
+  await discard.click();
+  await page.getByTestId("confirm-dialog").getByTestId("confirm-cancel").click();
+  await expect(designer.getByTestId("tf-launch-objective")).toHaveValue("Something");
+  await discard.click();
+  await page.getByTestId("confirm-dialog").getByTestId("confirm-ok").click();
+  await expect(designer.getByTestId("tf-launch-objective")).toHaveValue("");
+  await expect(designer.getByTestId("tf-launch-mode-plan")).toBeChecked();
+  await expect(discard).toHaveCount(0);
+  expect(errs).toEqual([]);
+});
+
+test("choosing another force while a launch is on its way keeps the form", async ({ page }) => {
+  const { call, errs, designer, forces, base } = await setup(page, "fd-otherforce");
+  const first = (await call("GET", base)).body.forces[0].id;
+  await designer.getByTestId("tf-tab-forces").click();
+  await designer.getByTestId("tf-force-item").first().click();
+  await designer.getByTestId("tf-force-duplicate").click();
+  await designer.getByTestId("tf-save").click();
+  await expect(designer.getByTestId("tf-msg")).toHaveText("Saved.");
+  const second = (await call("GET", base)).body.forces.find((f: { id: string }) => f.id !== first).id;
+  await designer.getByTestId("tf-tab-launch").click();
+  const pick = designer.getByTestId("tf-launch-force");
+  await expect(pick.locator("option")).toHaveCount(2);
+  await pick.selectOption(first);
+  await designer.getByTestId("tf-launch-objective").fill("Same objective");
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  await page.route(/\/task-forces\/.*missions$/, async (route) => {
+    if (route.request().method() === "POST") await held;
+    await route.continue();
+  });
+  await designer.getByTestId("tf-launch-go").click();
+  await pick.selectOption(second);
+  release();
+  await expect(forces).toHaveAttribute("data-tab", "board");
+  await page.unroute(/\/task-forces\/.*missions$/);
+  await forces.getByTestId("as-force-tab-design").click();
+  await expect(designer.getByTestId("tf-launch-objective")).toHaveValue("Same objective");
+  await expect(pick).toHaveValue(second);
+  await expect(designer.getByTestId("tf-launch-kept")).toContainText("later edits");
+  expect(errs).toEqual([]);
+});
+
+test("a launch being written stays discardable after the last task force is removed and saved", async ({ page }) => {
+  const { call, errs, designer, base, panel } = await setup(page, "fd-lastforce");
+  await designer.getByTestId("tf-tab-launch").click();
+  await designer.getByTestId("tf-launch-mode-manual").click();
+  await designer.getByTestId("tf-plan-title").first().fill("Hand-written task");
+  await designer.getByTestId("tf-launch-objective").fill("Never launched");
+  await designer.getByTestId("tf-tab-forces").click();
+  await designer.getByTestId("tf-force-item").first().click();
+  await designer.getByTestId("tf-force-remove").click();
+  await designer.getByTestId("tf-save").click();
+  await expect(designer.getByTestId("tf-msg")).toHaveText("Saved.");
+  expect((await call("GET", base)).body.forces).toEqual([]);
+  await designer.getByTestId("tf-tab-launch").click();
+  await expect(designer.getByTestId("tf-launch-orphan")).toBeVisible();
+  expect(await guardAsks(page, panel)).toBe(true);
+  await designer.getByTestId("tf-launch-discard").click();
+  await page.getByTestId("confirm-dialog").getByTestId("confirm-ok").click();
+  await expect(designer.getByTestId("tf-launch-discard")).toHaveCount(0);
+  await expect(designer.getByTestId("tf-launch-orphan")).toHaveCount(0);
   expect(errs).toEqual([]);
 });

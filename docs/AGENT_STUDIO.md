@@ -102,8 +102,9 @@ Reuse that id with the same body after an interrupted request. A mission replay 
 | `POST /missions/{id}` | `action`: `pause`, `resume`, `cancel`, `add`, `retry`, `revise`, `accept`, `cancelTask`, `message`, `replan` or `summarize`. Use `tasks` for additions, `task` for a task id, `note` for feedback and `worker` for reassignment. |
 | `GET` / `POST /insights` | Read project history and guidance or `add`, `edit` or `remove` a lesson. An addition includes `mission`, `body` and optionally `enabled`. Edits and removals identify the `lesson`. |
 
-For `accept` and `revise`, send `expectedAttempt` with the id of the attempt you reviewed. If a new attempt has
-replaced it, the server returns `409 stale_attempt`. Reload the mission and review the new result before deciding.
+For `accept` and `revise`, send `expectedAttempt` with the id of the attempt you reviewed. `retry` and `cancelTask`
+also support this check (use `null` if the task has never started). If a new attempt has replaced it, the server
+returns `409 stale_attempt`. Reload the mission and review the new result before deciding.
 
 **Manager replies.** The manager's workflow gets a Text brief beginning with `TASK FORCE PHASE: plan`,
 `TASK FORCE PHASE: update` or `TASK FORCE PHASE: summary` on its own line. It includes instructions, objective,

@@ -1,14 +1,46 @@
 """Task Forces library (`studio/force_catalog.py`): the pinnable roles and workflows, saving templates and forces with
 generation checks and versions, and independent launch snapshots whose pins are checked again."""
 import copy
+import shutil
 import subprocess
 
 import pytest
 
 from backend.app.errors import ApiError
-from backend.app.studio import force_catalog as fc, service
+from backend.app.studio import force_catalog as fc, planner, service, store
 from studio_support import Studio
 
+
+def test_upgrade_preserves_project_agent_and_frozen_components(tmp_path, monkeypatch):
+    """Open a real v12 store, then let the owner add task forces to the same project."""
+    migrations = tmp_path / "v12"
+    migrations.mkdir()
+    for script in sorted(store.MIGRATIONS.glob("*.sql"))[:12]:
+        shutil.copy(script, migrations)
+    path = tmp_path / "prior.sqlite3"
+    with monkeypatch.context() as patch:
+        patch.setattr(store.plan, "__defaults__", (migrations,))
+        patch.setattr(store.migrate, "__defaults__", (None, migrations))
+        patch.setattr(planner, "_refusal", lambda provider: [])
+        prior = Studio(path)
+        try:
+            project = prior.new_project("Existing project")
+            role = prior.component("role", "Reviewer", {"title": "Code reviewer", "tools": []})
+            workflow = prior.component("workflow", "Worker", text_graph())
+            thread = prior.w(planner.create_thread, prior.actor, {"provider": "opencode", "requestId": "prior"})
+        finally:
+            prior.close()
+    with pytest.raises(store.Invalid, match="migration required"):
+        store.status(path)
+    assert store.initialize(path)["schema"] == 13
+    upgraded = Studio(path)
+    try:
+        assert upgraded.r(planner.thread_view, upgraded.actor, thread["thread"]) == thread
+        upgraded.project, upgraded.role, upgraded.wf = project, role, workflow
+        assert save(upgraded, basic(upgraded), [force()], generation=0)["generation"] == 1
+        assert upgraded.r(lambda db: db.execute("PRAGMA foreign_key_check").fetchall()) == []
+    finally:
+        upgraded.close()
 
 
 def git_repo(path, commit=True):

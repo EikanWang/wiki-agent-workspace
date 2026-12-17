@@ -145,35 +145,35 @@ def _full(item: tuple[str, str, str]) -> int:
     return len(key) + (len(detail) + 1 if detail else 0) + (len(body) + 1 if body else 0)
 
 
-def _least(item: tuple[str, str, str], detail_floor: int) -> int:
-    """What an entry always keeps: its whole key (id and state), the start of its detail and a result excerpt."""
+def _least(item: tuple[str, str, str], detail_floor: int, excerpt: int = EXCERPT) -> int:
+    """What an entry always keeps: its whole key (id and state), the start of its detail and a body excerpt."""
     key, detail, body = item
     return (len(key) + (min(len(detail), detail_floor) + 1 if detail and detail_floor else 0)
-            + (min(len(body), EXCERPT) + 1 if body else 0))
+            + (min(len(body), excerpt) + 1 if body else 0))
 
 
-def _entry(item: tuple[str, str, str], size: int) -> str:
+def _entry(item: tuple[str, str, str], size: int, excerpt: int = EXCERPT) -> str:
     """One entry, `key detail` then `body` on the next line, within `size`: the key is never cut, the body gets at
     least an excerpt, the detail (a title, a note) gets what is left."""
     key, detail, body = item
     if _full(item) <= size:
         return key + (f" {detail}" if detail else "") + (f"\n{body}" if body else "")
     room = max(size - len(key), 0)
-    b = min(len(body) + 1, max(EXCERPT + 1, room * 3 // 5), room) if body else 0
+    b = min(len(body) + 1, max(excerpt + 1, room * 3 // 5), room) if body else 0
     d = min(len(detail) + 1, room - b) if detail else 0
     b = min(len(body) + 1, room - d) if body else 0
     out = key + (f" {_cut(detail, d - 1)}" if d > 1 else "")
     return out + (f"\n{clip(body, b - 1)}" if b > 1 else "")
 
 
-def _entries(items: list[tuple[str, str, str]], budget: int, detail_floor: int = 0) -> str:
+def _entries(items: list[tuple[str, str, str]], budget: int, detail_floor: int = 0, excerpt: int = EXCERPT) -> str:
     """Every entry of `items` within `budget` (separators included): each first gets its least, then the rest is
     shared by water filling."""
     if not items:
         return ""
-    least = [_least(i, detail_floor) for i in items]
+    least = [_least(i, detail_floor, excerpt) for i in items]
     extra = _fill([_full(i) - f for i, f in zip(items, least)], budget - (len(items) - 1) - sum(least))
-    return "\n".join(_entry(i, f + x) for i, f, x in zip(items, least, extra))
+    return "\n".join(_entry(i, f + x, excerpt) for i, f, x in zip(items, least, extra))
 
 
 def _compose(parts: list[dict], limit: int = PROMPT_LIMIT) -> str:
@@ -186,7 +186,7 @@ def _compose(parts: list[dict], limit: int = PROMPT_LIMIT) -> str:
         if "items" in p:
             gaps = len(p["items"]) - 1
             n = sum(_full(i) for i in p["items"]) + gaps
-            f = sum(_least(i, p.get("detail", 0)) for i in p["items"]) + gaps
+            f = sum(_least(i, p.get("detail", 0), p.get("excerpt", EXCERPT)) for i in p["items"]) + gaps
         else:
             n = len(p["text"])
             f = n if p.get("prio") is None else p.get("floor", 0)
@@ -201,34 +201,63 @@ def _compose(parts: list[dict], limit: int = PROMPT_LIMIT) -> str:
         left -= extra
     out = []
     for p, size in zip(parts, sizes):
-        body = _entries(p["items"], size, p.get("detail", 0)) if "items" in p else clip(p["text"], size)
+        body = (_entries(p["items"], size, p.get("detail", 0), p.get("excerpt", EXCERPT)) if "items" in p
+                else clip(p["text"], size))
         out.append(f"{p['head']}\n{body}" if p.get("head") else body)
     return clip("\n\n".join(out), limit)
 
 
 # ====================================================================== prompts
-def _who(m: dict, tid: str | None) -> str:
-    """A template as the manager tells it apart: its name, role title and workflow."""
+def _who(m: dict, tid: str | None, names: int | None = None) -> str:
+    """A template as the manager tells it apart: its name, role title and (never shortened) workflow. `names` is
+    None for the full form, else the compact form with the name and role title cut to `names` characters."""
     t = _template(m, tid)
-    return (f"template \"{clip(t.get('name') or tid, 80)}\" (role {clip(_role(m, t), 80)}, "
-            f"workflow `{t.get('workflow') or '?'}`)")
+    name, role, wf = str(t.get("name") or tid), _role(m, t), t.get("workflow") or "?"
+    if names is None:
+        return f"template \"{clip(name, 80)}\" (role {clip(role, 80)}, workflow `{wf}`)"
+    return f"\"{_cut(name, names)}\"/{_cut(role, names)} `{wf}`"
 
 
 def _focus(m: dict, tid: str | None) -> str:
-    return clip(" ".join(str(_template(m, tid).get("instructions") or "").split()), 200)
+    return _cut(" ".join(str(_template(m, tid).get("instructions") or "").split()), 160)
+
+
+def _default_used(p: dict, overrides: list[tuple[int, str]]) -> bool:
+    """Whether some slot of pool `p` runs its default template (not every slot is overridden)."""
+    return len({n for n, _ in overrides if 1 <= n <= int(p.get("max") or 1)}) < int(p.get("max") or 1)
+
+
+def _pool_key(m: dict, p: dict, depth: int, overrides: list[tuple[int, str]], names: int | None) -> str:
+    """The never-cut line of a pool: its id, slots and the templates of its default and overridden slots. The full
+    form names worker ids; the compact one prints the pool id once and slot numbers, and drops a default template
+    that no slot uses."""
+    pid, mx, mn, conc = p["id"], int(p.get("max") or 1), int(p.get("min") or 0), p.get("concurrency", 1)
+    indent = "  " * depth
+    if names is None:
+        slots = (f"{mn} standing + {mx - mn} on-demand slot(s) `{pid}:1`..`{pid}:{mx}`" if mn else
+                 f"{mx} on-demand slot(s) `{pid}:1`..`{pid}:{mx}`")
+        default = f"; default {_who(m, p.get('template'))}" if _default_used(p, overrides) else ""
+        return (f"{indent}- pool `{pid}`: {slots}, at most {conc} at a time{default}"
+                + "".join(f"; `{pid}:{n}` is {_who(m, o)}" for n, o in overrides))
+    default = f" default {_who(m, p.get('template'), names)};" if _default_used(p, overrides) else ""
+    return (f"{indent}- `{pid}` slots 1-{mx} ({mn} standing, {conc} at once):{default}"
+            + "".join(f" {n}: {_who(m, o, names)};" for n, o in overrides)).rstrip(";")
+
+
+ORG_KEYS = 16_000  # the never-cut pool lines switch to the compact form (with shorter names) beyond this
 
 
 def organization(m: dict) -> list[tuple[str, str, str]]:
     """The reporting tree as entries: the manager, then each pool under the pool (or the manager) it reports to.
     An entry's key, kept whole under any prompt pressure, has the pool id, its slots and the template (name, role,
-    workflow) of its default and overridden slots; the pool name and the focus lines may be shortened."""
+    workflow) of its default and overridden slots; the pool name and the focus lines may be shortened. When the full
+    keys of a large organization exceed `ORG_KEYS`, compact keys with names cut ever shorter are used instead."""
     pools = _pools(m)
     children: dict[str, list[dict]] = {}
     for p in pools.values():
         parent = p.get("reportsTo") if p.get("reportsTo") in pools else ""
         children.setdefault(parent, []).append(p)
-    manager = _force(m).get("manager")
-    out = [(f"- Manager (you): {_who(m, manager)}", "", "")]
+    rows: list[tuple[dict, int, list[tuple[int, str]]]] = []
     stack = [(p, 1) for p in reversed(children.get("", []))]
     seen: set[str] = set()
     while stack:
@@ -236,24 +265,28 @@ def organization(m: dict) -> list[tuple[str, str, str]]:
         if p["id"] in seen:
             continue
         seen.add(p["id"])
-        pid, mx, mn = p["id"], int(p.get("max") or 1), int(p.get("min") or 0)
-        slots = (f"{mn} standing + {mx - mn} on-demand slot(s) `{pid}:1`..`{pid}:{mx}`" if mn else
-                 f"{mx} on-demand slot(s) `{pid}:1`..`{pid}:{mx}`")
-        overrides = sorted(((int(n), o) for n, o in (p.get("overrides") or {}).items()
-                            if str(n).isdigit() and o != p.get("template")))
-        # The key (never cut) carries the slots and template identities; the name and focus may be shortened.
-        key = (f"{'  ' * depth}- pool `{pid}`: {slots}, at most {p.get('concurrency', 1)} at a time; default "
-               + _who(m, p.get("template")) + "".join(f"; `{pid}:{n}` is {_who(m, o)}" for n, o in overrides))
-        focus = [f"focus: {f}" for f in [_focus(m, p.get("template"))] if f]
-        focus += [f"`{pid}:{n}` focus: {f}" for n, o in overrides for f in [_focus(m, o)] if f]
+        overrides = sorted((int(n), o) for n, o in (p.get("overrides") or {}).items()
+                           if str(n).isdigit() and o != p.get("template"))
+        rows.append((p, depth, overrides))
+        stack.extend((c, depth + 1) for c in reversed(children.get(p["id"], [])))
+    manager = _force(m).get("manager")
+    for names in (None, 60, 32, 16, 8):
+        keys = [_pool_key(m, p, depth, ov, names) for p, depth, ov in rows]
+        if sum(map(len, keys)) <= ORG_KEYS:
+            break
+    out = [(f"- Manager (you): {_who(m, manager, names)}", "", "")]
+    for key, (p, _, overrides) in zip(keys, rows):
+        # Focus of the templates in use only: the default (unless every slot is overridden), then each override.
+        labelled = [("focus", p.get("template"))] if _default_used(p, overrides) else []
+        labelled += [(f"`{p['id']}:{n}` focus" if names is None else f"slot {n} focus", o) for n, o in overrides]
+        focus = [f"{label}: {text}" for label, tid in labelled if (text := _focus(m, tid))]
         out.append((key, f"\"{p.get('name', '')}\"", "\n".join(focus)))
-        stack.extend((c, depth + 1) for c in reversed(children.get(pid, [])))
     return out
 
 
 ORG_HEAD = ("ORGANIZATION (assign each task to a pool, optionally to one exact worker `<pool>:<n>` to pick its "
-            "template; automatic assignment prefers the previous worker if free, then the lowest free slot; standing slots are the "
-            "first ones, on-demand slots start only when needed)")
+            "template; automatic assignment prefers the previous worker if free, then the lowest free slot; "
+            "standing slots are the first ones, on-demand slots start only when needed)")
 
 
 def _limits(m: dict) -> str:
@@ -349,7 +382,7 @@ def prompt(m: dict, phase: str) -> str:
         {"text": f"You are the {_role(m, manager)}, the manager of the task force \"{_force(m).get('name', '')}\"."},
         {"head": "INSTRUCTIONS", "text": clip(manager.get("instructions"), 8000), "prio": 1, "floor": 1000},
         {"head": "OBJECTIVE", "text": clip(m.get("objective"), OBJECTIVE_LIMIT), "prio": 0, "floor": 2000},
-        {"head": ORG_HEAD, "items": organization(m), "prio": 4, "detail": 40},
+        {"head": ORG_HEAD, "items": organization(m), "prio": 4, "detail": 20, "excerpt": 40},
         {"head": "LIMITS (set by the user, you cannot change them)", "text": _limits(m)},
         {"head": "TASKS", "items": _board(m) if phase != "plan" or m.get("tasks") else [], "prio": 2},
         {"head": "RECENT EVENTS", "items": events if phase == "update" else [], "prio": 6, "detail": 40},

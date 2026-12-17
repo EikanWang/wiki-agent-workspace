@@ -63,12 +63,20 @@ async def test_real_mission_planning_delegation_qa_and_history(api, settings):
     assert any(t['dependsOn'] for t in final['tasks'])
     assert [a['phase'] for a in final['manager']] == ['plan', 'summary']
     attempts = [t['attempts'][0] for t in final['tasks']]
-    assert len({a['worker'] for a in attempts}) >= 4
-    assert len({a['template'] for a in attempts}) >= 3
+    templates = {t['id']: t for t in final['snapshot']['templates']}
+    workers = {a['worker']: templates[a['template']] for a in attempts}
+    first, second, third = (workers[f'engineers:{i}'] for i in (1, 2, 3))
+    assert first['role'] == second['role'] == third['role'] != workers['qa:1']['role']
+    assert first['workflow'] == second['workflow'] != third['workflow']
     assert len({a['run'] for a in attempts + final['manager']}) == len(attempts) + 2
+    assert len({a['workspace'] for a in attempts + final['manager']}) == len(attempts) + 2
     for attempt in attempts + final['manager']:
+        scratch = settings.state_dir / 'task-forces' / 'engineering' / final['id'] / 'scratch' / attempt['id']
+        assert attempt['workspace'] == str(scratch) and scratch.is_dir()
         run = (await api.get(BASE + '/runs/' + attempt['run'])).json()
         assert run['status'] == 'completed'
+        assert run['revision'] == templates[attempt['template']]['workflow']
+        assert run['budget']['limit'] == final['snapshot']['force']['budget']
     assert len((await api.get(start)).json()['missions']) == 1
     assert (await api.post(start, json={**body, 'objective': 'Something else'})).status_code == 409
     other = (await post(api, BASE + '/projects', name='Other'))['project']

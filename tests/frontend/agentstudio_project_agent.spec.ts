@@ -320,3 +320,43 @@ test("a late read never replaces the conversation the author chose; words typed 
   await expect(box).toHaveValue("A draft typed while sending");
   expect(errs).toEqual([]);
 });
+
+test("a project created while Task Forces edits are unsaved is shown as created even when opening it is declined", async ({ page, request }) => {
+  const { errs } = await login(page);
+  const { panel, view } = await newStore(page, `projagent-keep-${Date.now().toString(36)}`);
+  await panel.getByTestId("as-project-new").click();
+  await panel.getByTestId("as-new-project").fill("Current");
+  await panel.getByTestId("as-new-project-go").click();
+  await expect(view.getByTestId("as-workflow").getByTestId("as-title")).toHaveText("Current");
+  const current = await view.getAttribute("data-project");
+  await view.getByTestId("as-tab-forces").click();
+  await view.getByTestId("tf-tab-library").click();
+  await view.getByTestId("tf-template-add").click();
+  await expect(view.getByTestId("tf-dirty")).toBeVisible();
+
+  const pa = await open(panel);
+  await startThread(pa);
+  await request.post("/e2e/agent-replies", { data: [block(plan("Planned desk"))] });
+  await pa.getByTestId("as-pa-text").fill(NEEDS);
+  await pa.getByTestId("as-pa-propose").click();
+  const a = await answered(pa, 1);
+  await a.getByTestId("as-pa-agents-model").selectOption("local");
+  await a.getByTestId("as-pa-create").click();
+  await expect(page.getByTestId("confirm-dialog")).toBeVisible();
+  await page.getByTestId("confirm-cancel").click();
+
+  // the project exists and the conversation says so; the open project and its unsaved edits stay
+  await expect(pa).toHaveAttribute("data-state", "created");
+  await expect(pa.getByTestId("as-pa-create")).toHaveCount(0);
+  await expect(panel.getByTestId("as-picker-project").locator('option[data-name="Planned desk"]')).toHaveCount(1);
+  await expect(panel.getByTestId("as-msg")).toContainText("Planned desk created");
+  await expect(view).toHaveAttribute("data-project", current!);
+  await expect(view.getByTestId("tf-dirty")).toBeVisible();
+
+  // opening it later still asks, then opens it
+  await pa.getByTestId("as-pa-open").click();
+  await page.getByTestId("confirm-ok").click();
+  await expect(view.getByTestId("as-designer-slot")).toBeVisible();
+  await expect(view.getByTestId("as-workflow").first().getByTestId("as-title")).toHaveText("Answer questions");
+  expect(errs).toEqual([]);
+});

@@ -47,7 +47,7 @@ export type TaskStatus = "blocked" | "ready" | "running" | "waiting" | "submitte
 export type Phase = "plan" | "update" | "summary" | "work";
 export interface Attempt {
   id: string; worker: string; template: string; status: string; started: number; ended?: number;
-  run?: string; output?: string; error?: string; workspace?: string; feedback?: string; phase?: Phase; prompt?: string;
+  run?: string; output?: string; error?: string; workspace?: string; feedback?: string; revisionNote?: string; phase?: Phase; prompt?: string;
 }
 export interface Task extends Spec { status: TaskStatus; attempts: Attempt[]; feedback?: string }
 export interface Snapshot { force: Force; templates: Template[]; roleNames: Record<string, string> }
