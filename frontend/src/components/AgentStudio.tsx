@@ -288,7 +288,7 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
           <button className="btn small primary" disabled={creating || !name.trim()} data-testid="as-new-project-go">Create</button>
           <button type="button" className="btn small" onClick={() => setNaming(false)}>Close</button>
         </form>}
-        {settings && <StudioSettings key={store} st={st} names={stores?.stores.filter((s) => s.exists).map((s) => s.name) ?? []} onKnown={known} creating={creating} onClose={closeSettings} onChange={storeChanged}
+        {settings && <StudioSettings key={store} st={st} names={stores?.stores.filter((s) => s.exists).map((s) => s.name) ?? []} onKnown={known} onListChanged={refresh} creating={creating} onClose={closeSettings} onChange={storeChanged}
           onReset={(target, status) => {
             known(status);
             if (activeStore.current === target) storeChanged(target, `${workspaceLabel(target)} was reset`);
@@ -405,9 +405,9 @@ function SharedResources({ section, flowList, pkgList, select, version, onChange
   </>;
 }
 
-function StudioSettings({ st, names, creating, onClose, onChange, onReset, onKnown }: {
+function StudioSettings({ st, names, creating, onClose, onChange, onReset, onKnown, onListChanged }: {
   st?: StoreStatus; names: string[]; creating: boolean; onClose: () => void; onChange: (store: string, message: string, status?: StoreStatus) => void;
-  onReset: (store: string, status: StoreStatus) => void; onKnown: (status: StoreStatus) => void;
+  onReset: (store: string, status: StoreStatus) => void; onKnown: (status: StoreStatus) => void; onListChanged: () => void;
 }) {
   const [name, setName] = useState("");
   const [token, setToken] = useState(studioToken);
@@ -438,13 +438,14 @@ function StudioSettings({ st, names, creating, onClose, onChange, onReset, onKno
         onReset(target, await spost<StoreStatus>(`${storePath(target)}/reset`, { confirm: target }));
       } else {
         const s = await spost<StoreStatus>(`${storePath(target)}/init`);
+        onKnown(s);
         if (mounted.current) onChange(target, `${what} is ready`, s);
       }
     } catch (e) { setMsg({ text: errText(e), error: true }); }
     finally { setBusy(false); }
   };
-  /** A new workspace only: a name already taken (listed, or made since the list was read) is refused, never opened
-      or upgraded under the name of a new one. */
+  /** A new workspace only: a name already taken (listed, or made since the list was read, even by another tab at the
+      same moment) is refused by the server and never opened or upgraded under the name of a new one. */
   const create = async () => {
     const target = name.trim();
     if (!target || busy || creating) return;
@@ -453,17 +454,16 @@ function StudioSettings({ st, names, creating, onClose, onChange, onReset, onKno
     setBusy(true);
     setMsg(null);
     try {
-      const now = await sget<StoreStatus>(storePath(target));
-      if (now.exists) {
-        onKnown(now);
-        setMsg({ text: newWorkspaceProblem(target, [target]) ?? "", error: true });
-        return;
-      }
-      const s = await spost<StoreStatus>(`${storePath(target)}/init`);
+      const s = await spost<StoreStatus>(`${storePath(target)}/init`, { create: true });
+      // Settings closed meanwhile: the picker still lists it, but the user stays where they are
+      onKnown(s);
+      if (!mounted.current) return;
       setName("");
-      if (mounted.current) onChange(target, `Workspace ${workspaceLabel(target)} created`, s);
+      onChange(target, `Workspace ${workspaceLabel(target)} created`, s);
     } catch (e) {
-      setMsg({ text: e instanceof ApiError && e.code === "bad_store_name" ? WORKSPACE_NAME_RULE : errText(e), error: true });
+      if (e instanceof ApiError && e.code === "store_exists") onListChanged(); // the picker offers it, no switch
+      if (mounted.current) setMsg({ text: !(e instanceof ApiError) ? errText(e) : e.code === "bad_store_name" ? WORKSPACE_NAME_RULE
+        : e.code === "store_exists" ? newWorkspaceProblem(target, [target]) ?? errText(e) : errText(e), error: true });
     } finally { setBusy(false); }
   };
   return (

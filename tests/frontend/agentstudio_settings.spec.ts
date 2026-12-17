@@ -147,11 +147,12 @@ test("New workspace refuses taken, reserved and malformed names before anything 
   await page.getByTestId("activity-agentstudio").click();
   const panel = page.getByTestId("as-panel"), view = page.getByTestId("as-view");
   await expect(panel.getByTestId("as-project-new")).toBeEnabled();
-  // made by someone else after this page read the list: found by asking the server first
-  expect((await call("POST", `/studio/stores/${late}/init`)).status).toBe(200);
+  // made by someone else after this page read the list: the server refuses to create it again
+  const theirs = (await call("POST", `/studio/stores/${late}/init`)).body.store;
+  expect((await call("POST", `/studio/stores/${late}/projects`, { name: "Theirs", requestId: "theirs-1" })).status).toBe(201);
   // from here on (the test's own calls above also go through the page)
-  const inits: string[] = [];
-  page.on("request", (r) => { if (r.method() === "POST" && r.url().endsWith("/init")) inits.push(r.url()); });
+  const inits: { url: string; body: unknown }[] = [];
+  page.on("request", (r) => { if (r.method() === "POST" && r.url().endsWith("/init")) inits.push({ url: r.url(), body: r.postDataJSON() }); });
   await panel.getByTestId("as-settings").click();
   const field = panel.getByTestId("as-new-store"), go = panel.getByTestId("as-new-store-go"), out = panel.getByTestId("as-settings-msg");
   for (const [typed, says] of [
@@ -173,11 +174,16 @@ test("New workspace refuses taken, reserved and malformed names before anything 
   await go.click();
   await expect(out).toContainText(`A workspace named ${late} already exists`);
   await expect(view).toHaveAttribute("data-store", name);
-  expect(inits).toEqual([]);
-  // the refused names were not opened: the existing workspace is offered in the picker as it is
-  await panel.getByTestId("as-settings-close").click();
+  // only the unlisted name reached the server, as a create-only request
+  expect(inits).toEqual([{ url: expect.stringMatching(new RegExp(`/stores/${late}/init$`)), body: { create: true } }]);
+  // the refused names were not opened: the existing workspaces are offered in the picker as they are
   await expect(panel.getByTestId("as-store").locator("option")).toHaveText([`${name} (default)`, late, listed]);
-  expect(((await call("GET", `/studio/stores/${listed}/projects`)).body.projects as { name: string }[]).map((p) => p.name)).toEqual(["Kept"]);
+  await panel.getByTestId("as-settings-close").click();
+  await expect(view).toHaveAttribute("data-store", name);
+  const names = async (store: string) => ((await call("GET", `/studio/stores/${store}/projects`)).body.projects as { name: string }[]).map((p) => p.name);
+  expect(await names(listed)).toEqual(["Kept"]);
+  expect(await names(late)).toEqual(["Theirs"]);
+  expect((await call("GET", `/studio/stores/${late}`)).body.store).toBe(theirs);
   expect(errs).toEqual([]);
 });
 
@@ -247,5 +253,58 @@ test("Failed reads of the workspaces and of the projects offer Try again and lea
   await expect(panel.getByTestId("as-picker-project").locator("option")).toHaveText(["Open project…", "Home"]);
   await expect(view.getByTestId("as-workflow")).toHaveCount(0);
   await expect(panel.getByTestId("as-store")).toHaveCount(0);
+  expect(errs).toEqual([]);
+});
+
+test("New workspace: a competing create in another tab wins without being opened here, and a create finished after Settings closed is listed without a switch", async ({ page, request }) => {
+  await request.post("/e2e/reset-ui-state");
+  const { call, errs } = await login(page);
+  const name = `race-${Date.now().toString(36)}`, contested = `${name}-contested`, later = `${name}-later`;
+  expect((await call("POST", `/studio/stores/${name}/init`)).status).toBe(200);
+  await isolate(page, name);
+  const other = await page.context().newPage();
+  try {
+    await other.goto("/");
+    // the other tab creates the same name (and starts a project) between this tab's click and its request
+    const otherCall = (url: string, body: unknown) => other.evaluate(async ([url, body]) => {
+      const csrf = (await (await fetch("/api/v1/bootstrap")).json()).csrf_token;
+      const r = await fetch(`/api/v1${url}`, { method: "POST", headers: { "X-CSRF-Token": csrf, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      return { status: r.status, body: await r.json() };
+    }, [url, body] as const);
+    let theirs = "";
+    await page.route(`**/studio/stores/${contested}/init`, async (route) => {
+      const made = await otherCall(`/studio/stores/${contested}/init`, { create: true });
+      expect(made.status).toBe(200);
+      theirs = made.body.store;
+      expect((await otherCall(`/studio/stores/${contested}/projects`, { name: "Theirs", requestId: "theirs-1" })).status).toBe(201);
+      await route.continue();
+    });
+    await page.getByTestId("activity-agentstudio").click();
+    const panel = page.getByTestId("as-panel"), view = page.getByTestId("as-view");
+    await expect(panel.getByTestId("as-project-new")).toBeEnabled();
+    await panel.getByTestId("as-settings").click();
+    await panel.getByTestId("as-new-store").fill(contested);
+    await panel.getByTestId("as-new-store-go").click();
+    await expect(panel.getByTestId("as-settings-msg")).toContainText(`A workspace named ${contested} already exists`);
+    await expect(view).toHaveAttribute("data-store", name);
+    await expect(panel.getByTestId("as-store").locator("option")).toHaveText([`${name} (default)`, contested]);
+    expect((await call("GET", `/studio/stores/${contested}`)).body.store).toBe(theirs);
+    expect(((await call("GET", `/studio/stores/${contested}/projects`)).body.projects as { name: string }[]).map((p) => p.name)).toEqual(["Theirs"]);
+
+    // Settings is closed while a create is in flight: it is listed when done, and this tab stays where it is
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await page.route(`**/studio/stores/${later}/init`, async (route) => { await held; await route.continue(); });
+    await panel.getByTestId("as-new-store").fill(later);
+    const done = page.waitForResponse((r) => r.url().endsWith(`/stores/${later}/init`));
+    await panel.getByTestId("as-new-store-go").click();
+    await panel.getByTestId("as-settings-close").click();
+    release();
+    expect((await done).status()).toBe(200);
+    await expect(panel.getByTestId("as-store").locator("option")).toHaveText([`${name} (default)`, contested, later]);
+    await expect(view).toHaveAttribute("data-store", name);
+    await expect(panel.getByTestId("as-store")).toHaveValue(name);
+    await expect(panel.getByTestId("as-settings-panel")).toHaveCount(0);
+  } finally { await other.close(); }
   expect(errs).toEqual([]);
 });

@@ -1877,8 +1877,10 @@ which close with Escape.
   administrator configured), so you can choose **New project** right away. If that fails, the reason is shown with
   **Try again**. With a single workspace there is no workspace picker; it appears beside **Project** once you have
   two or more. **Settings → New workspace** creates a named workspace (lowercase letters, digits, `-` and `_`, at most 48)
-  and opens it. It only makes new workspaces: a name that is already taken is refused (choose that workspace in the
-  picker instead), and `personal` and `default` are kept for your Personal workspace. A workspace that was named
+  and opens it. It only makes new workspaces: a name that is already taken, even by another tab a moment earlier, is
+  refused and the picker lists that workspace without opening it. If you close Settings while a workspace is being
+  created, it still appears in the picker and you stay where you are. The names `personal` and `default` are kept for
+  your Personal workspace. A workspace that was named
   `personal` before is shown as *personal (separate workspace)*. If the workspaces or a workspace's projects cannot
   be read, the welcome screen says why and offers **Try again**. A workspace made by an older version is never changed by itself: it shows *needs an update*, and
   **Settings → Update** brings it up to date (the same as **Initialize** before). Settings also shows the acting

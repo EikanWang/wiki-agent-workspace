@@ -134,12 +134,20 @@ def store_status(name: str, ctx: AppContext = Depends(require_auth)):
 
 
 @router.post("/stores/{name}/init")
-def init_store(name: str, ctx: AppContext = Depends(require_auth_mutating)):
-    """Create (or finish creating) a store; an initialized store is left as it is."""
+def init_store(name: str, body: dict[str, Any] = Body(default_factory=dict),
+               ctx: AppContext = Depends(require_auth_mutating)):
+    """Create (or finish creating) a store; an initialized store is left as it is. With {"create": true} only a store
+    that has no file yet is made: an existing one is left untouched (409 store_exists), checked under the creation
+    lock so two concurrent creates make it once and the other is refused."""
     path = _path(ctx, name)
     path.parent.mkdir(parents=True, exist_ok=True)
+
+    def make(p: Path) -> Any:
+        if body.get("create") is True and p.exists():
+            raise ApiError(409, "store_exists", f"the store {name} already exists", location="store")
+        return store.initialize(p)
     try:
-        _creating(store.initialize, path)
+        _creating(make, path)
     except store.Invalid as exc:
         raise ApiError(409, "store_unusable", f"{name}: {exc}") from None
     return _status(ctx, name)

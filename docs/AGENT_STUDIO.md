@@ -90,8 +90,11 @@ store is `[studio] store` / `WAW_STUDIO_STORE` ([CONFIGURATION.md](CONFIGURATION
 
 A store is created only on request: the UI's first use of **Projects** when the default (or selected) store has no
 file yet, **Set up** / **Update** or **New workspace** in Studio Settings, or `init`. **New workspace** checks the name against
-the server's rule and the listed stores, then asks the server whether the store exists, and never calls `init` for a
-taken name or for `default` / `personal` (reserved for the Personal workspace). The UI never initializes an
+the server's rule, the listed stores and `default` / `personal` (reserved for the Personal workspace), then sends
+`POST /api/v1/studio/stores/{store}/init` with `{"create": true}`: the server makes the store only if it has no file
+yet, deciding under the same lock as every init and reset, and otherwise answers 409 `store_exists` and leaves the
+existing store as it is (of two tabs creating one name at once, one makes it, the other is refused and lists it
+without opening it). Without `create` (or with `false`), `init` keeps its old meaning. The UI never initializes an
 existing store that is not ready (an older schema needs an explicit **Update**). `init` is idempotent and
 serialized, so two tabs setting up the same store at once make it once. **Reset workspace…** deletes and re-creates
 it (it refuses a file that is not a Studio store). Reset is the only delete.

@@ -2,6 +2,7 @@
 guard, the error envelope, principals, the event stream and restart recovery (MS1 A01, A03, F02, N05)."""
 import asyncio
 import json
+import time
 
 from backend.app.studio import service, store
 from studio_support import TAKE_IFACE, TAKE_SKILL, approval_graph, leaf, loop_graph, s1_graph
@@ -67,6 +68,38 @@ async def test_health_and_stores_create_nothing_until_init(api, settings):
     assert r.status_code == 400 and r.json()["error"]["location"] == "store"
     r = await api.get(f"{S}/stores/nothing/projects")
     assert r.status_code == 404 and r.json()["error"]["code"] == "store_missing"
+
+
+async def test_create_only_init_makes_a_new_store_once_and_leaves_an_existing_one_untouched(api, monkeypatch):
+    """New workspace in the UI: {"create": true} refuses a store that exists, decided under the creation lock, so
+    of two concurrent creates one makes the store and the other is refused; plain init stays idempotent."""
+    made = (await api.post(f"{S}/stores/fresh-a/init", json={"create": True})).json()
+    assert made["ready"]
+    p = await api.post(f"{S}/stores/fresh-a/projects", json={"name": "Kept", "requestId": "kept-1"})
+    assert p.status_code == 201, p.text
+    again = await api.post(f"{S}/stores/fresh-a/init", json={"create": True})
+    assert again.status_code == 409 and again.json()["error"]["code"] == "store_exists"
+    assert (await init(api, "fresh-a"))["store"] == made["store"]  # plain init: still idempotent
+    assert [x["name"] for x in (await api.get(f"{S}/stores/fresh-a/projects")).json()["projects"]] == ["Kept"]
+    assert (await api.post(f"{S}/stores/fresh-a/init", json={"create": False})).status_code == 200
+
+    # hold the first create inside the lock until the second has asked
+    real, started = store.initialize, asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    def slow(path):
+        loop.call_soon_threadsafe(started.set)
+        time.sleep(0.3)
+        return real(path)
+    monkeypatch.setattr(store, "initialize", slow)
+    first = asyncio.create_task(api.post(f"{S}/stores/fresh-b/init", json={"create": True}))
+    await started.wait()
+    second = await api.post(f"{S}/stores/fresh-b/init", json={"create": True})
+    first = await first
+    assert sorted([first.status_code, second.status_code]) == [200, 409]
+    assert (second if second.status_code == 409 else first).json()["error"]["code"] == "store_exists"
+    monkeypatch.setattr(store, "initialize", real)
+    assert (await api.get(f"{S}/stores/fresh-b")).json()["ready"]
 
 
 async def test_reset_needs_the_store_name_and_keeps_other_stores(api):
