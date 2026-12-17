@@ -70,6 +70,7 @@
 .ncv-graph .wf-node.dim, .ncv-graph .wf-edge.dim, .ncv-graph .ncv-control.dim, .ncv-graph .ncv-dataflow.dim { opacity: .3; }
 .ncv-graph .wf-node.hl > rect { stroke: var(--green); stroke-width: 3; }
 .ncv-graph .wf-node.marked > rect { stroke-dasharray: 2 3; stroke-width: 3; }
+.ncv-graph .ncv-marquee { fill: color-mix(in srgb, var(--primary) 10%, transparent); stroke: var(--primary); stroke-dasharray: 4 3; pointer-events: none; }
 .ncv-graph .wf-node.k-decision > rect, .ncv-graph .wf-node.k-branch > rect { stroke: var(--warn); }
 .ncv-graph .wf-node.k-loop { cursor: move; }
 .ncv-graph .wf-node text.ncv-warn { fill: var(--red); font-weight: 600; }

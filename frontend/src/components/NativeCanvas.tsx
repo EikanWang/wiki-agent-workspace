@@ -823,6 +823,8 @@ export interface Editor {
   dirty: boolean; edited: boolean; stale: boolean; busy: boolean; canUndo: boolean; canRedo: boolean; diag: Diag; notice: Msg; marks: string[];
   commit: (def: WDef, layout?: NLayout) => void; run: (r: Res | { def: WDef; layout: NLayout; sel?: string } | { error: string }) => boolean;
   setLayout: (l: NLayout) => void; undo: () => void; redo: () => void; say: (m: Msg) => void; select: (k: string | null) => void; mark: (path: string) => void; clearMarks: () => void;
+  /** Mark these nodes: in addition to the marks (`add`), or instead of them. */
+  markMany: (paths: string[], add: boolean) => void;
   saveDraft: () => Promise<boolean>; publish: () => Promise<boolean>; discardDraft: () => Promise<void>; revert: () => void; reload: (revision?: number) => void;
   /** The stored draft this working copy saves into (null: none yet). */
   token: string | null;
@@ -919,6 +921,7 @@ export function useCanvasEditor(src: Source | null, o: { select: (k: string | nu
       redo: () => change((x) => { const s = x.future[0]; return s ? { ...x, def: s.def, layout: { ...s.layout, view: x.layout.view }, future: x.future.slice(1), past: [...x.past, { def: x.def, layout: x.layout }] } : x; }),
       mark: (path: string) => setMarks((m) => (m.includes(path) ? m.filter((p) => p !== path) : [...m, path])),
       clearMarks: () => setMarks((m) => (m.length ? [] : m)),
+      markMany: (paths: string[], add: boolean) => setMarks((m) => [...new Set([...(add ? m : []), ...paths])]),
       settle: async () => {
         pendingLayout.current?.();
         for (let c = chain.current; ; c = chain.current) { await c; if (c === chain.current) break; }
@@ -1045,7 +1048,9 @@ export function whereOf(p: Problem): Where {
 // --------------------------------------------------------------------------- the sheet (SVG)
 type WireFrom = { data: string } | { node: string; outcome: string };
 interface WireTo { node: string; port?: string; dir?: string }
-type Act = { type: "move" | "resize"; key: string; x0: number; y0: number; dx: number; dy: number } | { type: "wire"; from: WireFrom; x1: number; y1: number; x: number; y: number };
+type Act = { type: "move" | "resize"; key: string; x0: number; y0: number; dx: number; dy: number } | { type: "wire"; from: WireFrom; x1: number; y1: number; x: number; y: number }
+  | { type: "box"; x0: number; y0: number; x: number; y: number; add: boolean };
+const boxOf = (a: { x0: number; y0: number; x: number; y: number }): Box => ({ x: Math.min(a.x0, a.x), y: Math.min(a.y0, a.y), w: Math.abs(a.x - a.x0), h: Math.abs(a.y - a.y0) });
 /** Upper bounds of a character's width (px) in a node's 11px subtitle and its run-state badge (✓, → are wide). */
 const META_CH = 5.6, BADGE_CH = 6.2;
 const STATE: Record<string, string> = { ran: "✓ ran", failed: "✗ failed", later: "◌ later", skipped: "⊘ skipped", pending: "◌ pending", unreached: "· not reached" };
@@ -1119,11 +1124,13 @@ function FocusValues({ summary, children }: { summary: string; children: React.R
     </details>
   );
 }
-function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, problems, overlay, pointer, readOnly, onSel, onMove, onResize, onWire, onExpand, onMark, onOpen, onToggleCall, onFoldLoop, onShowData }: {
+function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, problems, overlay, pointer, readOnly, onSel, onMove, onResize, onWire, onExpand, onMark, onMarks, onOpen, onToggleCall, onFoldLoop, onShowData }: {
   onResize?: (key: string, size?: Size) => void;
   def: WDef; reg: NRegistry; layout: NLayout; geo: Geo; mode: Mode; zoom: number; sel: string | null; marks: string[]; problems: Problem[]; overlay: Replay | null; pointer?: Pointer | null; readOnly: boolean;
   onSel: (k: string | null) => void; onMove: (key: string, dx: number, dy: number) => void; onWire: (from: WireFrom, to: WireTo | null) => void;
-  onExpand: (id: string) => void; onMark: (path: string) => void; onOpen?: (path: string) => void; onToggleCall?: (path: string) => void;
+  onExpand: (id: string) => void; onMark: (path: string) => void;
+  /** A selection rectangle dragged on the background: the nodes it encloses (with Shift or Ctrl: added to the marks). */
+  onMarks?: (paths: string[], add: boolean) => void; onOpen?: (path: string) => void; onToggleCall?: (path: string) => void;
   /** Focus: open or fold a Loop's body, show or hide data nodes (layout only). */
   onFoldLoop?: (path: string) => void; onShowData?: (ids: string[], show: boolean) => void;
 }) {
@@ -1139,8 +1146,8 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
   const start = sizing && (sizing.key.startsWith("data:") ? original.dat[sizing.key.slice(5)] : original.op[sizing.key]);
   const preview = sizing && start ? { w: start.w + sizing.dx, h: start.h + sizing.dy } : undefined;
   const geo = sizing && preview ? geometry(def, reg, resizeLayout(layout, original, sizing.key, preview), mode, !!overlay) : original;
-  const live = useRef({ onMove, onWire, onResize, zoom, original });
-  live.current = { onMove, onWire, onResize, zoom, original };
+  const live = useRef({ onMove, onWire, onResize, onMarks, onSel, zoom, original, enclosed: (_b: Box): string[] => [] });
+  live.current = { onMove, onWire, onResize, onMarks, onSel, zoom, original, enclosed: (b: Box) => enclosed(b) };
   const at = (e: { clientX: number; clientY: number }) => {
     const r = svg.current?.getBoundingClientRect();
     return { x: (e.clientX - (r?.left ?? 0)) / live.current.zoom, y: (e.clientY - (r?.top ?? 0)) / live.current.zoom };
@@ -1152,6 +1159,12 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
       const a = cur.current, p = at(e);
       if (!a) return;
       if (a.type === "wire") { setAct({ ...a, x: p.x, y: p.y }); return; }
+      if (a.type === "box") {
+        if (!moved.current && Math.hypot(p.x - a.x0, p.y - a.y0) < 4) return;
+        moved.current = true;
+        setAct({ ...a, x: p.x, y: p.y });
+        return;
+      }
       const dx = p.x - a.x0, dy = p.y - a.y0;
       if (!moved.current && Math.hypot(dx, dy) < 4) return;
       moved.current = true;
@@ -1166,6 +1179,13 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
         const b = a.key.startsWith("data:") ? original.dat[a.key.slice(5)] : original.op[a.key];
         if (b) onResize?.(a.key, { w: b.w + a.dx, h: b.h + a.dy });
         moved.current = false;
+      }
+      if (a?.type === "box") {
+        if (!moved.current) return; // a click on the background: it clears the selection as before
+        window.setTimeout(() => { moved.current = false; }, 0);
+        live.current.onMarks?.(live.current.enclosed(boxOf(a)), a.add);
+        if (!a.add) live.current.onSel(null);
+        return;
       }
       if (a?.type !== "wire") return;
       // the click that ends a wire drag is not a selection
@@ -1232,6 +1252,17 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
     if (moved.current) { moved.current = false; return; }
     if ((e.shiftKey || e.ctrlKey || e.metaKey) && !key.startsWith("data:") && !readOnly) onMark(key); else onSel(key);
   };
+  // the nodes wholly inside a selection rectangle; a Loop taken whole brings its body, so its own nodes are not listed
+  const enclosed = (r: Box) => {
+    const inside = ents.map((e) => e.path).filter((k) => { const b = op[k]; return !!b && b.x >= r.x && b.y >= r.y && b.x + b.w <= r.x + r.w && b.y + b.h <= r.y + r.h; });
+    return inside.filter((k) => !inside.some((o) => k.startsWith(`${o}/`)));
+  };
+  const lasso = (e: React.PointerEvent) => {
+    if (e.button !== 0 || readOnly || !onMarks || (e.target as Element).closest?.(".wf-node, .ncv-port, .ncv-folded")) return;
+    moved.current = false;
+    const p = at(e);
+    setAct({ type: "box", x0: p.x, y0: p.y, x: p.x, y: p.y, add: e.shiftKey || e.ctrlKey || e.metaKey });
+  };
   const wire = (from: WireFrom | null, x: number, y: number) => (e: React.PointerEvent) => {
     if (e.button !== 0 || readOnly || !from) return;
     e.preventDefault(); e.stopPropagation();
@@ -1266,7 +1297,7 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
   return (
     <svg ref={svg} className={`wf-graph dat-graph ncv-graph m-${mode}${acting === "wire" ? " wiring" : ""}`} width={geo.width * zoom} height={geo.height * zoom} viewBox={`0 0 ${geo.width} ${geo.height}`}
       style={acting === "move" ? { overflow: "visible" } : undefined}
-      data-testid="dat-graph" data-mode={mode} role="group" aria-label={`Graph of ${def.id}: ${ents.length} operations and ${data.length} data nodes, ${MODES[mode]} view`} onClick={() => { if (!moved.current) onSel(null); moved.current = false; }}>
+      onPointerDown={lasso} data-testid="dat-graph" data-mode={mode} role="group" aria-label={`Graph of ${def.id}: ${ents.length} operations and ${data.length} data nodes, ${MODES[mode]} view`} onClick={() => { if (!moved.current) onSel(null); moved.current = false; }}>
       <defs>
         <marker id="ncv-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" className="wf-arrowhead forward" /></marker>
         <marker id="ncv-arrow-data" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" className="ncv-arrowhead-data" fill="none" /></marker>
@@ -1450,6 +1481,7 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
         })}
       </g>
       {act?.type === "wire" && <path className="ncv-wire" d={`M${act.x1},${act.y1} L${act.x},${act.y}`} fill="none" data-testid="ncv-wire" />}
+      {act?.type === "box" && moved.current && (() => { const r = boxOf(act); return <rect className="ncv-marquee" x={r.x} y={r.y} width={r.w} height={r.h} data-testid="ncv-marquee" />; })()}
     </svg>
   );
 }
@@ -1990,7 +2022,7 @@ function NodeInspector({ ed, reg, path, ro, problems, askDelete, onCommitted }: 
           {kind === "branch" && <AddField label="New case (true / false for a Boolean selector, or every label of an enumeration)" test="ncv-case" placeholder="case" disabled={ro} onAdd={(name) => change((m) => { if (has(m.next, name)) return `The case ${name} exists`; m.next = { ...(m.next ?? {}), [name]: { node: "" } }; })} />}
         </fieldset>
       )}
-      {!loop && kind !== "end" && <label className="wf-inline small"><input type="checkbox" checked={ed.marks.includes(path)} disabled={ro} onChange={() => ed.mark(path)} data-testid="ncv-mark" /> marked: for Group into Loop, Extract as Agent and Copilot (also Shift+ or Ctrl+click on the canvas)</label>}
+      {!loop && kind !== "end" && <label className="wf-inline small"><input type="checkbox" checked={ed.marks.includes(path)} disabled={ro} onChange={() => ed.mark(path)} data-testid="ncv-mark" /> marked: for Group into Loop, Extract as Agent and Copilot (also Shift+ or Ctrl+click on the canvas, or drag a rectangle around nodes)</label>}
       <button className="btn danger" disabled={ro} onClick={() => askDelete(path)} data-testid="ncv-node-delete">Delete {path}…</button>
     </div>
   );
@@ -2779,7 +2811,7 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
         {childOpen && <ChildView ed={ed} viewer={viewer} ro={ro} onSel={onSel} onCommitted={onCommitted} />}
         <div className="agentsys-graph-box ncv-box" ref={box} onScroll={onScroll} onDragOver={(e) => { if (!ro) e.preventDefault(); }} onDrop={drop} data-testid="ncv-box" style={childOpen ? { display: "none" } : undefined}>
           {def && geo ? <Sheet def={def} reg={reg} layout={layout} geo={geo} mode={mode} zoom={zoom} sel={sel} marks={replaying ? [] : ed.marks} problems={problems} overlay={overlay} pointer={held} readOnly={ro}
-            onSel={onSel} onMove={move} onResize={resize} onWire={wire} onExpand={(id) => setFolded([id], false)} onMark={ed.mark} onOpen={replaying ? undefined : (p) => openCalls(ed, [p])} onToggleCall={replaying ? undefined : (p) => toggleCall(ed, p)}
+            onSel={onSel} onMove={move} onResize={resize} onWire={wire} onExpand={(id) => setFolded([id], false)} onMark={ed.mark} onMarks={replaying ? undefined : ed.markMany} onOpen={replaying ? undefined : (p) => openCalls(ed, [p])} onToggleCall={replaying ? undefined : (p) => toggleCall(ed, p)}
             onFoldLoop={foldLoop} onShowData={showData} />
             : <div className="muted small" style={{ padding: 12 }}>{rp?.error ?? "Loading the run…"}</div>}
           {def && geo && geo.ents.length === 0 && geo.data.length === 0 && <div className="muted ncv-empty" data-testid="ncv-empty">An empty graph: focus a stencil on the left and press Enter, or drag it here.</div>}

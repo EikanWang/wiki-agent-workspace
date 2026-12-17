@@ -196,8 +196,38 @@ test("several nodes marked on the canvas are discussed and refined together with
   await wf.getByTestId("as-d-unmark").click();
   await expect(wf.getByTestId("as-d-discuss-sel")).toHaveCount(0);
   await expect(op(wf, "Check")).toHaveAttribute("data-marked", "false");
+
+  // holding the left button on the background drags a selection rectangle: the nodes wholly inside are marked
+  await lasso(page, wf, ["Check", "Edit"]);
+  for (const n of ["Check", "Edit"]) await expect(op(wf, n)).toHaveAttribute("data-marked", "true");
+  await expect(op(wf, "Answer")).toHaveAttribute("data-marked", "false");
+  await expect(wf.getByTestId("ncv-marquee")).toHaveCount(0); // gone when the button is released
+  await expect(wf.getByTestId("as-d-discuss-sel")).toHaveText("💬 Discuss 2 selected");
+  // with Shift held, a second rectangle adds to the marks; without, it replaces them
+  await lasso(page, wf, ["Answer"], true);
+  await expect(wf.getByTestId("as-d-discuss-sel")).toHaveText("💬 Discuss 3 selected");
+  await lasso(page, wf, ["End"]);
+  await expect(wf.getByTestId("as-d-discuss-sel")).toHaveText("💬 Discuss 1 selected");
+  await expect(op(wf, "Check")).toHaveAttribute("data-marked", "false");
   expect(errs).toEqual([]);
 });
+
+/** Drag a rectangle from just outside the boxes of `nodes` on the empty background (a margin with no node in it). */
+async function lasso(page: Page, wf: Locator, nodes: string[], shift = false) {
+  const boxes = await Promise.all(nodes.map(async (n) => (await op(wf, n).locator("rect").first().boundingBox())!));
+  const x0 = Math.min(...boxes.map((b) => b.x)) - 6, y0 = Math.min(...boxes.map((b) => b.y)) - 6;
+  const x1 = Math.max(...boxes.map((b) => b.x + b.width)) + 6, y1 = Math.max(...boxes.map((b) => b.y + b.height)) + 6;
+  const free = await page.evaluate(([x, y]) => !document.elementFromPoint(x, y)?.closest(".wf-node, .ncv-port"), [x0, y0]);
+  expect(free, "the rectangle starts on the background").toBe(true);
+  if (shift) await page.keyboard.down("Shift");
+  await page.mouse.move(x0, y0);
+  await page.mouse.down();
+  await page.mouse.move((x0 + x1) / 2, (y0 + y1) / 2, { steps: 4 });
+  await expect(wf.getByTestId("ncv-marquee")).toBeVisible();
+  await page.mouse.move(x1, y1, { steps: 4 });
+  await page.mouse.up();
+  if (shift) await page.keyboard.up("Shift");
+}
 
 const CHILD = {
   schemaVersion: 4, registry: "studio@1", entry: "Add", returns: ["completed"],

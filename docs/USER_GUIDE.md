@@ -1566,7 +1566,7 @@ profile (see **Runs** below). See
     same choices as menus, so everything can be done from the keyboard.
   - The inspector edits the selected node (ports, routes, a Loop's limit, feedback and exits, a Decision's arms) or
     data node (run input, literal or produced value). Renaming a node updates every reference to it.
-  - **Group into Loop** puts the marked nodes (Shift+ or Ctrl+click, or the box in the inspector) into a new Loop.
+  - **Group into Loop** puts the marked nodes (Shift+ or Ctrl+click, a rectangle dragged around them, or the box in the inspector) into a new Loop.
   - **Delete…** first lists what goes with the selection: its consumers, feedback, result bindings and routes.
   - **↶ Undo** and **↷ Redo** step through your edits (Ctrl+Z, Ctrl+Shift+Z).
 - **Drafts and publishing.** Edits are checked as you make them. The problems are listed under the canvas and marked
@@ -2059,7 +2059,9 @@ which close with Escape.
       workflow). The Copilot can design or change any part: inputs and data, Agents (new ones, or the instructions
       and ports of an existing one), Branches, a Loop, approval and question Waits, calls of other workflows, the End.
     - **Several steps together.** Shift+click or Ctrl+click (⌘+click) nodes on the canvas to mark them (click a
-      marked one again to unmark it). The design bar then shows **💬 Discuss *n* selected**. It opens the Copilot
+      marked one again to unmark it). Or hold the left mouse button on an empty part of the canvas and drag a
+      rectangle: on release, the nodes wholly inside it are marked instead of the earlier marks (hold Shift or Ctrl
+      while you drag to add them to the marks). A Loop taken whole is marked as one node, with its body. The design bar then shows **💬 Discuss *n* selected**. It opens the Copilot
       about the marked nodes and the selected node or data, listed under **about *n* selected**. **✕** unmarks them
       all. Every message is about all of them together until you untick it. With a selection, one click asks:
       **Explain** (what they do and how they work together), **Review design** (what is unclear, missing, redundant
