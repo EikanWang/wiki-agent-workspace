@@ -43,6 +43,7 @@ import { Todo, overdue, useOpenTodo, useOverdueCount, useTodos } from "./todos";
 import MachineView, { MachineDialog, MachinesPanel, useMachines } from "./components/Machines";
 import { createTeamSession, TeamSession } from "./components/AgentSystems";
 import AgentStudioView, { useStudioNav, type StudioLink } from "./components/AgentStudio";
+import { forceDirty } from "./components/studio/forceApi";
 import InsightsView, { InsightsJump, InsightsPanel, focusNewThing } from "./components/Insights";
 import TerminalsPanel from "./components/TerminalsPanel";
 import { useGhAutoRefresh } from "./ghRefresh";
@@ -861,6 +862,9 @@ export default function App() {
   const studioRail = sidebarView === "agentstudio";
   // Discussion links target one exact run, even if newer runs exist for the same team.
   const [studioLink, setStudioLink] = useState<StudioLink | null>(null);
+  // Studio stays mounted (hidden) after leaving it while the Task Forces Designer has unsaved edits, until they are gone
+  const keepStudio = useRef(false);
+  keepStudio.current = view === "agentstudio" || (keepStudio.current && forceDirty());
   useEffect(() => {
     if (view !== "agentstudio") setStudioLink(null);
     const show = (link: StudioLink) => {
@@ -1730,9 +1734,9 @@ export default function App() {
             <TodoView key={convJump} todos={todoList.todos} err={todoList.err} onRetry={() => void todoList.reload()} nav={todoNav} onNav={setTodoNav} sessions={sessions} owner={!!hub?.available} onSource={openTodoSource} />
           </section>
         )}
-        {view === "agentstudio" && authed && (
-          <section className="center agentsys-center" data-testid="view-agentstudio">
-            <AgentStudioView nav={studioNav} onNav={setStudioNav} machines={machinesState.machines} link={studioLink} />
+        {keepStudio.current && authed && (
+          <section className="center agentsys-center" data-testid="view-agentstudio" hidden={view !== "agentstudio"}>
+            <AgentStudioView nav={studioNav} onNav={setStudioNav} machines={machinesState.machines} link={studioLink} hidden={view !== "agentstudio"} />
           </section>
         )}
         {view === "machines" && authed && (

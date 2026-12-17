@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from contextlib import nullcontext
 from typing import Any, Callable, Coroutine
 
 from sqlalchemy import func, select
@@ -47,10 +48,13 @@ def run_machine(meta: Any) -> dict[str, Any] | None:
     return json.loads(raw) if raw else None
 
 
-def launch(host: Host, actor: str, body: dict[str, Any], machine: dict[str, Any] | None = None) -> dict[str, Any]:
+def launch(host: Host, actor: str, body: dict[str, Any], machine: dict[str, Any] | None = None, *,
+           force: tuple[str, str, str] | None = None) -> dict[str, Any]:
     """Start a run of one workflow revision with frozen inputs (`inputs`: port → input version). Idempotent by
     `requestId`: a replay returns the same run, and an interrupted launch is completed under the reserved id.
-    `machine`: the machine the run runs on (`machine.for_launch`, resolved by the route), frozen into the run."""
+    `machine`: the machine the run runs on (`machine.for_launch`, resolved by the route), frozen into the run.
+    `force`: internal mission dispatch (attempt, mission, workspace), never taken from the launch body.
+    A mission only reserves here; its driver starts the reservation after checking the board again."""
     project, rev_id = body.get("project"), body.get("revision")
     mode = body.get("mode", "normal")
     cap = "debug" if mode == "debug" else "run"
@@ -126,11 +130,19 @@ def launch(host: Host, actor: str, body: dict[str, Any], machine: dict[str, Any]
                         body.get("origin", "launch"), body.get("session"), "launching", service.tick(db), time.time()))
             if machine:
                 db.execute("UPDATE run_meta SET machine=? WHERE run_id=?", (canonical(machine), rid))
+            if force is not None:
+                attempt, mission, workspace = force
+                db.execute("INSERT INTO force_dispatch(attempt_id,mission_id,run_id,workspace) VALUES(?,?,?,?)",
+                           (attempt, mission, rid, workspace))
             return {"run": rid, "revision": rev_id, "release": rel, "mode": mode}
         # the machine is resolved from the request (or the assignment) by the route: a replay keeps the first one
-        return service.receipt(db, actor, "launch", body.get("requestId"),
+        return service.receipt(db, actor, "force-launch" if force else "launch", body.get("requestId"),
                                {k: v for k, v in service.strip_key(body).items() if k != "machine"}, make)
     res = host.session.write(reserve)
+    if force:
+        # The mission driver checks pause and cancellation again after the reservation, then
+        # calls start_reserved. Recovery follows the same path, including for paused missions.
+        return dict(res, status=status_of(host, res['run']))
     start_reserved(host, res["run"])
     return dict(res, status=status_of(host, res["run"]))
 
@@ -159,7 +171,7 @@ def _release(host: Host, rev_id: str) -> tuple[str, str]:
         raise rejected("the revision cannot be realised", "unrealisable", exc.problems) from None
 
 
-def start_reserved(host: Host, rid: str, mark: bool = True) -> None:
+def start_reserved(host: Host, rid: str, mark: bool = True, *, permitted: Callable | None = None) -> None:
     """Start the engine run of a reserved launch exactly once (its id is the reservation's). `mark=False` leaves
     the launch `launching` for a caller that finishes it later (a branch, until it was moved to its boundary)."""
     meta = host.session.read(lambda db: db.execute("SELECT * FROM run_meta WHERE run_id=?", (rid,)).fetchone())
@@ -181,8 +193,13 @@ def start_reserved(host: Host, rid: str, mark: bool = True) -> None:
         inputs = host.session.read(lambda db: {n: json.loads(db.execute("SELECT value FROM input_version WHERE ver_id=?",
                                                                        (v,)).fetchone()[0]) for n, v in vals.items()})
         try:
-            host.engine.start(d, inputs, mode="fixture", adapters=host.adapters(), run_id=rid,
-                              policy=pinned)
+            # A mission pause/stop and the first engine commit share the reentrant store write lock.
+            # Resolve the release and the inputs above without holding it.
+            with host.session.lock if permitted else nullcontext():
+                if permitted and not host.session.read(permitted):
+                    return
+                host.engine.start(d, inputs, mode="fixture", adapters=host.adapters(), run_id=rid,
+                                  policy=pinned)
         except DefinitionError as exc:
             raise rejected("the run inputs do not fit the workflow", "invalid_inputs", exc.problems) from None
     if mark:
@@ -194,7 +211,7 @@ async def drive(host: Host, rid: str) -> str:
     return await host.engine.drive(rid)
 
 
-async def tick(host: Host) -> list[str]:
+async def tick(host: Host, *, exclude_roots: set[str] | None = None) -> list[str]:
     """Time out the waits whose deadline passed on the store's clock and drive each run tree that moved (the
     engine leaves a timed-out native run for its driver); the root runs driven. The store reads run in a worker
     thread, the engine's tick and drives on its event loop."""
@@ -208,8 +225,8 @@ async def tick(host: Host) -> list[str]:
             return sorted({roots[r.id] for r in s.scalars(select(WfRun).where(WfRun.id.in_(list(roots))))
                            if r.status == "running"})
     roots = await asyncio.to_thread(waiting)
-    await host.engine.tick()
-    moved = await asyncio.to_thread(running)
+    await host.engine.tick(exclude_roots=exclude_roots)
+    moved = [r for r in await asyncio.to_thread(running) if not exclude_roots or r not in exclude_roots]
     for root in moved:
         await drive(host, root)
     return moved
@@ -239,7 +256,10 @@ def _check_bindings(db, actor: str, project: str, rev_id: str) -> None:
 
 def recover(host: Host) -> list[str]:
     """After a restart: complete interrupted launches. (The engine's own `recover` resumes the runs.)"""
-    rids = host.session.read(lambda db: [r[0] for r in db.execute("SELECT run_id FROM run_meta WHERE state='launching'")])
+    # The mission driver reconciles its own reservations. A cancelled attempt must be discarded
+    # before an interrupted launch can start. Other Studio launches recover as usual.
+    rids = host.session.read(lambda db: [r[0] for r in db.execute(
+        "SELECT run_id FROM run_meta WHERE state='launching' AND run_id NOT IN (SELECT run_id FROM force_dispatch)")])
     from . import forks
 
     branches = set(forks.recover(host))
@@ -493,6 +513,11 @@ async def reply(host: Host, actor: str, rid: str, body: dict[str, Any],
     adm = await asyncio.to_thread(_admit_reply, host, actor, rid, body)
     if "replayed" in adm:
         return adm
+    from . import force_runtime
+    if not await asyncio.to_thread(host.session.read, force_runtime.accepts_input, rid):
+        await asyncio.to_thread(host.session.write, lambda db: db.execute(
+            "UPDATE wait_admission SET state='fenced',reason='assignment stopped' WHERE adm_id=?", (adm['admission'],)))
+        raise conflict('The assignment has stopped.', 'wait_closed')
     res = await host.engine.deliver_event(REPLY_EVENT, {**adm["corr"], "value": adm["value"],
                                                         "replyId": adm["admission"], "actor": actor}, adm["channel"],
                                           drive=spawn is None)
@@ -519,6 +544,7 @@ def _settle_reply(host: Host, rid: str, adm: dict[str, Any], won: bool) -> None:
 
 def _admit_reply(host: Host, actor: str, rid: str, body: dict[str, Any]) -> dict[str, Any]:
     """Check and admit one reply (`reply`): the replayed answer, or the admission with what its delivery needs."""
+    from . import force_runtime
     meta = meta_row(host, actor, rid)
     wid = body.get("wait")
     found = next((w for w in waits(host, actor, rid) if w["wait"] == wid), None)
@@ -541,7 +567,7 @@ def _admit_reply(host: Host, actor: str, rid: str, body: dict[str, Any]) -> dict
             if prev["digest"] != dg:
                 raise conflict("requestId already used with another reply", "request_conflict")
             return {"admission": prev["adm_id"], "state": prev["state"], "replayed": True}
-        if found is None:
+        if found is None or not force_runtime.accepts_input(db, rid):
             raise conflict("the wait is not open (answered, expired or cancelled)", "wait_closed")
         aid = "wa_" + service.new_id()[:16]
         db.execute("INSERT INTO wait_admission(adm_id,run_id,op_id,actor,request_key,digest,kind,body,state,seq) "
@@ -593,7 +619,7 @@ async def deliver(host: Host, actor: str, project: str, body: dict[str, Any]) ->
     same id with another body is a conflict. The delivery record (who delivered what into which run, the inbox
     event and the runs it resumed) stays in `request_receipt` as the audit; an interrupted delivery is finished by
     its replay."""
-    from . import observations
+    from . import force_runtime, observations
 
     key, did, rid = body.get("requestId"), body.get("deliveryId"), body.get("run")
     if not (isinstance(key, str) and service.REQUEST_KEY.fullmatch(key)):
@@ -633,6 +659,8 @@ async def deliver(host: Host, actor: str, project: str, body: dict[str, Any]) ->
                 raise conflict(f"delivery {did} was already delivered into {rid} with another body",
                                "delivery_conflict")
             return json.loads(prev["response"])
+        if not force_runtime.accepts_input(db, rid):
+            raise conflict('The assignment has stopped.', 'wait_closed')
         added = observations.add_observations(db, actor, project, {"rows": obs})["added"] if obs else []
         pending = {"pending": True, "observations": [a["id"] for a in added], "deliveredBy": actor}
         db.execute("INSERT INTO request_receipt(actor,scope,request_key,digest,response,seq) VALUES(?,?,?,?,?,?)",
@@ -643,6 +671,9 @@ async def deliver(host: Host, actor: str, project: str, body: dict[str, Any]) ->
     if not adm.get("pending"):
         return dict(adm, replayed=True)
     channel = await asyncio.to_thread(lambda: host.engine.load(rid).channel)
+    # Replays of a pending receipt have already passed admission, possibly before a stop.
+    if not await asyncio.to_thread(host.session.read, force_runtime.accepts_input, rid):
+        raise conflict('The assignment has stopped.', 'wait_closed')
     res = await host.engine.deliver_event(event, {**payload, "deliveryId": did}, channel,
                                           account=payload.get("providerAccount"), delivery_id=did)
     await drive(host, rid)
@@ -673,6 +704,13 @@ def _turn(db, rid: str, kind: str, ver: str | None, body: dict[str, Any]) -> Non
 
 def cancel(host: Host, actor: str, rid: str) -> dict[str, Any]:
     meta_row(host, actor, rid, "run")
+    if status_of(host, rid) == 'launching':
+        raise conflict('This run has not started yet. For a mission, cancel its assignment on the board.', 'run_launching')
+    return cancel_tree(host, actor, rid)
+
+
+def cancel_tree(host: Host, actor: str, rid: str) -> dict[str, Any]:
+    """Stop an authorized run tree, also used to enforce a previously committed mission stop."""
     for r in sorted(_tree(host, rid), key=lambda r: -r.depth):
         if r.status not in TERMINAL:
             host.engine.end(r.id, "cancelled", f"{r.node}: cancelled by {actor}")

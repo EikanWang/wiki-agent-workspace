@@ -1,0 +1,17 @@
+/* Projects → Task Forces: the header with its tabs, the problem banner and the three kept panes */
+.as-forces { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
+.as-forces-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.as-forces-tabs { display: flex; gap: 4px; }
+.as-forces-tabs .btn[aria-selected=true] { border-color: var(--primary); color: var(--primary); background: var(--accent); }
+.as-forces-hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 12em; }
+.as-forces-problem { flex-wrap: wrap; overflow-wrap: anywhere; }
+.as-forces-problem .spacer { flex: 1; }
+.as-forces-notice { padding: 4px 14px; }
+.as-forces-body { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.as-forces-pane { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: auto; }
+.as-forces-pane[hidden] { display: none; }
+@media (max-width: 720px) {
+  .as-forces-hint { display: none; }
+  .as-forces-tabs { flex: 1; }
+  .as-forces-tabs .btn { flex: 1; }
+}

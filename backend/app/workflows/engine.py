@@ -1317,12 +1317,14 @@ class Engine:
             await self.drive(run_id)
             return True
 
-    async def tick(self) -> list[str]:
+    async def tick(self, *, exclude_roots: set[str] | None = None) -> list[str]:
         """Time out the waits whose deadline passed on their run's clock; the runs that moved."""
         with self.db.read() as s:
             rids = sorted({w.run_id for w in s.scalars(select(WfWait).where(WfWait.status == "active"))})
         moved: list[str] = []
         for rid in rids:
+            if exclude_roots and self.root_of(rid) in exclude_roots:
+                continue
             if await self._expire(rid):
                 moved.append(rid)
                 root = self.root_of(rid)
@@ -1330,7 +1332,7 @@ class Engine:
                     await self.drive(root)
         return moved
 
-    async def recover(self) -> dict[str, list[str]]:
+    async def recover(self, *, exclude_roots: set[str] | None = None) -> dict[str, list[str]]:
         """After a restart: drive the runs that were running from their checkpoints (a sealed exit renders its seal)
         and drain the inbox of waiting runs."""
         with self.db.read() as s:
@@ -1345,6 +1347,9 @@ class Engine:
             roots += [s.get(WfRun, r).root_id or r for r in waiting if r in callers]  # type: ignore[union-attr]
         running = list(dict.fromkeys([r for r in running if r not in kids] + roots))
         waiting = [r for r in waiting if r not in kids and r not in running]
+        if exclude_roots:  # the host already committed a stop for these trees, even if cancellation needs a retry
+            running = [r for r in running if r not in exclude_roots]
+            waiting = [r for r in waiting if r not in exclude_roots]
         out: dict[str, list[str]] = {"resumed": [], "matched": []}
         for rid in running:
             try:

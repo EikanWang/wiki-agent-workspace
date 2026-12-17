@@ -22,6 +22,8 @@ import StudioDesigner from "./studio/StudioDesigner";
 import ComponentEditor from "./studio/StudioEditors";
 import { ProjectPanel } from "./studio/StudioComposition";
 import StudioProjectAgent from "./studio/StudioProjectAgent";
+import { ForcePanel } from "./studio/ForcePanel";
+import { confirmLeaveForces, forceDirty } from "./studio/forceApi";
 import "./AgentStudio.css";
 
 export interface StudioNav { store: string | null; project: string | null; item: string | null }
@@ -73,8 +75,10 @@ function initialLocation(link: StudioLink | null, project: string | null): Locat
   return { workspace: "teams", id };
 }
 
-export default function AgentStudioView({ nav, onNav, machines, link }: {
+export default function AgentStudioView({ nav, onNav, machines, link, hidden = false }: {
   link: StudioLink | null;
+  /** kept mounted but not shown (App keeps Studio while the Task Forces Designer has unsaved edits) */
+  hidden?: boolean;
   machines: MachineInfo[]; nav: StudioNav; onNav: (n: StudioNav) => void;
 }) {
   const [initial] = useState(() => initialLocation(link, nav.project));
@@ -120,6 +124,7 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
   const [naming, setNaming] = useState(false);
   const [planning, showPlanner] = useState(false);
   const [library, setLibrary] = usePersistentState("studio.library", false);
+  const [forces, setForces] = usePersistentState("studio.forces", false);
   const navigation = useRef(0);
   const plannerNavigation = navigation.current;
   const setPlanning = (open: boolean) => {
@@ -200,26 +205,38 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
     setPlanning(false);
     setSettings(false);
     setLibrary(false);
+    setLinkedRun(null);
+    if (next.item) setForces(false);
     if (next.project !== project) setWorkflow(null);
     if (next.store !== store) setProjectsOf(null);
     onNav(next);
   };
-  const [linkedRun, setLinkedRun] = useState<{ item: string; run: string } | null>(null);
+  const [linkedRun, setLinkedRun] = useState<{ item: string; run: string; at: number } | null>(null);
+  /** Show `run` in the Designer of `item` (each request is shown, also the same run again). */
+  const showRun = (next: StudioNav & { item: string }, run: string) => { navigate(next); setLinkedRun({ item: next.item, run, at: Date.now() }); };
   useEffect(() => {
     if (!link || !("store" in link)) return;
     const start = ++navigation.current;
     setSection("projects");
-    sget<{ project: string }>(`${storePath(link.store)}/runs/${cap(link.run)}`).then(({ project }) => {
+    sget<{ project: string }>(`${storePath(link.store)}/runs/${cap(link.run)}`).then(async ({ project: target }) => {
       if (navigation.current !== start) return;
-      navigate({ store: link.store, project, item: link.item });
-      setLinkedRun(link);
+      if ((target !== activeProject.current || link.store !== activeStore.current) && !(await confirmLeaveForces("Opening the linked run"))) return;
+      if (navigation.current !== start) return;
+      showRun({ store: link.store, project: target, item: link.item }, link.run);
     }).catch(e => { if (navigation.current === start) setMsg({ text: errText(e), error: true }); });
     return () => { navigation.current++; };
   }, [link]);
-  const openProject = (id: string | null) => navigate({ store, project: id, item: null });
+  /** Another project or workspace chosen by the user: unsaved task force edits are only lost when they say so. */
+  const leave = async (next: StudioNav) => {
+    const start = navigation.current;
+    if ((next.project !== project || next.store !== store) && !(await confirmLeaveForces())) return;
+    if (navigation.current === start) navigate(next);
+  };
+  const openProject = (id: string | null) => void leave({ store, project: id, item: null });
   const newProject = async () => {
     const n = name.trim();
     if (creating || !store || !st?.ready || !n) return;
+    if (!(await confirmLeaveForces("Creating a project"))) return;
     setCreating(true);
     // A lost response can be retried against the same store receipt.
     const prev = attempt.current;
@@ -238,6 +255,7 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
     } finally { setCreating(false); }
   };
   const closeSettings = () => { setSettings(false); settingsButton.current?.focus(); };
+  /** After a Settings change that opens another workspace (asked first in Settings while edits are unsaved). */
   const storeChanged = (next: string, message: string, status?: StoreStatus) => {
     if (status) known(status);
     setProjectsOf(null);
@@ -273,6 +291,7 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
   };
   const switchSection = async (next: Section) => {
     if (section === "packages" && !(await leaveSkillPackage())) return;
+    navigation.current++;
     setSettings(false);
     setNaming(false);
     setPlanning(false);
@@ -305,7 +324,7 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
           </> : <>
           <div className="as-row" data-testid="as-picker">
             {(stores?.stores.length ?? 0) > 1 && <label className="small">Workspace{" "}
-              <select value={store ?? ""} onChange={(e) => navigate({ store: e.target.value, project: null, item: null })} data-testid="as-store">
+              <select value={store ?? ""} onChange={(e) => void leave({ store: e.target.value, project: null, item: null })} data-testid="as-store">
                 {(stores?.stores ?? []).map((s) => <option key={s.name} value={s.name}>{workspaceLabel(s.name)}{s.default && s.name !== "default" ? " (default)" : ""}</option>)}
               </select>
             </label>}
@@ -321,10 +340,12 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
               aria-label="New Project / Agent"><span>New Project</span><span>Agent</span></button>
           </div>
           {projectName && <nav className="ncv-seg" aria-label="Project views">
-            <button className="btn small" aria-pressed={!library && !!workflow} disabled={!workflow} data-testid="as-tab-designer"
+            <button className="btn small" aria-pressed={!forces && !library && !!workflow} disabled={!workflow} data-testid="as-tab-designer"
               onClick={() => navigate({ store, project, item: workflow })}>Designer</button>
-            <button className="btn small" aria-pressed={library || !workflow} data-testid="as-tab-library" title="Library of this project only"
-              onClick={() => { setSettings(false); setNaming(false); setLibrary(true); }}>Library</button>
+            <button className="btn small" aria-pressed={!forces && (library || !workflow)} data-testid="as-tab-library" title="Library of this project only"
+              onClick={() => { navigation.current++; setPlanning(false); setSettings(false); setNaming(false); setForces(false); setLibrary(true); }}>Library</button>
+            <button className="btn small" aria-pressed={forces} data-testid="as-tab-forces" title="Teams of agents that plan and work on a mission together"
+              onClick={() => { navigation.current++; setPlanning(false); setSettings(false); setNaming(false); setForces(true); }}>Task Forces</button>
           </nav>}
           <button ref={settingsButton} className="btn small" disabled={!stores} aria-expanded={settings} aria-controls="studio-settings"
             onClick={() => { setNaming(false); setPlanning(false); setSettings(!settings); }} data-testid="as-settings">Settings</button>
@@ -336,15 +357,16 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
           <button type="button" className="btn small" onClick={() => setNaming(false)}>Close</button>
         </form>}
         {planning && inProject && store && st?.ready && <StudioProjectAgent key={store} store={store} onClose={() => setPlanning(false)}
-          onCreated={(c) => {
+          onCreated={async (c) => {
             if (activeStore.current !== store) return;
             refresh();
+            if (navigation.current !== plannerNavigation || !(await confirmLeaveForces("Opening the new project"))) return;
             if (navigation.current !== plannerNavigation) return;
             navigate({ store, project: c.project, item: c.first });
             setMsg({ text: `Project ${c.name} created with ${c.workflows.length} workflow${c.workflows.length === 1 ? "" : "s"}` });
           }}
           onOpen={(id) => { refresh(); openProject(id); }} />}
-        {settings && <StudioSettings key={store} st={st} names={stores?.stores.filter((s) => s.exists).map((s) => s.name) ?? []} onKnown={known} onListChanged={refresh} creating={creating} onClose={closeSettings} onChange={storeChanged}
+        {settings && <StudioSettings key={store} dirtyForces={forceDirty} st={st} names={stores?.stores.filter((s) => s.exists).map((s) => s.name) ?? []} onKnown={known} onListChanged={refresh} creating={creating} onClose={closeSettings} onChange={storeChanged}
           selected={selected} empty={projects?.length === 0 && !listFailed} onRemoved={removed}
           onReset={(target, status) => {
             known(status);
@@ -366,9 +388,10 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
         initial={initial} version={version} onChanged={onChanged} leaveRef={leaveRef} />
       <div className="as-keep" hidden={!inProject}>
       {store && project && projectName
-        ? <StudioProject key={`${store}|${project}`} shown={inProject} store={store} project={project} projectName={projectName} item={item} library={library} onWorkflow={setWorkflow} onLibrary={setLibrary}
-            linkedRun={linkedRun?.item === item ? linkedRun.run : undefined}
-            onSelect={(id) => navigate({ store, project, item: id })} onMissing={() => openProject(null)}
+        ? <StudioProject key={`${store}|${project}`} shown={inProject && !hidden} navigation={navigation} store={store} project={project} projectName={projectName} item={item} library={library} forces={forces} onWorkflow={setWorkflow} onLibrary={setLibrary}
+            linkedRun={linkedRun && linkedRun.item === item ? linkedRun : undefined}
+            onSelect={(id) => navigate({ store, project, item: id })} onMissing={() => navigate({ store, project: null, item: null })}
+            onOpenRun={(id, run) => showRun({ store, project, item: id }, run)}
             onImported={(id) => { refresh(); openProject(id); }} onMsg={setMsg} />
         : <div className="agentsys-empty as-start" data-testid="as-empty">
             {loadError && !st ? <>
@@ -467,8 +490,10 @@ function SharedResources({ section, flowList, pkgList, select, version, onChange
   </>;
 }
 
-function StudioSettings({ st, names, creating, onClose, onChange, onReset, onKnown, onListChanged, selected, empty, onRemoved }: {
+function StudioSettings({ st, names, creating, onClose, onChange, onReset, onKnown, onListChanged, selected, empty, onRemoved, dirtyForces }: {
   selected?: Project; empty: boolean; onRemoved: (store: string, project?: Project) => void;
+  /** whether the open project's Task Forces Designer has unsaved edits (a change that closes the project asks first) */
+  dirtyForces: () => boolean;
   st?: StoreStatus; names: string[]; creating: boolean; onClose: () => void; onChange: (store: string, message: string, status?: StoreStatus) => void;
   onReset: (store: string, status: StoreStatus) => void; onKnown: (status: StoreStatus) => void; onListChanged: () => void;
 }) {
@@ -493,7 +518,9 @@ function StudioSettings({ st, names, creating, onClose, onChange, onReset, onKno
     const what = workspaceLabel(target);
     // a store named "personal" is not the Personal workspace: say so where it is reset
     const apart = target === "personal" ? " Your Personal workspace is not touched." : "";
-    if (reset && !(await confirmAction({ title: `Reset the workspace ${what}?`, message: `Delete every project, component, revision and run in the workspace ${what} and start it again empty. Other workspaces are not touched.${apart}`, confirmLabel: `Reset ${what}` }))) return;
+    const lost = dirtyForces() && target === store ? " Unsaved task force changes are discarded." : "";
+    if (reset && !(await confirmAction({ title: `Reset the workspace ${what}?`, message: `Delete every project, component, revision and run in the workspace ${what} and start it again empty. Other workspaces are not touched.${apart}${lost}`, confirmLabel: `Reset ${what}` }))) return;
+    if (!reset && !(await confirmLeaveForces(`Opening the workspace ${what}`))) return;
     setBusy(true);
     setMsg(null);
     try {
@@ -510,9 +537,10 @@ function StudioSettings({ st, names, creating, onClose, onChange, onReset, onKno
   const remove = async (project?: Project) => {
     if (!st?.ready || busy || creating) return;
     const what = project ? `project “${project.name}”` : `workspace “${label}”`;
+    const lost = dirtyForces() ? " Unsaved task force changes are discarded." : "";
     if (!(await confirmAction({ title: `Remove ${what}?`, confirmLabel: project ? "Remove project" : "Remove workspace",
-      message: project ? `Everyone will lose access to this project, its components and runs in ${label}. Unsaved edits will be lost. Its records stay in the workspace until reset or removal. This cannot be undone.`
-        : `Permanently delete this workspace and all retained records of removed projects. This cannot be undone.` }))) return;
+      message: project ? `Everyone will lose access to this project, its components and runs in ${label}. Unsaved edits will be lost. Its records stay in the workspace until reset or removal. This cannot be undone.${lost}`
+        : `Permanently delete this workspace and all retained records of removed projects. This cannot be undone.${lost}` }))) return;
     if (!mounted.current) return;
     setBusy(true);
     setMsg(null);
@@ -533,6 +561,7 @@ function StudioSettings({ st, names, creating, onClose, onChange, onReset, onKno
     if (!target || busy || creating) return;
     const problem = newWorkspaceProblem(target, names);
     if (problem) { setMsg({ text: problem, error: true }); return; }
+    if (!(await confirmLeaveForces(`Creating the workspace ${workspaceLabel(target)}`))) return;
     setBusy(true);
     setMsg(null);
     try {
@@ -576,8 +605,11 @@ function StudioSettings({ st, names, creating, onClose, onChange, onReset, onKno
         <form className="as-block" onSubmit={(e) => {
           e.preventDefault();
           if (token === studioToken()) return;
-          setStudioToken(token);
-          onChange(st.name, "Studio principal changed");
+          void confirmLeaveForces("Changing the principal").then((ok) => {
+            if (!ok || !mounted.current) return;
+            setStudioToken(token);
+            onChange(st.name, "Studio principal changed");
+          });
         }}>
           <label className="small">Principal token <input type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" aria-label="Studio principal token" data-testid="as-token" /></label>
           <span className="small muted">Leave blank to act as the workspace owner. Applying a change closes the current project.</span>
@@ -597,8 +629,12 @@ function StudioSettings({ st, names, creating, onClose, onChange, onReset, onKno
   );
 }
 
-function StudioProject({ shown, store, project, projectName, item, library, onWorkflow, onLibrary, onSelect, onMissing, onImported, onMsg, linkedRun }: {
-  linkedRun?: string;
+function StudioProject({ shown, store, project, projectName, item, library, forces, onWorkflow, onLibrary, onSelect, onMissing, onImported, onMsg, onOpenRun, linkedRun, navigation }: {
+  linkedRun?: { run: string; at: number }; forces: boolean;
+  /** Studio's navigation count: a run lookup answered after another navigation is dropped */
+  navigation: React.MutableRefObject<number>;
+  /** open a run of a workflow of this project in its Designer */
+  onOpenRun: (definition: string, run: string) => void;
   shown: boolean;
   store: string; project: string; projectName: string; item: string | null; library: boolean; onSelect: (id: string) => void;
   onWorkflow: (id: string | null) => void; onLibrary: (show: boolean) => void; onMissing: () => void; onImported: (id: string) => void; onMsg: (msg: Msg) => void;
@@ -628,6 +664,30 @@ function StudioProject({ shown, store, project, projectName, item, library, onWo
   const flowItem = sel?.kind === "workflow" ? sel : items?.find((i) => i.definition === flow) ?? starter;
   const editing = sel && sel.kind !== "workflow" ? sel : items?.find((i) => i.definition === component);
   const inLibrary = library || !flowItem || !!(sel && sel.kind !== "workflow");
+  const inDesigner = !forces && !inLibrary;
+  const [forcesSeen, setForcesSeen] = useState(forces);
+  useEffect(() => { if (forces) setForcesSeen(true); }, [forces]);
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  /** A task force attempt's run: the workflow whose revision it runs opens in the Designer at that run, unless the
+      user went elsewhere (Studio navigation, another panel tab or mission) before the run was found. */
+  const runAsk = useRef(0);
+  const cancelRun = useCallback(() => { runAsk.current++; }, []);
+  // hidden (another Studio section, or Studio left and kept mounted for unsaved edits): a late lookup never navigates
+  useEffect(() => { if (!shown) cancelRun(); }, [shown, cancelRun]);
+  const openRun = useCallback((run: string) => {
+    const n = ++navigation.current, ask = ++runAsk.current;
+    const current = () => n === navigation.current && ask === runAsk.current;
+    sget<{ revision: string }>(`${storePath(store)}/runs/${cap(run)}`).then(({ revision }) => {
+      if (!current()) return;
+      const owner = itemsRef.current?.find((i) => i.kind === "workflow" && i.revisions.some((r) => r.revision === revision));
+      if (owner) onOpenRun(owner.definition, run);
+      else onMsg({ text: "The workflow of that run is not in this project's components (it may be archived or hidden from you).", error: true });
+    }).catch((e) => { if (current()) onMsg({ text: errText(e), error: true }); });
+  }, [store, navigation, onOpenRun, onMsg]);
+  // the roles and workflows a task force can pin: read again when a revision is added or archived
+  const revisionsKey = (items ?? []).filter((i) => i.kind === "role" || i.kind === "workflow")
+    .map((i) => `${i.definition}:${i.archived ? "a" : ""}${i.revisions.length}`).join(",");
   useEffect(() => {
     if (!sel) return;
     if (sel.kind === "workflow") setFlow(sel.definition);
@@ -642,14 +702,17 @@ function StudioProject({ shown, store, project, projectName, item, library, onWo
   const lastFocus = useRef<HTMLElement | null>(null);
   const comps = usePane("studio.project.components", 220, 170, 420);
   useEffect(() => {
-    if (inLibrary && !catalog && lastFocus.current?.isConnected) lastFocus.current.focus({ preventScroll: true });
-  }, [inLibrary, catalog]);
+    if (inLibrary && !forces && !catalog && lastFocus.current?.isConnected) lastFocus.current.focus({ preventScroll: true });
+  }, [inLibrary, forces, catalog]);
   if (!items) return <div className="agentsys-empty muted">Opening project…</div>;
   return <>
-    {flowItem && <div className="as-keep" hidden={inLibrary} data-testid="as-designer-slot" data-shown={shown && !inLibrary}>
-      <StudioDesigner key={flowItem.definition} store={store} project={project} projectName={projectName} item={flowItem} items={items} onChanged={reload} onOpen={open} shown={shown && !inLibrary} linkedRun={linkedRun} />
+    {flowItem && <div className="as-keep" hidden={!inDesigner} data-testid="as-designer-slot" data-shown={shown && inDesigner}>
+      <StudioDesigner key={flowItem.definition} store={store} project={project} projectName={projectName} item={flowItem} items={items} onChanged={reload} onOpen={open} shown={shown && inDesigner} linkedRun={linkedRun} />
     </div>}
-    <section hidden={!inLibrary} aria-label="Project library" className="as-keep" data-testid="as-library-space">
+    {(forces || forcesSeen) && <div className="as-keep" hidden={!forces} data-testid="as-forces-slot" data-shown={shown && forces}>
+      <ForcePanel store={store} project={project} shown={shown && forces} revisions={revisionsKey} onChanged={reload} onOpenRun={openRun} onCancelRun={cancelRun} />
+    </div>}
+    <section hidden={forces || !inLibrary} aria-label="Project library" className="as-keep" data-testid="as-library-space">
       <div className="agentsys-head as-library-head" role="group" aria-label="Library views">
         <strong>Project Library</strong>
         <button className="btn small" aria-pressed={!catalog} onClick={() => setCatalog(false)} data-testid="as-library-components">Components</button>

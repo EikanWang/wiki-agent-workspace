@@ -1916,6 +1916,8 @@ by focusing it and pressing Left or Right (Shift for larger steps). Home restore
 remembers the widths and, for the Teams list, whether it is folded. Secondary actions sit under **More** menus,
 which close with Escape.
 
+- **Projects → Task Forces.** Give a manager an objective, reuse a role across several workers and follow
+  each assignment through its own project workflow. See [Task Forces](#task-forces).
 - **Teams.** Choose **Teams** or **Open Teams** on the welcome screen. No project is required. Select
   a saved team, or choose a template and **+ New**. See [designing teams](#agent-systems-teams-of-agents). Select a node to edit its role, instructions, model, skills
   and permissions. **Find agent** scrolls to a node; choose **Team settings** there for the entry and limits.
@@ -2557,6 +2559,61 @@ Capability packs and a project's source documents are installed by the operator 
   working: rebuilding takes its reworded steps as installed, and a step whose interface changed is reported as a
   conflict (start a new store for a project of this build). See
   [AGENT_STUDIO.md](AGENT_STUDIO.md#kernelbench-b580-optimization).
+
+### Task Forces
+
+Open **Agent Studio → Projects**, select a project and choose **Task Forces**. On an existing Studio workspace,
+use **Settings → Update** if Studio asks to update the workspace. Task Forces is available to the local owner.
+
+**Try it locally.** In the Task Forces **Designer**, choose **Add example team**. The local example adds
+roles, frozen workflows, templates and a team with a manager, three engineers and QA. Give the team an objective
+and launch a mission. The example uses deterministic responses so you can follow the assignments without a model
+account. Its results demonstrate the handoffs. To have agents perform real work, use the live option with a
+configured provider and model, or select your own frozen workflows. Live models require **Live model calls**
+under **Runs & history → Launch**. Your provider's normal settings and usage charges apply.
+
+**Create your own team.**
+
+1. In the project's **Library**, create and freeze a Role such as *Grade 6 engineer*. In the project Designer,
+   freeze a workflow with a Text input named `task`, `question` or `objective`, optionally `evidence` (Text),
+   and a Text End. Connect the input to the agent that should receive the assignment. The workflow can call other
+   workflows. Its internal agents keep their models, skills, policies and tools.
+2. Make a template for each combination of role, workflow, instructions and working folder. For instance, use the
+   **same** Grade 6 role for a development template and an investigation template. Give the manager a template
+   whose workflow can plan and summarize. [Manager replies](AGENT_STUDIO.md#task-forces) shows the expected format.
+3. Create a force, select the manager and add a development pool. Set its minimum and maximum to 3 for a fixed
+   team. Choose the development template as the default and override slot 3 with investigation. Add a separate QA
+   pool. For temporary staffing, lower the minimum. Slots above the minimum are available on demand, up to the
+   maximum. Automatic assignments use the lowest free slot and prefer the previous worker for a retry. A slot
+   starts a workflow only when it has a task, so idle slots make no model calls.
+4. Set the reporting relationships and concurrency limits. Reporting relationships tell agents whom they report
+   to. A dependency determines when an assignment can start. For example, put QA under the lead and make its test
+   task depend on both development tasks so the tester receives both reports.
+5. Save the design. Enter the objective and let the manager plan, or supply your own initial tasks. Each mission
+   keeps the saved settings and revision ids from launch. You can revise the design for the next mission.
+
+**Working folders.** Scratch gives each attempt a separate folder. Shared lets workers exchange files in the
+same mission; coordinate concurrent writes. For local code changes, choose Git worktree and enter the absolute
+path of the checkout. Each task gets its own branch, `waw-force/<mission>/<task>`, starting from the checkout's
+HEAD. Retries in the same repository reuse that task's worktree, including unfinished edits. Leave the branch
+checked out until the task finishes. Local folders stay under `<state_dir>/task-forces/` after a mission ends.
+Open the attempt to find the exact path. Review and integrate changes yourself before removing a worktree.
+The folder sets the agent's starting directory; provider permissions still govern what it can do. A workflow
+assigned to a remote Machine uses its own per-run folder there and requires scratch mode. The manager uses scratch.
+
+**Follow the mission.** The **Board** shows the task dependencies, workers, attempts and results. Open the
+associated Studio run to inspect steps and answer workflow waits. Each accepted result releases tasks that need
+it. Enable review before launch to inspect submissions, accept them or request changes. A failed assignment can
+be retried on another worker. Independent tasks can continue unless fail-fast is enabled. Pause holds new work;
+already running workflows can finish. Cancelling a mission stops further scheduling and requests cancellation of
+active runs. It cannot undo changes already made by a provider. Closing the browser leaves the mission running.
+When the server restarts, the board reconnects to existing Studio runs. Check the last attempt before retrying
+any externally visible operation.
+
+**Reuse what you learned.** Under **Insights**, review the project's mission history. Save guidance you want
+agents to use again and enable it for future launches. Enabled notes become part of the context sent to agents;
+leave out private information. Up to 12 enabled lessons totaling 6,000 characters can be included. Changing
+guidance leaves earlier launches intact.
 
 ## Agents (monitor)
 

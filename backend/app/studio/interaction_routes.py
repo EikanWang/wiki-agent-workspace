@@ -11,7 +11,7 @@ from fastapi import APIRouter, Body, Depends, Request
 from fastapi.responses import JSONResponse
 
 from ..deps import AppContext, require_auth, require_auth_mutating
-from . import interaction, machine, runs
+from . import force_runtime, interaction, machine, runs
 from .routes import _after, _host_actor
 
 router = APIRouter()  # included under /studio by routes.router
@@ -48,6 +48,7 @@ async def answer(name: str, rid: str, wid: str, request: Request, body: dict[str
     h, actor = await _host_actor(ctx, name, request)
     await interaction.tick(h)
     res = await interaction.answer(h, actor, rid, wid, body)
+    await force_runtime.run_changed(ctx, h, rid)
     return JSONResponse(res, status_code=202)
 
 

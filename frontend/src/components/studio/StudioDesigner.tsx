@@ -31,7 +31,8 @@ import AgentInspector, { type Applied } from "./StudioAgentInspector";
 import StudioDiscussion, { canonicalJson, type DiscussionApplied } from "./StudioDiscussion";
 
 export interface DesignerProps { store: string; project: string; projectName: string; item: Item; items: Item[]; onChanged: () => void; onOpen: (definition: string) => void; shown?: boolean;
-  linkedRun?: string;
+  /** a run to show (`at` tells two requests for the same run apart) */
+  linkedRun?: { run: string; at: number };
   /** Set when this Designer edits a child workflow a caller's Designer opened (Edit child): the caller bar on top. */
   caller?: Caller }
 /** A workflow above an edited child; `back` returns to it (closing every child Designer below it). */
@@ -368,8 +369,9 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
     setRun(r); setReplay(!!r); void loadRuns();
   };
   useEffect(() => {
-    if (linkedRun) { pickRun(linkedRun); setFollow(true); openDock("runs"); }
-  }, [linkedRun]);
+    // a linked run is shown in this workflow's own Designer: an edited child on top closes (it stays mounted)
+    if (linkedRun) { if (child) closeChild(); pickRun(linkedRun.run); setFollow(true); openDock("runs"); }
+  }, [linkedRun?.at]); // eslint-disable-line react-hooks/exhaustive-deps
   const openLaunch = (mode: LaunchMode, from?: string) => {
     if (!st?.view.revisions.length) { setMsg({ text: "Freeze the workflow first: a run starts on a frozen revision.", error: true }); return; }
     setRunMode(mode); setLaunching({ from });

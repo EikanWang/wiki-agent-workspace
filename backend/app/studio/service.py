@@ -404,6 +404,9 @@ def remove_project(db, actor: str, project: str) -> dict[str, str]:
                         (project,))
     if any(row[0] not in TERMINAL for row in states):
         raise conflict("Finish or stop the project's runs before removing it.", "project_busy")
+    if db.execute("SELECT 1 FROM force_mission WHERE project_id=? AND status NOT IN "
+                  "('completed','cancelled','failed') LIMIT 1", (project,)).fetchone():
+        raise conflict("Finish or cancel the project's missions before removing it.", "project_busy")
     if db.execute("SELECT 1 FROM copilot_thread JOIN copilot_message USING(thread_id) "
                   "WHERE project_id=? AND status='pending'", (project,)).fetchone():
         raise conflict("Wait for Copilot to finish before removing this project.", "project_busy")

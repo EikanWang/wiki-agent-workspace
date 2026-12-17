@@ -895,6 +895,24 @@ def node_events(lab, rid, node, kind=None):
     return [e for e in lab.st.events(rid) if e["node"] == node and (kind is None or e["kind"] == kind)]
 
 
+def test_stopped_assignment_keeps_answer_consumed_before_settlement(lab, monkeypatch):
+    lab.wk.sources('initial')
+    rid = lab.send(lab.entry(), REQUEST)['run']
+
+    def crash(*args, **kwargs):
+        raise RuntimeError('interrupted settlement')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(interaction, '_settle', crash)
+        with pytest.raises(RuntimeError, match='interrupted settlement'):
+            lab.answer(rid, ANSWER)
+    monkeypatch.setattr(runs, 'drive', lambda *_: pytest.fail('resumed stopped assignment'))
+    got = asyncio.run(interaction.tick(lab.st.host, exclude_roots={rid}))
+    assert len(got['resolved']) == 1
+    assert interaction._row(lab.st.host, got['resolved'][0])['state'] == 'won'
+    assert [t['kind'] for t in lab.turns(rid)] == ['message', 'answer']
+
+
 def test_rt12_every_crash_point_restores_one_question_and_one_continuation(lab, monkeypatch):
     st = lab.st
     lab.wk.sources("initial")

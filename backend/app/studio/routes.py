@@ -643,6 +643,7 @@ def _after(ctx: AppContext, name: str, h: hostmod.Host, rid: str, driver=None) -
     announce on the WAW event bus."""
     async def go() -> None:
         status = await (driver if driver is not None else runs.drive(h, rid))
+        await force_runtime.run_changed(ctx, h, rid)
         if ctx.events is not None:
             ctx.events.publish("global", {"type": "studio.run", "store": name, "run": rid, "status": status})
     return _spawn(ctx, go())
@@ -761,7 +762,9 @@ async def reply(name: str, rid: str, request: Request, body: dict[str, Any] = Bo
     machine trace readable meanwhile; `wait=true` drives it to rest before answering."""
     h, actor = await _host_actor(ctx, name, request)
     if wait:
-        return await runs.reply(h, actor, rid, body)
+        result = await runs.reply(h, actor, rid, body)
+        await force_runtime.run_changed(ctx, h, rid)
+        return result
     driver: list[asyncio.Task] = []
     res = await runs.reply(h, actor, rid, body, lambda co: driver.append(_after(ctx, name, h, rid, co)))
     if driver:
@@ -778,9 +781,11 @@ async def command(name: str, rid: str, request: Request, body: dict[str, Any] = 
 
 
 @router.post("/stores/{name}/runs/{rid}/cancel")
-def cancel(name: str, rid: str, request: Request, ctx: AppContext = Depends(require_auth_mutating)):
-    h = _host(ctx, name)
-    return runs.cancel(h, _actor(request, h), rid)
+async def cancel(name: str, rid: str, request: Request, ctx: AppContext = Depends(require_auth_mutating)):
+    h, actor = await _host_actor(ctx, name, request)
+    result = await asyncio.to_thread(runs.cancel, h, actor, rid)
+    await force_runtime.run_changed(ctx, h, rid)
+    return result
 
 
 @router.get("/stores/{name}/runs/{rid}/verdicts")
@@ -885,14 +890,15 @@ async def start(ctx: AppContext) -> None:
     hostcli.attach(ctx, asyncio.get_running_loop())  # the live provider calls the host's agent CLIs through it
     folder = Path(ctx.settings.state_dir) / "agent-studio"
     for path in sorted(folder.glob("*.sqlite3")) if folder.exists() else []:
-        def open_store(path: Path = path) -> hostmod.Host:  # the store work in a worker thread, not the loop
+        def open_store(path: Path = path) -> tuple[hostmod.Host, set[str]]:
             store.validated(path)
             h = hostmod.host_for(path)
             runs.recover(h)
-            return h
+            return h, force_runtime.enforce_stops(h)
         try:
-            h = await asyncio.to_thread(open_store)
-            out = await h.engine.recover()
+            h, stopped = await asyncio.to_thread(open_store)
+            out = await h.engine.recover(exclude_roots=stopped)
+            await force_runtime.reconcile(ctx, h)
             if out.get("resumed") or out.get("matched"):
                 log.info("studio store %s: runs recovered: %s", path.name, out)
         except Exception as exc:  # pragma: no cover  an unusable store stays closed; its routes say why
@@ -903,8 +909,10 @@ async def start(ctx: AppContext) -> None:
             await asyncio.sleep(TICK_SECONDS)
             for h in list(hostmod.open_hosts()):
                 try:
-                    await interaction.tick(h)  # admitted answers resolve before their wait can time out
-                    await runs.tick(h)
+                    stopped = await asyncio.to_thread(force_runtime.enforce_stops, h)
+                    await interaction.tick(h, exclude_roots=stopped)  # resolve admitted answers before expiry
+                    await runs.tick(h, exclude_roots=stopped)
+                    await force_runtime.reconcile(ctx, h)
                 except Exception as exc:  # pragma: no cover
                     log.warning("studio tick failed: %s", exc)
     ctx.extra["studio_ticker"] = asyncio.ensure_future(ticker())
@@ -935,3 +943,6 @@ router.include_router(_data.router)
 from . import catalogview as _catalogview  # noqa: E402  (its routes use this module's store and principal helpers)
 
 router.include_router(_catalogview.router)
+from . import force_routes, force_runtime  # noqa: E402
+
+router.include_router(force_routes.router)

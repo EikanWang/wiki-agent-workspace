@@ -1,0 +1,90 @@
+/* Task Forces → Insights (ForceInsights.tsx): history totals, suggestions, outcome tables and curated lessons */
+.fi {
+  --fi-completed: var(--green, #067340);
+  --fi-failed: var(--red, #b42323);
+  --fi-attention: var(--warn, #944007);
+  --fi-running: light-dark(#6f42c1, #c9a6ff);
+  --fi-idle: light-dark(#6b798c, #8793a4);
+  display: flex; flex-direction: column; gap: 18px; padding: 14px 16px 24px; overflow: auto; flex: 1; min-height: 0; min-width: 0;
+  max-width: 1180px;
+}
+.fi-empty { align-items: center; justify-content: center; text-align: center; gap: 10px; }
+.fi [data-status=completed] { --fi-c: var(--fi-completed); }
+.fi [data-status=failed] { --fi-c: var(--fi-failed); }
+.fi :is([data-status=attention], [data-status=paused]) { --fi-c: var(--fi-attention); }
+.fi :is([data-status=running], [data-status=planning], [data-status=summarizing]) { --fi-c: var(--fi-running); }
+.fi [data-status=cancelled] { --fi-c: var(--fi-idle); }
+
+.fi h3, .fi h4 { margin: 0; }
+.fi h3 { font-size: 15px; }
+.fi h4 { font-size: 14px; }
+.fi p { margin: 4px 0; }
+.fi-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.fi-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.fi-head { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+.fi-head p { margin: 2px 0 0; }
+.fi-section { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.fi-error { border-radius: 6px; border: none; }
+.fi-link { text-align: left; overflow-wrap: anywhere; }
+.fi-link:hover { text-decoration: underline; }
+
+.fi-chip {
+  display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap;
+  color: var(--fi-c, var(--muted)); background: color-mix(in srgb, var(--fi-c, var(--muted)) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--fi-c, var(--muted)) 35%, transparent);
+}
+.fi-chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 0; }
+
+.fi-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; margin: 0; }
+.fi-cards > div { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; background: var(--card); min-width: 0; }
+.fi-cards dt { font-size: 12px; color: var(--muted); }
+.fi-cards dd { margin: 0; }
+.fi-cards dt + dd { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+.fi-suggestions, .fi-lessons, .fi-history, .fi-snippets, .fi-evidence ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.fi-suggestion { --fi-c: var(--primary); border: 1px solid var(--border); border-left: 4px solid var(--fi-c); border-radius: 8px; padding: 10px 12px; background: var(--card); }
+.fi-suggestion[data-severity=warning] { --fi-c: var(--fi-attention); }
+.fi-sugg-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.fi-sev { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--fi-c); }
+.fi-evidence summary { cursor: pointer; color: var(--primary); width: fit-content; }
+.fi-evidence ul { margin-top: 6px; gap: 6px; }
+.fi-evidence li { display: flex; flex-wrap: wrap; gap: 2px 6px; align-items: baseline; }
+.fi-quote { display: block; flex-basis: 100%; color: var(--muted); border-left: 2px solid var(--border); padding-left: 8px; overflow-wrap: anywhere; quotes: none; }
+
+.fi-table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 8px; }
+.fi-table { border-collapse: collapse; width: 100%; font-size: 13px; }
+.fi-table :is(th, td) { padding: 6px 10px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+.fi-table thead th { font-weight: 600; color: var(--muted); background: var(--card); position: sticky; top: 0; }
+.fi-table :is(th:first-child, .fi-text) { text-align: left; }
+.fi-table tbody th { font-weight: 600; white-space: normal; min-width: 140px; }
+.fi-table tbody tr:last-child :is(th, td) { border-bottom: none; }
+.fi-table [title] { cursor: help; }
+.fi-table th[scope=row] { cursor: auto; }
+
+.fi-lesson { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.fi-lesson[data-enabled=true] { border-color: color-mix(in srgb, var(--primary) 55%, var(--border)); background: var(--accent); }
+.fi-lesson-body { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
+.fi-include { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.fi-edit, .fi-draft { display: flex; flex-direction: column; gap: 6px; }
+.fi textarea { width: 100%; resize: vertical; font: inherit; font-size: 13px; box-sizing: border-box; }
+
+.fi-mission { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; }
+.fi-mission .fi-row:first-child { flex-wrap: nowrap; }
+.fi-toggle { display: flex; align-items: baseline; gap: 6px; flex: 1; min-width: 0; text-align: left; border: none; background: none; padding: 2px 0; color: inherit; cursor: pointer; font: inherit; }
+.fi-toggle:hover .fi-objective { text-decoration: underline; }
+.fi-caret { color: var(--muted); width: 1em; flex: none; }
+.fi-objective { font-weight: 600; overflow-wrap: anywhere; }
+.fi-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; padding-left: calc(1em + 6px); }
+.fi-mission-body { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; padding: 10px 0 2px calc(1em + 6px); border-top: 1px dashed var(--border); }
+.fi-snippets li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.fi-snippets .fi-quote { flex-basis: auto; flex: 1 1 300px; }
+.fi-kind { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.fi-snippets li:is([data-kind=error], [data-kind=manager]) .fi-kind { color: var(--fi-failed); }
+.fi-unsaved { color: var(--fi-attention); font-weight: 600; }
+.fi-result p { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted); max-height: 9em; overflow: auto; }
+
+@media (max-width: 640px) {
+  .fi { padding: 10px; }
+  .fi-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .fi-meta, .fi-mission-body { padding-left: 0; }
+}

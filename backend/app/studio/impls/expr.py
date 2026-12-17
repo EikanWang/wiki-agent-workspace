@@ -14,7 +14,8 @@ MAX_EVAL_DEPTH = 128
 MAX_WORK = 200000
 RESERVED = {"__proto__", "constructor", "prototype"}
 FUNCS = {"min": (1, None), "max": (1, None), "sum": (1, 1), "abs": (1, 1), "round": (1, 2), "len": (1, 1),
-         "lower": (1, 1), "upper": (1, 1), "contains": (2, 2), "concat": (1, None), "port": (1, 1)}
+         "lower": (1, 1), "upper": (1, 1), "contains": (2, 2), "startsWith": (2, 2), "concat": (1, None),
+         "port": (1, 1)}
 
 
 class ExprError(ValueError):
@@ -382,6 +383,10 @@ class Runner:
             if not isinstance(args[0], str):
                 raise ExprError(f + " needs text")
             return args[0].lower() if f == "lower" else args[0].upper()
+        if f == "startsWith":
+            if not (isinstance(args[0], str) and isinstance(args[1], str)):
+                raise ExprError("startsWith needs text")
+            return args[0].startswith(args[1])
         if f == "contains":
             h, x = args
             if isinstance(h, str) and isinstance(x, str):

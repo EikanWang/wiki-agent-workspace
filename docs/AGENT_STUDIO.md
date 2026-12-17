@@ -82,6 +82,56 @@ the design changes. See the [user guide](USER_GUIDE.md#deploying-and-following-a
 The store and runtime described below apply to Projects. Project agents run on deterministic local provider
 implementations unless an author binds a live Model (`provider.host-cli@1`, above); source collections and run records live in the store file.
 
+## Task Forces
+
+[Using Task Forces](USER_GUIDE.md#task-forces) walks through a three-engineer team. The feature uses the selected
+project's own frozen workflows and roles. Migration `013_task_forces.sql` adds the [four ledger tables](SCHEMA.md#force_catalog).
+The existing shared Teams and Workflows editors keep their own definitions and execution behavior.
+
+All endpoints are under `/api/v1/studio/stores/{store}/projects/{project}/task-forces`. They require the signed-in
+local owner and the corresponding project capabilities. Writes need the normal CSRF protection and a `requestId`.
+Reuse that id with the same body after an interrupted request. A mission replay reads its current progress.
+
+| Endpoint | Operation |
+|---|---|
+| `GET` / `POST` at the base | Read the catalog or replace `templates` and `forces` using the `generation` just read. A stale edit or launch is refused. |
+| `POST /starter` | Add an example to the current `generation`; optional `liveModel` selects a configured provider and model. |
+| `GET /missions` | Project mission history, newest first. |
+| `POST /missions` | Launch `{forceId, generation, objective, tasks?}`. An initial task list skips planning. |
+| `GET /missions/{id}` | Frozen team, task graph, manager and worker attempts, events, status and result. `run` links an attempt to its Studio workflow. |
+| `POST /missions/{id}` | `action`: `pause`, `resume`, `cancel`, `add`, `retry`, `revise`, `accept`, `cancelTask`, `message`, `replan` or `summarize`. Use `tasks` for additions, `task` for a task id, `note` for feedback and `worker` for reassignment. |
+| `GET` / `POST /insights` | Read project history and guidance or `add`, `edit` or `remove` a lesson. An addition includes `mission`, `body` and optionally `enabled`. Edits and removals identify the `lesson`. |
+
+For `accept` and `revise`, send `expectedAttempt` with the id of the attempt you reviewed. If a new attempt has
+replaced it, the server returns `409 stale_attempt`. Reload the mission and review the new result before deciding.
+
+**Manager replies.** The manager's workflow gets a Text brief beginning with `TASK FORCE PHASE: plan`,
+`TASK FORCE PHASE: update` or `TASK FORCE PHASE: summary` on its own line. It includes instructions, objective,
+pool ids, slot overrides and limits. It must return the plan **as text** through the workflow End. Example for a pool with
+id `eng` and one named `qa`:
+
+```json
+{"tasks":[
+  {"id":"api","title":"Implement the API","pool":"eng","dependsOn":[],"criteria":"Include a request example"},
+  {"id":"ui","title":"Build the editor","pool":"eng","worker":"eng:2","dependsOn":[],"criteria":"Keyboard accessible"},
+  {"id":"check","title":"Verify integration","pool":"qa","dependsOn":["api","ui"],"criteria":"Report the test results"}
+]}
+```
+
+The scheduler assigns an available slot when `worker` is omitted. The manager can return an update such as
+`{"tasks":[],"actions":[{"action":"retry","task":"api","worker":"eng:3","note":"Check the fixture first"}]}`.
+Use an empty `worker` on a retry or revision for automatic placement. The scheduler validates the whole update
+against the board the manager reviewed before committing any changes. The summary phase takes a plain text
+answer. These are values inside the workflow; the live provider still follows the Agent's regular typed output
+contract. A template passes its Role title and instructions through the task input. It does not rewrite the
+called workflow's agents or authorize additional tools.
+
+Each assignment gets a fresh workflow run. The launch budget applies to that run's activation tree, including
+child workflows. The force separately bounds worker concurrency, tasks and attempts. A retry gets its own run
+and retains the earlier attempt's history. A crash between `run_meta` reservation and the next mission update
+is reconciled by `force_dispatch.attempt_id`. Recovery uses the engine's normal checkpoints. External effects
+have the same recovery constraints as any Studio workflow.
+
 ## Stores
 
 A store is one SQLite file, `<state_dir>/agent-studio/<store>.sqlite3` (tables: [SCHEMA.md](SCHEMA.md#agent-studio-stores)).

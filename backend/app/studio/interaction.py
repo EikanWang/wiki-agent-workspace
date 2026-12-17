@@ -264,6 +264,7 @@ def _answer_body(body: Any) -> dict[str, Any]:
 def admit(host: Any, actor: str, rid: str, wid: str, body: Any) -> dict[str, Any]:
     """T13b: authenticate, deduplicate by the actor's request key (before the wait head is tested), verify purpose,
     identity and head, reserve the single answer slot, freeze the reply and record the receipt."""
+    from . import force_runtime
     body = _answer_body(body)
     meta = runs.meta_row(host, actor, rid)
     key = body["requestId"]
@@ -308,6 +309,8 @@ def admit(host: Any, actor: str, rid: str, wid: str, body: Any) -> dict[str, Any
             if again["digest"] != dg:
                 raise conflict("requestId already used with another answer", "request_conflict")
             return _receipt(again, replayed=True)
+        if not force_runtime.accepts_input(db, rid):
+            raise conflict('The assignment has stopped.', 'wait_closed')
         if db.execute("SELECT 1 FROM wait_admission WHERE op_id=? AND state IN ('admitted','won')",
                       (w.op_id,)).fetchone():
             raise conflict("another answer was already admitted for this question", "answer_slot_taken")
@@ -370,16 +373,25 @@ async def resolve(host: Any, rid: str, receipt: str) -> dict[str, Any]:
     return await asyncio.to_thread(lambda: _receipt(_row(host, receipt)))
 
 
-def _resolvable(host: Any, rid: str, receipt: str) -> dict[str, Any]:
+def _resolvable(host: Any, rid: str, receipt: str, stopped: bool = False) -> dict[str, Any]:
     """`resolve` before the delivery: `done` (the receipt view) when it ends here, else the admission row, its
     body and its wait, with `won` when an earlier delivery already consumed the wait for this receipt."""
+    from . import force_runtime
     row = host.session.read(lambda db: db.execute("SELECT * FROM wait_admission WHERE adm_id=?", (receipt,)).fetchone())
     if row is None or row["state"] != "admitted":
         return {"done": _receipt(row) if row is not None else {"receipt": receipt, "state": "missing"}}
     b = json.loads(row["body"])
-    meta = host.session.read(lambda db: db.execute("SELECT * FROM run_meta WHERE run_id=?", (rid,)).fetchone())
     with host.db.read() as s:
         w = s.get(WfWait, b["wait"])
+    if stopped or not host.session.read(force_runtime.accepts_input, rid):
+        # A delivery that won before a crash is still part of the transcript. Settle it
+        # without delivering another event or driving the cancelled workflow.
+        if w is not None and _consumed_by(host, w.id, receipt):
+            _settle(host, rid, receipt, True, w, b)
+        else:
+            _fence(host, receipt, 'assignment stopped')
+        return {'done': _receipt(_row(host, receipt))}
+    meta = host.session.read(lambda db: db.execute("SELECT * FROM run_meta WHERE run_id=?", (rid,)).fetchone())
     h = runs._wait_handler(host, w) if w is not None else None
     allowed = host.session.read(lambda db: _grant(h) in service.caps(db, row["actor"], meta["project_id"]))
     if not allowed:
@@ -435,17 +447,26 @@ async def answer(host: Any, actor: str, rid: str, wid: str, body: Any) -> dict[s
     return dict(adm, status=await asyncio.to_thread(runs.status_of, host, rid))
 
 
-async def tick(host: Any) -> dict[str, list[str]]:
+async def tick(host: Any, *, exclude_roots: set[str] | None = None) -> dict[str, list[str]]:
     """Resolve admitted answers first (an admission committed by the deadline wins), then time out the waits whose
     deadline passed. The store reads run in worker threads; the engine's tick and drives run on its event loop."""
     def admitted():
+        # Ordinary run replies share the 'answer' kind, but carry just a value. Only a
+        # clarification has the frozen answer version and wait id that resolve() needs.
         rows = host.session.read(lambda db: [(r["adm_id"], r["run_id"]) for r in db.execute(
-            "SELECT adm_id, run_id FROM wait_admission WHERE kind='answer' AND state='admitted' ORDER BY seq")])
+            "SELECT adm_id, run_id FROM wait_admission WHERE kind='answer' AND state='admitted' "
+            "AND json_extract(body,'$.wait') IS NOT NULL ORDER BY seq")])
         return [(aid, host.engine.root_of(run_id)) for aid, run_id in rows]
+    if exclude_roots is None:
+        from . import force_runtime
+        exclude_roots = await asyncio.to_thread(force_runtime.enforce_stops, host)
     pending = await asyncio.to_thread(admitted)
     done = []
     for aid, root in pending:
-        await resolve(host, root, aid)
+        if root in exclude_roots:
+            await asyncio.to_thread(_resolvable, host, root, aid, True)
+        else:
+            await resolve(host, root, aid)
         done.append(aid)
 
     def waits(ids=None):
@@ -454,12 +475,14 @@ async def tick(host: Any) -> dict[str, list[str]]:
                 return {w.id: w.run_id for w in s.scalars(select(WfWait).where(WfWait.status == "active"))}
             return [w.id for w in s.scalars(select(WfWait).where(WfWait.id.in_(ids), WfWait.status == "timed_out"))]
     active = await asyncio.to_thread(waits)
-    moved = set(await host.engine.tick())
+    moved = set(await host.engine.tick(exclude_roots=exclude_roots))
     # the engine times a native wait out without driving its run on: continue those runs here
     moved |= {active[w] for w in await asyncio.to_thread(waits, list(active))}
     for r in sorted(moved):
-        await host.engine.drive(r)
         root = await asyncio.to_thread(host.engine.root_of, r)
+        if root in exclude_roots:
+            continue
+        await host.engine.drive(r)
         if root != r:
             await host.engine.drive(root)
         await asyncio.to_thread(runs.settle_checks, host, root)

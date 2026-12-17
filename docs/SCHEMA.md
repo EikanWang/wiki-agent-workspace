@@ -1025,7 +1025,7 @@ ledgers side by side:
 - **WAW's schema at Alembic head**, created by `Database.migrate()`, so the reused workflow engine has its `wf_*`
   tables (documented above; the Studio writes only the `wf_*` tables the engine writes). The other WAW tables stay
   empty in a store.
-- **The Studio ledger**: `schema_migration` and migrations `backend/app/studio/migrations/001…012` (STRICT tables,
+- **The Studio ledger**: `schema_migration` and migrations `backend/app/studio/migrations/001…013` (STRICT tables,
   each script pinned by its SHA-256; drift, an unknown object or a foreign `application_id` is refused). The
   tables below are those migrations. `008_sources` rebuilds `definition` (SQLite cannot change a `CHECK`) so that
   its `kind` also accepts `source`; the runner turns foreign-key enforcement off around a rebuild and checks
@@ -1656,3 +1656,50 @@ the tail of its output. Shown with the run (`GET …/runs/{run}/machine`).
 | `started_at` | REAL | Unix time. |
 | `ended_at` | REAL, nullable | Unix time. |
 | `seq` | INTEGER | Clock value. |
+
+### `force_catalog`
+
+One editable library of workforce configurations per Studio project. The roles and workflows are existing project revisions.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `project_id` | TEXT PK FK → `project` | Project that owns this library. |
+| `generation` | INTEGER | Positive version used to reject stale edits and launches. |
+| `body` | TEXT (JSON) | Templates, pinned revision ids, teams and their pool configuration. |
+
+### `force_mission`
+
+Every launch has a separate snapshot. The scheduler commits each transition and the resulting assignment decisions together.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `mission_id` | TEXT PK | Stable identity of the mission. |
+| `project_id` | TEXT FK → `project` | Project of the launch. |
+| `status` | TEXT | State used to find missions to resume. |
+| `created` | REAL | Launch time (Unix seconds). |
+| `updated` | REAL | Last persisted transition (Unix seconds). |
+| `body` | TEXT (JSON) | Objective, configuration snapshot, notes, task graph, attempts, manager turns, events and results. |
+
+### `force_dispatch`
+
+The workflow reservation and its assignment are written in the same transaction, before execution starts.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `attempt_id` | TEXT PK | Globally unique manager or worker attempt; a retry has a new id. |
+| `mission_id` | TEXT | Mission containing this attempt. |
+| `run_id` | TEXT UNIQUE FK → `run_meta` | Studio root workflow run for this attempt. |
+| `workspace` | TEXT | Assigned local working directory, if applicable. |
+
+### `force_lesson`
+
+Project guidance curated by the owner. A change affects subsequent launches.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `lesson_id` | TEXT PK | Identity of a lesson. |
+| `project_id` | TEXT FK → `project` | Scope of this guidance. |
+| `mission_id` | TEXT FK → `force_mission` | Mission that prompted the note. |
+| `body` | TEXT | Owner's note. |
+| `enabled` | INTEGER | 1 includes it in new missions, 0 excludes it. |
+| `created` | REAL | Creation time (Unix seconds). |

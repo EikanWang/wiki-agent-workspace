@@ -2546,6 +2546,7 @@ a.ghc-sha:hover { color: var(--primary); text-decoration: underline; }
 .agentsys-new select { flex: 1; min-width: 0; }
 .agentsys-about { padding: 2px 12px 8px; }
 .agentsys-center { min-height: 0; display: flex; }
+.agentsys-center[hidden] { display: none; }
 .agentsys-empty { margin: auto; }
 .agentsys-view { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
 .agentsys-head { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-bottom: 1px solid var(--border); }

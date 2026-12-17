@@ -1,0 +1,283 @@
+"""Task Forces: one mission attempt as an ordinary Studio run of its template's pinned workflow.
+
+`launch` freezes the attempt's prompt into the workflow's Text input (the manager's own prompt, or a worker's
+`force_manager.work_prompt`), prepares the attempt's workspace and reserves the run with `runs.launch`; the run and
+its workspace are reserved together (`force_dispatch`), so a replay after a crash finds the same run and folder.
+`outcome` reads a run as the scheduler's attempt status. `cwd_of` is what the host agent CLI (`impls.hostcli`) asks
+to start a force attempt's live turns, of the root run and of every nested workflow it calls, in that workspace.
+
+Workspaces (`Template.workspace`), under `<state dir>/task-forces/<store>/<mission>/`:
+
+- `scratch`: a new empty folder per attempt (`scratch/<attempt>`); the manager always works in one;
+- `shared`: one folder for all the mission's shared-mode attempts (`shared`);
+- `worktree`: a Git worktree of the template's checkout (`repo`) per task, on branch `waw-force/<mission>/<task>`,
+  so a retry or revision continues the task's earlier work. The checkout itself is never modified: no checkout,
+  reset, clean or forced command runs in it; an existing folder is reused only when it is a worktree of that repo.
+
+A workflow assigned to a machine runs there in the run's own folder on the machine (`machine.Remote.workdir`), so
+only `scratch` is possible for it; `shared` and `worktree` are refused at launch. The agent CLI's own permissions
+are unchanged: the workspace only sets where it starts."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import subprocess
+import threading
+from pathlib import Path
+from typing import Any
+
+from ..errors import ApiError
+from . import machine, runs, service
+from .service import rejected
+
+SAFE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+MODES = ("scratch", "shared", "worktree")
+GIT_TIMEOUT = 120
+_REPO_LOCKS: dict[str, threading.Lock] = {}
+_GUARD = threading.Lock()
+
+
+def _key(*parts: str) -> str:
+    return hashlib.sha256("\0".join(parts).encode()).hexdigest()
+
+
+def _seg(s: Any) -> str:
+    """`s` as one path segment: itself when safe, else a stable digest of it."""
+    s = str(s)
+    return s if SAFE.fullmatch(s) else "x" + _key(s)[:20]
+
+
+def _root(ctx: Any, h: Any, mid: str) -> Path:
+    return Path(ctx.settings.state_dir) / "task-forces" / _seg(h.path.stem) / _seg(mid)
+
+
+def _template(m: dict[str, Any], tid: str) -> dict[str, Any]:
+    t = next((t for t in m["snapshot"]["templates"] if t["id"] == tid), None)
+    if t is None:
+        raise rejected(f"the mission has no template {tid}", "unknown_template", location="template")
+    return t
+
+
+def _ports(h: Any, project: str, revision: str) -> list[str]:
+    from . import force_catalog
+    return h.session.read(force_catalog.ports, service.OWNER, project, revision)
+
+
+def _work_prompt(m: dict[str, Any], task: dict[str, Any], attempt: dict[str, Any]) -> str:
+    from . import force_manager
+    return force_manager.work_prompt(m, task, attempt)
+
+
+# ---------------------------------------------------------------------------------------------------- workspaces
+def _git(args: list[str], cwd: str | Path | None = None) -> str:
+    try:
+        p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=GIT_TIMEOUT,
+                           env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"})
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise rejected(f"git {args[0]} failed: {exc}", "workspace_failed", location="workspace") from None
+    if p.returncode != 0:
+        raise rejected(f"git {args[0]} failed: {(p.stderr or p.stdout).strip()[-400:]}", "workspace_failed",
+                       location="workspace")
+    return p.stdout.strip()
+
+
+def _checkout(repo: Any) -> Path:
+    """The template's repo when it is the top folder of a local Git checkout."""
+    if not (isinstance(repo, str) and repo.startswith("/")):
+        raise rejected("a worktree template names an absolute local Git checkout", "workspace_repo", location="repo")
+    path = Path(repo)
+    if not path.is_dir():
+        raise rejected(f"{repo} is not a folder on this server", "workspace_repo", location="repo")
+    try:
+        top = Path(_git(["rev-parse", "--show-toplevel"], path)).resolve()
+    except ApiError:
+        raise rejected(f"{repo} is not a Git checkout", "workspace_repo", location="repo") from None
+    if top != path.resolve():
+        raise rejected(f"{repo} is inside the checkout {top}: name its top folder", "workspace_repo", location="repo")
+    return top
+
+
+def _common(path: Path) -> Path:
+    return Path(_git(["rev-parse", "--path-format=absolute", "--git-common-dir"], path)).resolve()
+
+
+def _branch(m: dict[str, Any], task: dict[str, Any]) -> str:
+    return f"waw-force/{_seg(m['id'])}/{_seg(task['id'])}"
+
+
+def _verify(repo: Path, path: Path, branch: str) -> None:
+    """Read-only: `path` is a worktree of `repo` on `branch`."""
+    try:
+        ours = (path / ".git").exists() and _common(path) == _common(repo)
+    except ApiError:
+        ours = False
+    if not ours:
+        raise rejected(f"{path} exists and is not a worktree of {repo}", "workspace_failed", location="workspace")
+    try:
+        head = subprocess.run(["git", "symbolic-ref", "-q", "HEAD"], cwd=path, capture_output=True, text=True,
+                              timeout=GIT_TIMEOUT).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise rejected(f"git symbolic-ref failed: {exc}", "workspace_failed", location="workspace") from None
+    if head != f"refs/heads/{branch}":
+        # switched or detached by someone: its contents are left as they are, nothing is checked out
+        raise rejected(f"the task worktree {path} is {'detached' if not head else 'on ' + head[11:]}, not on "
+                       f"{branch}: switch it back to {branch} or remove it", "workspace_failed",
+                       location="workspace")
+
+
+def _worktree(repo: Path, path: Path, branch: str) -> None:
+    with _GUARD:
+        lock = _REPO_LOCKS.setdefault(str(repo), threading.Lock())
+    with lock:
+        if path.exists():
+            _verify(repo, path, branch)
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _git(["check-ref-format", "--branch", branch], repo)
+        exists = subprocess.run(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], cwd=repo,
+                                capture_output=True, timeout=GIT_TIMEOUT).returncode == 0
+        _git(["worktree", "add", str(path), branch] if exists else ["worktree", "add", "-b", branch, str(path), "HEAD"],
+             repo)
+
+
+def workspace(ctx: Any, h: Any, m: dict[str, Any], task: dict[str, Any] | None, attempt: dict[str, Any],
+              remote: bool = False) -> str:
+    """The attempt's workspace folder, created (idempotent); '' for a run on a machine (its own folder there)."""
+    mode = "scratch" if task is None else _template(m, attempt["template"]).get("workspace", "scratch")
+    if mode not in MODES:
+        raise rejected(f"workspace is one of {', '.join(MODES)}", "workspace_mode", location="workspace")
+    if remote:
+        if mode != "scratch":
+            raise rejected(f"{mode} workspaces run on this server only: this workflow is assigned to a machine, "
+                           "use a scratch workspace or clear the assignment", "workspace_unsupported",
+                           location="workspace")
+        return ""
+    root = _root(ctx, h, m["id"])
+    if mode == "scratch":
+        path = root / "scratch" / _seg(attempt["id"])
+    elif mode == "shared":
+        path = root / "shared"
+    else:
+        repo = _checkout(_template(m, attempt["template"]).get("repo"))
+        path = root / "worktrees" / _wt_name(task, repo)
+        _worktree(repo, path, _branch(m, task))
+        return str(path)
+    path.mkdir(parents=True, exist_ok=True)
+    return str(path)
+
+
+def _wt_name(task: dict[str, Any], repo: Path) -> str:
+    return f"{_seg(task['id'])}-{_key(str(repo))[:8]}"
+
+
+def validate_reserved(m: dict[str, Any], task: dict[str, Any] | None, attempt: dict[str, Any]) -> None:
+    """Check, without changing anything, that a reserved attempt's recorded workspace still fits it before its run
+    starts: the folder exists and, for a worktree, is still a worktree of the template's checkout on the task's
+    branch. A run on a machine (no recorded folder) has nothing to check."""
+    ws = attempt.get("workspace")
+    if not ws:
+        return
+    path = Path(ws)
+    if not path.is_dir():
+        raise rejected(f"the task force workspace {ws} is gone", "workspace_unavailable", location="workspace")
+    mode = "scratch" if task is None else _template(m, attempt["template"]).get("workspace", "scratch")
+    if mode != "worktree":
+        return
+    repo = _checkout(_template(m, attempt["template"]).get("repo"))
+    if path.name != _wt_name(task, repo):
+        raise rejected(f"{ws} is not the worktree of task {task['id']} in {repo}", "workspace_failed",
+                       location="workspace")
+    _verify(repo, path, _branch(m, task))
+
+
+# ---------------------------------------------------------------------------------------------------- dispatch
+def dispatched(h: Any, mid: str, aid: str) -> dict[str, str] | None:
+    row = h.session.read(lambda db: db.execute(
+        "SELECT run_id, workspace FROM force_dispatch WHERE attempt_id=? AND mission_id=?", (aid, mid)).fetchone())
+    return {"run": row[0], "workspace": row[1]} if row else None
+
+
+def cwd_of(h: Any, run_id: str) -> str | None:
+    """The workspace of the force attempt whose root run is `run_id` (None: not a force run, or one on a machine).
+    A recorded folder that is gone fails the call: nothing falls back to another folder."""
+    import sqlite3
+
+    try:
+        row = h.session.read(lambda db: db.execute("SELECT workspace FROM force_dispatch WHERE run_id=?",
+                                                   (run_id,)).fetchone())
+    except sqlite3.OperationalError as exc:
+        if "no such table: force_dispatch" in str(exc):  # a store before schema 13
+            return None
+        raise
+    if row is None or not row[0]:
+        return None
+    if not Path(row[0]).is_dir():
+        from ..workflows.engine import Fail
+        raise Fail("workspace_unavailable", f"the task force workspace {row[0]} is gone", "blocked")
+    return row[0]
+
+
+def _inputs(h: Any, project: str, mid: str, aid: str, values: dict[str, str]) -> dict[str, str]:
+    def freeze(db):
+        return {port: service.freeze_input(db, service.OWNER, {
+            "project": project, "port": port, "type": "Text", "value": value, "origin": "input",
+            "requestId": "force-in-" + _key(mid, aid, port, value)[:40]})["inputVersion"]
+            for port, value in values.items()}
+    return h.session.write(freeze)
+
+
+def _note(mode: str, path: str) -> str:
+    if not path:
+        return "Workspace: the run's own folder on its machine (a scratch folder)."
+    return {"scratch": f"Workspace: {path} (an empty scratch folder of this attempt only).",
+            "shared": f"Workspace: {path} (shared with the mission's other shared-workspace attempts).",
+            "worktree": f"Workspace: {path} (a Git worktree of this task, on its own branch)."}[mode]
+
+
+def launch(ctx: Any, h: Any, m: dict[str, Any], task: dict[str, Any] | None, attempt: dict[str, Any]) -> dict[str, str]:
+    """Reserve the attempt's run; the mission driver starts it. A replay returns the same run and workspace."""
+    mid, aid = m["id"], attempt["id"]
+    done = dispatched(h, mid, aid)
+    if done is not None:
+        return done
+    tpl = _template(m, attempt["template"])
+    revision, project = tpl["workflow"], m["project"]
+    on = h.session.read(machine.for_launch, ctx, revision, {})
+    ws = workspace(ctx, h, m, task, attempt, remote=on is not None)
+    prompt = attempt.get("prompt") if task is None else _work_prompt(m, task, attempt)
+    if not (isinstance(prompt, str) and prompt.strip()):
+        raise rejected("the attempt has no prompt", "empty_prompt", location="prompt")
+    ports = _ports(h, project, revision)
+    if not ports:
+        raise rejected("the workflow takes no Text task input", "workflow_inputs", location="workflow")
+    note = _note("scratch" if task is None else tpl.get("workspace", "scratch"), ws)
+    values = {ports[0]: prompt, "evidence": note} if "evidence" in ports[1:] else {ports[0]: f"{prompt}\n\n{note}"}
+    inputs = _inputs(h, project, mid, aid, values)
+    budget = min(int(m["snapshot"]["force"].get("budget") or service.DEFAULT_BUDGET), service.MAX_BUDGET)
+    res = runs.launch(h, service.OWNER, {"project": project, "revision": revision, "inputs": inputs, "budget": budget,
+                                         "requestId": "force-run-" + _key(mid, aid)[:40]}, on, force=(aid, mid, ws))
+    return {"run": res["run"], "workspace": ws}
+
+
+def outcome(h: Any, rid: str) -> dict[str, str]:
+    """The attempt status of run `rid`: completed with its text, failed or cancelled with why, waiting, or running."""
+    r = runs.get_run(h, service.OWNER, rid)
+    status = r.get("status")
+    if status == "completed":
+        text = ((r.get("outputs") or {}).get("outputs") or {}).get("text")
+        if isinstance(text, dict) and "mediaType" in text and "text" in text:
+            from .impls.core import document_answer
+            text = document_answer(text)
+        if isinstance(text, str) and text.strip():
+            return {"status": "completed", "output": text}
+        return {"status": "failed", "error": "the workflow returned no text answer"}
+    if status == "cancelled" or (status in runs.TERMINAL and r.get("exitReason") == "cancelled"):
+        return {"status": "cancelled", "error": "the run was cancelled"}
+    if status in runs.TERMINAL:
+        why = r.get("error") or r.get("exitReason") or status
+        return {"status": "failed", "error": f"the run ended {status}: {why}"}
+    if status == "waiting":
+        return {"status": "waiting"}
+    return {"status": "running"}

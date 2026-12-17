@@ -18,7 +18,7 @@ TWO = "two checks must both pass; on a failure the problems are returned (no ret
 def _dump(path):
     db = sqlite3.connect(path)
     have = [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'copilot_*' AND name NOT GLOB 'planner_*' "
-                                     "AND name NOT GLOB 'sqlite_*' AND name != 'schema_migration' "
+                                     "AND name NOT GLOB 'sqlite_*' AND name NOT GLOB 'force_*' AND name != 'schema_migration' "
                                      "AND name NOT IN ('workflow_machine', 'machine_call')")]
     out = {}
     for t in have:  # without what 010_machines adds (run_meta.machine: NULL for the runs before it)
@@ -71,14 +71,16 @@ def test_a_store_of_schema_8_upgrades_to_9_keeping_everything(tmp_path, monkeypa
     # this build opens it only once it is initialized (the step an upgrade needs; nothing is lost without it)
     with pytest.raises(store.Invalid, match="migration required"):
         store.status(path)
-    assert store.initialize(path)["schema"] == 12
-    assert store.initialize(path)["schema"] == 12  # idempotent
+    assert store.initialize(path)["schema"] == 13
+    assert store.initialize(path)["schema"] == 13  # idempotent
     assert _dump(path) == before
     db = sqlite3.connect(path)
     assert db.execute("SELECT count(*) FROM run_meta WHERE machine IS NOT NULL").fetchone()[0] == 0
     assert db.execute("PRAGMA foreign_key_check").fetchall() == []
     assert db.execute("SELECT count(*) FROM copilot_thread").fetchone()[0] == 0
     assert db.execute("SELECT count(*) FROM planner_thread").fetchone()[0] == 0  # 012_project_agent
+    for table in ("force_catalog", "force_mission", "force_dispatch", "force_lesson"):
+        assert db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0  # 013_task_forces
     db.close()
     new = Studio(path)
     new.project = project

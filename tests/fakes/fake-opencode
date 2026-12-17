@@ -208,7 +208,7 @@ def main(argv):
             prompt = prompt + "\n" + stdin_prompt if prompt else stdin_prompt
     (STATE / "opencode_last_prompt").write_text(prompt)
     with (STATE / "opencode_turns.jsonl").open("a") as fh:  # every turn: its prompt and what isolates it
-        fh.write(json.dumps({"prompt": prompt, "standalone": "--standalone" in args,
+        fh.write(json.dumps({"prompt": prompt, "standalone": "--standalone" in args, "cwd": directory,
                              "session": args[args.index("--session") + 1] if "--session" in args[:-1] else None,
                              "model": args[args.index("--model") + 1] if "--model" in args[:-1] else None,
                              "variant": args[args.index("--variant") + 1] if "--variant" in args[:-1] else None,

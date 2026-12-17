@@ -166,7 +166,7 @@ backend/app/
                    routes.py (/workflows API; lifespan start / stop, 30 s tick, merge polling), __main__.py (CLI)
   studio/          Agent Studio (docs/AGENT_STUDIO.md; reuse map docs/studio/ms1/REUSE.md): a thin V15.4 layer over
                    workflows/. store.py (one SQLite file per store, <state>/agent-studio/<store>.sqlite3: WAW's Alembic
-                   schema for the reused engine plus the Studio ledger migrations/001-012, STRICT, digest-pinned; status,
+                   schema for the reused engine plus the Studio ledger migrations/001-013, STRICT, digest-pinned; status,
                    reset), service.py (principals and grants, request receipts, projects, drafts with generations,
                    immutable revisions and their pins, frozen inputs, capability packs, source collections),
                    discussion.py (the Designer's agent discussion: threads whose discuss / propose turns are jobs of
@@ -235,7 +235,13 @@ backend/app/
                    into the isolated sink, Policy preview, typed value check; the Skill package drafts of a project
                    on skill_packages.DraftStore and their adoption into a Studio Skill draft), __main__.py (CLI: M0
                    probe, stores, packs, sources, manifest), remote.py (the CLI's
-                   --server mode: store administration through the running server's routes)
+                   --server mode: store administration through the running server's routes).
+                   Task Forces: force_routes.py (project endpoints), force_catalog.py (templates, pools, pins),
+                   force_starter.py (example components), force_schedule.py (task graph and assignments),
+                   force_manager.py (planning, updates and worker input), force_runtime.py (mission transactions,
+                   independent drivers and restart reconciliation), force_runner.py (workspace and normal Studio
+                   launches), force_insights.py (history and project guidance). An assignment is linked to its run
+                   in the run_meta transaction. A mission stores a snapshot independent of the editable catalog.
   agent_systems.py Agent systems: teams of agents designed in the UI (roles, instructions, provider / model, skills,
                    machine, web search / read only / approval) linked by delegate / handoff / review; a node can be a
                    module (type "module", system_id of another saved system, optional max_turns) that works as one

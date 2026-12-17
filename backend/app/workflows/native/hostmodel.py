@@ -112,9 +112,10 @@ class HostAgentModel:
 
     async def invoke(self, request: dict[str, Any], tools: Any, *, profile: dict[str, Any] | None = None,
                      observe: Callable[[dict[str, Any]], None] | None = None,
-                     remote: dict[str, Any] | None = None) -> dict[str, Any]:
+                     remote: dict[str, Any] | None = None, cwd: Path | None = None) -> dict[str, Any]:
         """`remote`: the `_remote` context of a turn on a machine (`studio.machine.remote_context`): the machine's
-        own CLI answers there, in its folder (no local scratch folder, no local CLI needed)."""
+        own CLI answers there, in its folder (no local scratch folder, no local CLI needed). `cwd`: the existing
+        folder a local turn starts in instead of a new scratch folder (a task force attempt's workspace)."""
         from ...models import AgentSession
         from ...sessions import ModelChoiceIn, SessionService
         from ..engine import Fail
@@ -142,12 +143,12 @@ class HostAgentModel:
                 row = s.get(AgentSession, sess.id)
                 if row is not None:
                     row.origin = "agentsys"
-            cwd = None
-            if remote is None:
+            if remote is not None:
+                cwd = None
+                obs["machine"] = {"name": remote.get("machine"), "cwd": remote.get("cwd")}
+            elif cwd is None:
                 cwd = self.sandbox / uuid.uuid4().hex[:12]
                 cwd.mkdir(parents=True, exist_ok=True)
-            else:
-                obs["machine"] = {"name": remote.get("machine"), "cwd": remote.get("cwd")}
             sysmsg, user = (m["content"] for m in request["messages"])
             offered = list(request.get("tools") or [])
             prompt = sysmsg + "\n\n" + user

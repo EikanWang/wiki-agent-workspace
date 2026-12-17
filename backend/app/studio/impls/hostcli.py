@@ -133,11 +133,17 @@ class HostCliProvider:
             remote = asyncio.run_coroutine_threadsafe(machine.remote_context(ctx, cur["host"], cur["run"], snap),
                                                       loop).result(300)
             st["timeoutSeconds"] = max(st["timeoutSeconds"], int(snap.get("timeoutSeconds") or 0))
+        # a task force attempt (`force_runner`): its turns, also those of nested workflows, start in its workspace
+        cwd = None
+        if cur and remote is None:
+            from .. import force_runner
+            found = force_runner.cwd_of(cur["host"], cur["run"])
+            cwd = Path(found) if found else None
         model = HostAgentModel(ctx, Path(ctx.settings.state_dir) / "workflow-sandbox")
         # the Studio Toolbox is not offered to a CLI: the request carries no tool
         req = dict(request, tools=[])
         fut = asyncio.run_coroutine_threadsafe(model.invoke(req, None, profile={"adapter": ADAPTER, "settings": st},
-                                                            remote=remote), loop)
+                                                            remote=remote, cwd=cwd), loop)
         t0, got, err = time.time(), None, None
         try:
             got = fut.result(st["timeoutSeconds"] + 30)
