@@ -40,7 +40,7 @@ const KIND_LABEL: Record<Kind, string> = { workflow: "Workflows", agent: "Agents
 // The picker belongs to Studio, independent of the WAW sidebar and of the active editor.
 interface SharedProps { version: number; onChanged: () => void; leaveRef: WorkflowLeave }
 type Section = "projects" | "teams" | "workflows" | "packages" | "components";
-export type StudioLink = { team: string; run: string } | { pkg: string };
+export type StudioLink = { team: string; run: string } | { pkg: string } | { store: string; item: string; run: string };
 // `workspace` is the persisted name of the section (studio.location), kept for saved state.
 type Location = { workspace: Section; id?: string | null };
 
@@ -58,6 +58,7 @@ function ListToggle({ shown, what, onToggle, test }: { shown: boolean; what: str
 }
 
 function initialLocation(link: StudioLink | null, project: string | null): Location {
+  if (link && "store" in link) return { workspace: "projects" };
   if (link) return "team" in link ? { workspace: "teams", id: link.team } : { workspace: "packages", id: link.pkg };
   const last = readPersistentState<Location | null>("studio.location", null);
   if (last && ["teams", "workflows", "packages", "components", "projects"].includes(last.workspace)) return last;
@@ -195,6 +196,18 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
     if (next.store !== store) setProjectsOf(null);
     onNav(next);
   };
+  const [linkedRun, setLinkedRun] = useState<{ item: string; run: string } | null>(null);
+  useEffect(() => {
+    if (!link || !("store" in link)) return;
+    const start = ++navigation.current;
+    setSection("projects");
+    sget<{ project: string }>(`${storePath(link.store)}/runs/${cap(link.run)}`).then(({ project }) => {
+      if (navigation.current !== start) return;
+      navigate({ store: link.store, project, item: link.item });
+      setLinkedRun(link);
+    }).catch(e => { if (navigation.current === start) setMsg({ text: errText(e), error: true }); });
+    return () => { navigation.current++; };
+  }, [link]);
   const openProject = (id: string | null) => navigate({ store, project: id, item: null });
   const newProject = async () => {
     const n = name.trim();
@@ -333,6 +346,7 @@ export default function AgentStudioView({ nav, onNav, machines, link }: {
       <div className="as-keep" hidden={!inProject}>
       {store && project && projectName
         ? <StudioProject key={`${store}|${project}`} shown={inProject} store={store} project={project} projectName={projectName} item={item} library={library} onWorkflow={setWorkflow} onLibrary={setLibrary}
+            linkedRun={linkedRun?.item === item ? linkedRun.run : undefined}
             onSelect={(id) => navigate({ store, project, item: id })} onMissing={() => openProject(null)}
             onImported={(id) => { refresh(); openProject(id); }} onMsg={setMsg} />
         : <div className="agentsys-empty as-start" data-testid="as-empty">
@@ -558,7 +572,8 @@ function StudioSettings({ st, names, creating, onClose, onChange, onReset, onKno
   );
 }
 
-function StudioProject({ shown, store, project, projectName, item, library, onWorkflow, onLibrary, onSelect, onMissing, onImported, onMsg }: {
+function StudioProject({ shown, store, project, projectName, item, library, onWorkflow, onLibrary, onSelect, onMissing, onImported, onMsg, linkedRun }: {
+  linkedRun?: string;
   shown: boolean;
   store: string; project: string; projectName: string; item: string | null; library: boolean; onSelect: (id: string) => void;
   onWorkflow: (id: string | null) => void; onLibrary: (show: boolean) => void; onMissing: () => void; onImported: (id: string) => void; onMsg: (msg: Msg) => void;
@@ -607,7 +622,7 @@ function StudioProject({ shown, store, project, projectName, item, library, onWo
   if (!items) return <div className="agentsys-empty muted">Opening project…</div>;
   return <>
     {flowItem && <div className="as-keep" hidden={inLibrary} data-testid="as-designer-slot" data-shown={shown && !inLibrary}>
-      <StudioDesigner key={flowItem.definition} store={store} project={project} projectName={projectName} item={flowItem} items={items} onChanged={reload} onOpen={open} shown={shown && !inLibrary} />
+      <StudioDesigner key={flowItem.definition} store={store} project={project} projectName={projectName} item={flowItem} items={items} onChanged={reload} onOpen={open} shown={shown && !inLibrary} linkedRun={linkedRun} />
     </div>}
     <section hidden={!inLibrary} aria-label="Project library" className="as-keep" data-testid="as-library-space">
       <div className="agentsys-head as-library-head" role="group" aria-label="Library views">

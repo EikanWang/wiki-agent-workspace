@@ -24,7 +24,8 @@ def test_summary_routes_to_source_and_followup_keeps_platform(tmp_path):
     assert 'raw/xe-has/has-share/bank.docx#aaaa000000000000:1\nFour lines' in got
     assert 'Bspec: raw/BSpec/branches/Releases/spec.htm#bbbb000000000000:2' in got
     assert 'incorrect summary' not in got
-    reply = with_sources('Four lines (#aaaa000000000000:1)', chunks)
+    reply = with_sources('Four lines (#aaaa000000000000:1)', chunks, 'demo', 'run-1')
+    assert '](/api/v1/discussion-sources/demo/run-1/aaaa000000000000:1)' in reply
     assert 'raw/xe-has/has-share/bank.docx#aaaa000000000000:1' in reply and 'Bspec:' not in reply
 
 

@@ -109,6 +109,8 @@ async def test_project_answers_wiki_discussions(api, settings, workspace):
     events = await api.wait_job(response.json()["job_id"])
     assert events[-1]["type"] == "completed", events[-1]
     assert events[-1]["payload"]["text"] == "Verified."
+    updates = [e['payload'] for e in events if e['type'] == 'delta']
+    assert any('✓ Reader' in u['text'] and 'Checker' in u['text'] and u['replace'] for u in updates)
     rid = next(e["payload"]["run_id"] for e in events if e["type"] == "agent_system")
     assert (await h.ok("get", f"/runs/{rid}"))["revision"] == workflow["revision"]
     assert "captures PyTorch operations" in _turns()[0]["prompt"]
@@ -117,6 +119,34 @@ async def test_project_answers_wiki_discussions(api, settings, workspace):
     events = await api.wait_job(reply.json()["job_id"])
     assert events[-1]["type"] == "completed", events[-1]
     assert "Verified." in _turns()[2]["prompt"]
+
+
+async def test_answer_link_reads_only_the_cited_frozen_excerpt(api, settings, monkeypatch):
+    from backend.app import discussion_evidence
+
+    settings.workflows = {"live_models": True}
+    h, p, r, c = await _project(api)
+    r = (await _apply(h, r, "a1", liveModel=LIVE, interface=READER)).json()
+    c = (await _apply(h, c, "a2", liveModel=LIVE, interface=CHECKER)).json()
+    await h.component(p, "workflow", "Wiki", flat_graph(r, c))
+    key = 'aaaa000000000000:1'
+    chunk = f'raw/xe-has/has-share/sample file.docx#{key}\nFour lines.'
+    other = 'Bspec: raw/BSpec/other.htm#bbbb000000000000:2\nUnrelated.'
+    monkeypatch.setattr(discussion_evidence, 'collect', lambda *args: (
+        f'History\n\nRaw excerpts:\n{chunk}\n\n{other}', [chunk, other]))
+    _queue(_reply('done', {'answer': 'Four'}), _reply('done', {'verdict': f'Four (#{key})', 'ok': True}))
+    choice = (await api.get('/api/v1/studio/discussion-workflows')).json()['workflows'][0]
+    doc = await api.open_doc()
+    response = await api.post(f"/api/v1/documents/{doc['document_id']}/threads", json={
+        'whole_document': True, 'version_sha256': doc['sha256'], 'question': 'How many?',
+        'model_choice': {'agent_system': choice['id']}})
+    events = await api.wait_job(response.json()['job_id'])
+    text = events[-1]['payload']['text']
+    url = text.split('](')[1].split(')')[0]
+    source = await api.get(url)
+    assert source.status_code == 200 and source.text == chunk
+    assert source.headers['content-type'].startswith('text/plain')
+    assert (await api.get(url.replace(key, '0000000000000000:1'))).status_code == 404
 
 
 async def test_a_live_reader_and_checker_answer_the_question_through_the_host_cli(api, settings):

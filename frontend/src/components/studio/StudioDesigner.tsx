@@ -28,6 +28,7 @@ import AgentInspector, { type Applied } from "./StudioAgentInspector";
 import StudioCopilot, { canonicalJson, type CopilotApplied } from "./StudioCopilot";
 
 export interface DesignerProps { store: string; project: string; projectName: string; item: Item; items: Item[]; onChanged: () => void; onOpen: (definition: string) => void; shown?: boolean;
+  linkedRun?: string;
   /** Set when this Designer edits a child workflow a caller's Designer opened (Edit child): the caller bar on top. */
   caller?: Caller }
 /** A workflow above an edited child; `back` returns to it (closing every child Designer below it). */
@@ -84,7 +85,7 @@ export default function StudioDesigner(p: DesignerProps) {
   return <CanvasApiContext.Provider value={capi}><Designer {...p} capi={capi} skill={skill} agent={agent} /></CanvasApiContext.Provider>;
 }
 
-function Designer({ store, project, projectName, item, items, onChanged, onOpen, shown = true, caller, capi, skill, agent }: DesignerProps & { capi: CanvasApi; skill: React.MutableRefObject<CanvasApi["openSkill"]>; agent: React.MutableRefObject<CanvasApi["newAgent"]> }) {
+function Designer({ store, project, projectName, item, items, onChanged, onOpen, shown = true, caller, capi, skill, agent, linkedRun }: DesignerProps & { capi: CanvasApi; skill: React.MutableRefObject<CanvasApi["openSkill"]>; agent: React.MutableRefObject<CanvasApi["newAgent"]> }) {
   const key = `${store}|${item.definition}`;
   const kept = memo.get(key) ?? readPersistentState<(Omit<Kept, "dock"> & { dock: DockTab | "library" | "messages" }) | null>(`studio.designer.${key}`, null);
   const [st, setSt] = useState<{ src: Source; view: DefView; reg: NRegistry } | null>(null);
@@ -346,6 +347,14 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
     const res: Msg = e.diag.state === "error" ? { text: `Not checked — ${e.diag.error ?? "the check failed"}`, error: true } : { text: n ? `${n} diagnostics` : "valid" };
     setMsg((cur) => (cur === m ? res : cur));
   }, [diagState, ed?.diag.errors]);
+  const openDock = (t: DockTab) => { setDock(t); setDockOpen(true); };
+  const pickRun = (r: string | null) => {
+    if (r !== run) { lastStop.current = null; setRunSel(null); setPinned(false); setDebugRun(null); setRunView(null); }
+    setRun(r); setReplay(!!r); void loadRuns();
+  };
+  useEffect(() => {
+    if (linkedRun) { pickRun(linkedRun); setFollow(true); openDock("runs"); }
+  }, [linkedRun]);
   if (!st || !ed) return (
     <div className="wf-view as-workflow as-designer" data-testid="as-workflow" data-definition={item.definition} data-state={loadError ? "failed" : "loading"}>
       {caller && <CallerBar caller={caller} name={item.name} leave={leave} />}
@@ -364,7 +373,6 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   const running = replay && !!run;
   const rv = runView && runView.run === run ? runView : null;
   const errors = explainStarter(ed.def, ed.diag.errors), warnings = ed.diag.warnings;
-  const openDock = (t: DockTab) => { setDock(t); setDockOpen(true); };
   const toggleDock = () => { if (dockOpen) setDockMax(false); setDockOpen(!dockOpen); };
   // the store resolves the exact Skill revision the Agent revision of the frozen site pins (nothing newer)
   skill.current = (r: BoundSite) => void (async () => {
@@ -379,10 +387,6 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
     setPinnedRev({ number: n, note: <>{`${s.name} r${n}: the Skill the Agent at ${site} pins in revision ${r.revision}`}<TechDetails rows={[["Skill revision", b.skill], ["Package digest", b.digest]]} /></> });
     openDock("component");
   })().catch((e) => setMsg({ text: `Open bound Skill — ${errText(e)}`, error: true }));
-  const pickRun = (r: string | null) => {
-    if (r !== run) { lastStop.current = null; setRunSel(null); setPinned(false); setDebugRun(null); setRunView(null); }
-    setRun(r); setReplay(!!r); void loadRuns();
-  };
   const backToDesign = () => { setReplay(false); if (dock === "debugger") setDock("runs"); };
   const act = async (f: () => Promise<string | null>) => {
     setMsg(null);

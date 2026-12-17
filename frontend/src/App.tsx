@@ -871,7 +871,11 @@ export default function App() {
     };
     const run = (e: Event) => {
       const d = (e as CustomEvent<{ system_id: string; run_id: string }>).detail;
-      if (d?.system_id && d.run_id) show({ team: d.system_id, run: d.run_id });
+      if (!d?.system_id || !d.run_id) return;
+      if (d.system_id.startsWith("studio:")) {
+        const [, store, item] = d.system_id.split(":");
+        show({ store, item, run: d.run_id });
+      } else show({ team: d.system_id, run: d.run_id });
     };
     const skill = (e: Event) => {
       const id = (e as CustomEvent<{ id: string }>).detail?.id;
