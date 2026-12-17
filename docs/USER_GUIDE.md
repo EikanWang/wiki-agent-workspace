@@ -2266,7 +2266,9 @@ which close with Escape.
 - **Launch** a frozen revision: give each run input as a JSON value, choose `normal` or `debug`, optionally a budget.
   In debug mode add rules, e.g. `[{"id": "b1", "kind": "break", "site": "Loop/Review", "round": 1}]`.
 - **Following a run.** The run shows its status, events, values and usage. A held run offers **step**,
-  **continue** and **stop**. A Wait offers **Approve** / **Refuse** or an answer field. **Rounds** lists the Loop
+  **continue** and **stop**. A Wait offers **Approve** / **Refuse** or an answer field; when the Wait expects a
+  structured record (for example a KernelBench handoff), the field takes the record as JSON. A reply the Wait does not
+  accept (one that cites the wrong digest or kernel) is reported as not accepted and the Wait stays open. **Rounds** lists the Loop
   Rounds; pick one to fork the run from that Round with changed values (preview first). A fork can start before or
   after a Round, change a Loop value, a run input from that Round on (for example the goal) or a simulated reading
   that only the new run sees. Selecting a step inside a nested workflow offers the start of its outer Round instead.
@@ -2346,6 +2348,13 @@ which close with Escape.
 
 Capability packs and a project's source documents are installed by the operator with
 `python -m backend.app.studio` (see [AGENT_STUDIO.md](AGENT_STUDIO.md#capability-packs-and-source-collections)).
+
+- **KernelBench B580 project.** `scripts/kbench_studio.py` builds a ready project that optimizes one kbtorch case on
+  the Intel Arc B580: two Agents (Design, Predict) and the workflow **KernelBench B580 optimize**. Launch it with a
+  `case` input; each step that needs the B580 (projection, build, timing with the full correctness check,
+  re-diagnosis) waits for you, or an agent you run on the B580 host, to paste the evidence as JSON. The report says
+  `live: false` and **NOT LIVE** whenever any evidence is labelled `fixture`. See
+  [AGENT_STUDIO.md](AGENT_STUDIO.md#kernelbench-b580-optimization).
 
 ## Agents (monitor)
 

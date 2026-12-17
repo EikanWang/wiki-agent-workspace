@@ -132,6 +132,7 @@ action:
 `perf.patch-sample@1` (the patch an Agent returned must equal `<plan>@<outer>.<round>`, else `unbound_patch`) and the
 candidate End `perf.candidate-end@1`. Nothing reaches a real repository, device or PR. |
 | `intake` | Natural-language intake: the `UserMessage` / `Answer` / `MessageHistory` / `IntakeContract` / `TaskProposal` / `TaskSpec` types, the Task Understanding provider `provider.intake-local@1` (a deterministic interpreter: the patterns come from the pinned Skill's front matter `fields`, `units`, `corrections`) and its test double `provider.intake-double@1` (the only one that offers the test-fault settings `malformed`, `forgeSpan`, `forgeValue`, `claimComplete`, `transientFailures`, `permanentFailure`), the trusted tasks Open / Validate / Seal / Limit / Unavailable / Expire / Append, the Clarification Wait `intake.ask@1` (purpose `clarification`) and the End `intake.end@1`. |
+| `kbench` | KernelBench B580 optimization (see [KernelBench B580 optimization](#kernelbench-b580-optimization)): the `Kb*` evidence records (case, projection, sealed design, blind prediction, build, timing with full correctness, Steps 6-11 re-diagnosis, attempt, state, report), the handoff Waits Projection / Build / Timing / Re-diagnosis (`studio.reply`, a record reply; a reply that cites the wrong digest or kernel, or fixture evidence when the case requires live evidence, is fenced and the Wait stays open), the trusted gates Open case / Projection gate / Design gate / Seal prediction / Compare and accept / Stop rules, the task Unanswered handoff and the End Report. No graph, sample or measurement. |
 | `wikitask` | The glue between a ready intake result and the `wiki` review: the trusted adapter to a typed `WikiQuestion`, the response formatters and the User Output End. |
 | `perftask` | The glue between a request and the `perf` optimizer: the `PerfProfile` / `PerfProfiles` types (an authorized measurement profile: its match fields, the goal / metric / bound fields and the environment), Keys `perftask.profiles@1` (the profiles' match keys for the validator; an optional Run Time pin narrows them to one, and a pin outside the list fails the run `access_denied` before any interpretation), the trusted adapter `perftask.state@1` (a ready TaskSpec of the profile the validator selected → the initial `PerfState`: metric, bound and unit must match the workload, else `invalid_goal`), the Finish `perftask.finish@1` (perf Finish plus its status and reason) and the formatter `perftask.respond@1`. No device is ever substituted: a request no authorized profile matches ends `partial` `profile_unavailable` with the optimizer undispatched. |
 
@@ -777,6 +778,73 @@ one answer box per open question and the run's other pending actions (an approva
 no answer box. The result names its End operation and opens the run on that node. The unsent text is kept per store,
 project and workflow (session storage): it survives switching projects and is never offered to another workflow. A
 refused refresh (403/404) clears the shown transcript and questions and stops refreshing.
+
+## KernelBench B580 optimization
+
+The `kbench` pack and `scripts/kbench_studio.py` turn the kbtorch-optimize-case workflow (one kbtorch case, one target
+workload, at most 3 iterations, the goal R = t_proj / time >= 0.85) into an authored Studio project. The Studio runs
+the order of the workflow and its gates; everything that needs the B580 is a **handoff**: the run waits with a
+request, and a person (or an agent CLI they run on the B580 host, e.g. with the kbtorch skill) answers with the
+evidence as a typed JSON record. No measurement is ever produced by the Studio.
+
+**Build the project** (only authoring operations: install the pack, create a project, freeze two Skills, two Models,
+two Agents and two workflows; it prints the revision ids):
+
+```bash
+# a sandbox store, built and run once on the bundled fixture evidence
+.venv/bin/python scripts/kbench_studio.py --db /tmp/opencode/kbench/studio.sqlite3 --demo
+# a store of the running server (through its routes; the token is never printed)
+.venv/bin/python scripts/kbench_studio.py --server auto --store kbench
+# the same, with the Design and Predict Agents on a live agent CLI ([workflows] live_models)
+.venv/bin/python scripts/kbench_studio.py --server auto --store kbench --live opencode
+```
+
+`--db` uses the store file in the script's own process: only for a store no running server has open.
+`--server auto` reads the server's address and token from the configuration (`WAW_CONFIG` when set, e.g. an agent
+worktree's) and initializes the store if it is new. Without
+`--live`, the Agents use the deterministic expression provider and a dry-run Skill (a placeholder design per iteration
+and a prediction between t_proj and the best time); they call no model. With `--live PROVIDER[:MODEL]` they pin
+`provider.host-cli@1` and a Skill with the same instructions and no dry-run expressions.
+
+**The workflows.** *KernelBench B580 optimize* (launch it with a `case` input of type `KbCase`): Open case (budget
+1-3, goal in (0, 1], tolerance >= 0.5 %, the target among the workloads; else `failed invalid_case`) → **Projection**
+handoff (`KbProjection`: bytes or flops per call, BW or peak, L, t_proj; unanswered in 7 days → `blocked
+handoff_timeout`) → Projection gate (t_proj within 2 % of L + bytes / BW, or L + flops / peak, and not below L; else
+`blocked projection_inconsistent`) → the child workflow *KernelBench iteration loop* → Report. The loop (a Loop of at
+most 3 iterations; the case's budget stops it earlier) runs per iteration:
+
+| Step | Kind | What it enforces |
+|---|---|---|
+| Design | Agent | One `KbDesign`: `verdict` lever / no-lever / unremovable / no-theory, the lever, the theory and the asm `properties` it relies on. It sees the case, projection and state (every earlier attempt), never a timing of this version. |
+| Design gate | gate | Seals the design (digest of case, iteration, design) before code. No lever at the baseline goal → `goal`; unremovable below the goal → `unremovable-gap`; no theory → `theory-gap`; other no-lever → `knowledge-gap`. |
+| Predict | Agent | The blind `KbPrediction`: a time range and Steps 6-11 counter tiers, from the sealed design only. |
+| Seal prediction | gate | Seals the prediction against the design digest, before the kernel is built. |
+| Build | handoff | `KbBuild`: the kernel sha and asm evidence; must cite `designDigest` and `predictionDigest` (design before code). |
+| Timing | handoff | `KbTiming`: runner time and its baseline, batch spread, the full check of every workload, fix attempts (<= 3); must cite `predictionDigest` and the `kernelSha` (opens only after the prediction is sealed). |
+| Re-diagnosis | handoff | `KbDiagnosis`: the measured counters and the `design_asm_check` of every design property; must cite both. |
+| Compare and accept | gate | R = t_proj / time; the time against the range, each counter against its tier, the asm against the design. Accepted = correct on every workload and not slower than the runner's baseline by more than max(batch spread, tolerance, 0.5 %). |
+| Stop rules | gate | In order: incorrect → `correctness`, asm lacks a property the prediction depends on → `implementation-gap`, a counter outside its tier → `model-gap`, the time outside the range → `prediction-gap`, an accepted match at the goal → `goal`, the budget used → `budget`, else the next iteration. An accepted version becomes the best (the last accepted kernel). |
+
+Each handoff request (shown on the open Wait in the run view and in `GET …/runs/{run}`) says what to do and ends with
+the values the reply must cite (`designDigest=…`, `predictionDigest=…`, `kernelSha=…`). Answer in the run view (the
+answer field takes the record as JSON) or with `POST /api/v1/studio/stores/{store}/runs/{run}/replies {wait, value,
+requestId}`. A reply of the wrong type is refused 422; one that cites another digest or kernel, a build without a
+kernel sha, a timing with more than 3 fix attempts, a re-diagnosis that leaves out a design property, or (with the
+case's `requireLive`) any `provenance: fixture` record is **fenced**: nothing is recorded and the Wait stays open. The
+answering principal is stored as `attestedBy`, whatever the reply says.
+
+**The report** (`KbReport`, the run's output; the fields of the kbtorch `result.json`): `stopCategory`, `stopWhy`, the
+best accepted kernel and its iteration (none accepted: the baseline, `bestKernel` empty), `candidateUs`, `ratio`,
+`speedup` and every attempt with its digests, comparison and outcome. The status is completed for `goal`, partial for
+every other stop (an unanswered handoff inside the loop: `handoff-timeout`). `live` is true only when every record of
+the run is labelled `b580-run`; otherwise `notice` begins with **NOT LIVE**. The `--demo` evidence
+(`tests/fixtures/studio/kbench-fixture.json`) is labelled `fixture` throughout and ends `goal` at iteration 2 with
+`live: false`: it checks the wiring, it is not a B580 result.
+
+Not modelled: Fast mode's choice of the target among tied workloads (the case names the target), the fix-attempt
+loop and prediction revisions (done on the B580 host before the Timing reply, which reports the attempts), the known
+measurement artifacts (the host's `kbtorch.steps compare` applies them; report the counters it judged) and the
+`--full` mode.
 
 ## Command line
 

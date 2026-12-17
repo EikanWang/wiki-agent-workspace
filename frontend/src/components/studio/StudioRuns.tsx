@@ -237,6 +237,16 @@ export function RunDetail({ store, run, name, onFork, onView, follow = true, rep
     setMsg(null);
     try { await f(); setMsg({ text: what }); refresh(); } catch (e) { setMsg({ text: errText(e), error: true }); }
   };
+  // a reply of a structured type is typed as JSON; a reply the wait does not accept leaves it open (fenced)
+  const sendReply = async (w: Wait) => {
+    const raw = replies[w.wait] ?? "";
+    let value: unknown = raw;
+    if (w.reply && w.reply !== "Text") {
+      try { value = JSON.parse(raw); } catch { throw new Error(`The answer is not valid JSON (a ${w.reply} value).`); }
+    }
+    const r = await spost<{ state?: string }>(`${path}/replies`, { wait: w.wait, value, requestId: requestId("reply") });
+    if (r?.state === "fenced") throw new Error("The wait did not accept this reply (it does not match what the wait requires); it stays open.");
+  };
   if (!v) return <div className="muted small">{msg?.text ?? "Loading the run…"}</div>;
   const overrides = (o: Record<string, string>) => Object.fromEntries(Object.entries(o).filter(([, t]) => t.trim() !== "").map(([k, t]) => [k, parseOther(t)]));
   return (
@@ -263,8 +273,10 @@ export function RunDetail({ store, run, name, onFork, onView, follow = true, rep
           {external(w) ? <div className="small" data-testid="as-wait-external">Only its provider's delivery resolves it (the operator's delivery inbox); a reply cannot.</div> : w.reply === "Boolean" ? <>
             <button className="btn small primary" onClick={() => void act("approved", () => spost(`${path}/replies`, { wait: w.wait, value: true, requestId: requestId("reply") }))} data-testid="as-wait-approve">Approve</button>
             <button className="btn small" onClick={() => void act("refused", () => spost(`${path}/replies`, { wait: w.wait, value: false, requestId: requestId("reply") }))} data-testid="as-wait-refuse">Refuse</button>
-          </> : <form className="as-row" onSubmit={(e) => { e.preventDefault(); void act("answered", () => spost(`${path}/replies`, { wait: w.wait, value: replies[w.wait] ?? "", requestId: requestId("reply") })); }}>
-            <input value={replies[w.wait] ?? ""} onChange={(e) => setReplies((r) => ({ ...r, [w.wait]: e.target.value }))} aria-label={`Answer for ${w.node}`} data-testid="as-wait-answer" />
+          </> : <form className="as-row" onSubmit={(e) => { e.preventDefault(); void act("answered", () => sendReply(w)); }}>
+            {w.reply && w.reply !== "Text"
+              ? <textarea value={replies[w.wait] ?? ""} onChange={(e) => setReplies((r) => ({ ...r, [w.wait]: e.target.value }))} aria-label={`Answer for ${w.node}`} placeholder={`a JSON value of type ${w.reply}`} rows={6} cols={60} data-testid="as-wait-answer" />
+              : <input value={replies[w.wait] ?? ""} onChange={(e) => setReplies((r) => ({ ...r, [w.wait]: e.target.value }))} aria-label={`Answer for ${w.node}`} data-testid="as-wait-answer" />}
             <button className="btn small primary" data-testid="as-wait-send">Send</button>
           </form>}
         </fieldset>
