@@ -224,31 +224,38 @@ export default function AgentStudioView({ nav, onNav, machines, link, hidden = f
     sget<{ project: string }>(`${storePath(link.store)}/runs/${cap(link.run)}`).then(async ({ project: target }) => {
       if (!live()) return;
       if (target !== activeProject.current || link.store !== activeStore.current) {
-        if (!(await confirmLeaveForces("Opening the linked run")) || !live()) return;
-        if (shownProject.current && (!(await shownProject.current.leave("Opening the linked run")) || !live())) return;
+        if (!(await confirmLeave("Opening the linked run", live))) return;
       } else if (shownProject.current && (await shownProject.current.run(link.item, link.run, live))) return;
       if (!live()) return;
       showRun({ store: link.store, project: target, item: link.item }, link.run);
     }).catch(e => { if (live()) setMsg({ text: errText(e), error: true }); });
     return () => { navigation.current++; };
   }, [link]);
-  /** Another project or workspace chosen by the user: unsaved task force edits are only lost when they say so. */
+  /** Before the open project closes (another project or workspace, a new one): unsaved task force edits and the
+      Designer's unsaved tabs are only lost when the user says so. false also once `live` says a newer navigation
+      came meanwhile. */
+  const confirmLeave = async (what = "Opening another project", live: () => boolean = () => true) => {
+    if (!(await confirmLeaveForces(what)) || !live()) return false;
+    const g = shownProject.current;
+    return !g || ((await g.leave(what)) && live());
+  };
+  /** Another project or workspace chosen by the user. */
   const leave = async (next: StudioNav) => {
     const start = navigation.current;
-    if ((next.project !== project || next.store !== store) && !(await confirmLeaveForces())) return;
+    if ((next.project !== project || next.store !== store) && !(await confirmLeave(undefined, () => navigation.current === start))) return;
     if (navigation.current === start) navigate(next);
   };
   const openProject = (id: string | null) => void leave({ store, project: id, item: null });
   const newProject = async () => {
     const n = name.trim();
     if (creating || !store || !st?.ready || !n) return;
-    if (!(await confirmLeaveForces("Creating a project"))) return;
+    const start = navigation.current;
+    if (!(await confirmLeave("Creating a project", () => navigation.current === start))) return;
     setCreating(true);
     // A lost response can be retried against the same store receipt.
     const prev = attempt.current;
     const id = prev?.store === store && prev.name === n ? prev.id : requestId("project");
     attempt.current = { store, name: n, id };
-    const start = navigation.current;
     setMsg(null);
     try {
       const r = await spost<{ project: string; root: string }>(`${storePath(store)}/projects`, { name: n, withRoot: true, requestId: id });
@@ -367,7 +374,7 @@ export default function AgentStudioView({ nav, onNav, machines, link, hidden = f
             if (activeStore.current !== store) return;
             refresh();
             if (navigation.current !== plannerNavigation) return;
-            if (!(await confirmLeaveForces("Opening the new project"))) {
+            if (!(await confirmLeave("Opening the new project", () => navigation.current === plannerNavigation))) {
               if (navigation.current === plannerNavigation) setMsg({ text: `Project ${c.name} created: open it from the conversation or the project picker` });
               return;
             }
@@ -376,7 +383,7 @@ export default function AgentStudioView({ nav, onNav, machines, link, hidden = f
             setMsg({ text: `Project ${c.name} created with ${c.workflows.length} workflow${c.workflows.length === 1 ? "" : "s"}` });
           }}
           onOpen={(id) => { refresh(); openProject(id); }} />}
-        {settings && <StudioSettings key={store} dirtyForces={forceDirty} st={st} names={stores?.stores.filter((s) => s.exists).map((s) => s.name) ?? []} onKnown={known} onListChanged={refresh} creating={creating} onClose={closeSettings} onChange={storeChanged}
+        {settings && <StudioSettings key={store} dirtyForces={forceDirty} confirmLeave={confirmLeave} st={st} names={stores?.stores.filter((s) => s.exists).map((s) => s.name) ?? []} onKnown={known} onListChanged={refresh} creating={creating} onClose={closeSettings} onChange={storeChanged}
           selected={selected} empty={projects?.length === 0 && !listFailed} onRemoved={removed}
           onReset={(target, status) => {
             known(status);
@@ -501,8 +508,10 @@ function SharedResources({ section, flowList, pkgList, select, version, onChange
   </>;
 }
 
-function StudioSettings({ st, names, creating, onClose, onChange, onReset, onKnown, onListChanged, selected, empty, onRemoved, dirtyForces }: {
+function StudioSettings({ st, names, creating, onClose, onChange, onReset, onKnown, onListChanged, selected, empty, onRemoved, dirtyForces, confirmLeave }: {
   selected?: Project; empty: boolean; onRemoved: (store: string, project?: Project) => void;
+  /** asks before what closes the open project discards unsaved task force or Designer edits */
+  confirmLeave: (what: string) => Promise<boolean>;
   /** whether the open project's Task Forces Designer has unsaved edits (a change that closes the project asks first) */
   dirtyForces: () => boolean;
   st?: StoreStatus; names: string[]; creating: boolean; onClose: () => void; onChange: (store: string, message: string, status?: StoreStatus) => void;
@@ -531,7 +540,7 @@ function StudioSettings({ st, names, creating, onClose, onChange, onReset, onKno
     const apart = target === "personal" ? " Your Personal workspace is not touched." : "";
     const lost = dirtyForces() && target === store ? " Unsaved task force changes are discarded." : "";
     if (reset && !(await confirmAction({ title: `Reset the workspace ${what}?`, message: `Delete every project, component, revision and run in the workspace ${what} and start it again empty. Other workspaces are not touched.${apart}${lost}`, confirmLabel: `Reset ${what}` }))) return;
-    if (!reset && !(await confirmLeaveForces(`Opening the workspace ${what}`))) return;
+    if (!reset && !(await confirmLeave(`Opening the workspace ${what}`))) return;
     setBusy(true);
     setMsg(null);
     try {
@@ -572,7 +581,7 @@ function StudioSettings({ st, names, creating, onClose, onChange, onReset, onKno
     if (!target || busy || creating) return;
     const problem = newWorkspaceProblem(target, names);
     if (problem) { setMsg({ text: problem, error: true }); return; }
-    if (!(await confirmLeaveForces(`Creating the workspace ${workspaceLabel(target)}`))) return;
+    if (!(await confirmLeave(`Creating the workspace ${workspaceLabel(target)}`))) return;
     setBusy(true);
     setMsg(null);
     try {
@@ -616,7 +625,7 @@ function StudioSettings({ st, names, creating, onClose, onChange, onReset, onKno
         <form className="as-block" onSubmit={(e) => {
           e.preventDefault();
           if (token === studioToken()) return;
-          void confirmLeaveForces("Changing the principal").then((ok) => {
+          void confirmLeave("Changing the principal").then((ok) => {
             if (!ok || !mounted.current) return;
             setStudioToken(token);
             onChange(st.name, "Studio principal changed");

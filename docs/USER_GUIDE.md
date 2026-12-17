@@ -2389,7 +2389,8 @@ which close with Escape.
     revision, model, Skill, tools, policy and secret references) and ends by passing its outputs through. An optional
     input stays optional, and a tool limit stays at your call. Your unsaved edits are saved with it; the node keeps
     its id, wires, position and selection, and the zoom stays. The child opens at once in a child tab (as with **Edit
-    child**), with its first Agent selected, so you can add nodes to it; your workflow stays in its tab. **Undo** puts the Agent node back exactly as it was (save to
+    child**), with its first Agent selected, so you can add nodes to it; your workflow stays in its tab. If you went to another
+    tab before the conversion finished, the child's tab opens beside it and you stay where you are. **Undo** puts the Agent node back exactly as it was (save to
     keep that), **Redo** the call again. A conversion that fails changes nothing. An Agent with several outcomes is
     not converted: nothing is mapped to success for you.
   - **Inspect a child workflow.** Select a call node (⧉) and choose **Open child** (in the inspector, or press
@@ -2413,9 +2414,12 @@ which close with Escape.
     Choosing another revision in a tab with unsaved changes asks first; **Cancel** keeps the edits and their undo
     history. When you return to a tab while a call-hierarchy **open** is still loading, the levels below are not
     opened over it. A run opened from a link or from Task Forces shows in the tab that edits its workflow; a run of
-    another workflow or project asks first when a tab has unsaved changes. When a workflow leaves the project's
-    catalog, its tabs close, but the child tabs opened from it that are still in the catalog stay open with their
-    unsaved edits (their bar then pins nothing).
+    another workflow or project asks first when a tab has unsaved changes. Choosing another project or workspace
+    (in the picker or in Settings), **New project** and opening a project made by the Project Agent ask first too, and
+    **Cancel** keeps every tab. When a workflow leaves the project's catalog, its tabs close, but the child tabs
+    opened from it that are still in the catalog stay open with their unsaved edits, *detached*: their bar names the
+    caller that left and pins nothing, and Back puts the focus on no call. Open such a tab from a call again (Edit
+    child) to attach it to that call.
   - **Callers and pins.** The bar above a child tab shows the callers (each name shows its tab, with the focus on
     the call), the call and its pinned revision, and **← Back to *caller*** shows the caller's tab exactly as you
     left it, with the focus on the call. When that call no longer calls the child (you rebound or removed it in the

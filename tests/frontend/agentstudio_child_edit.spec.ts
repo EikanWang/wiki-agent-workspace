@@ -739,7 +739,8 @@ test("Agent Studio child tabs: another revision asks before unsaved edits are di
   await tabOf(wf, leaf, "edit").getByTestId("as-wtab-go").click();
   await expect(l).toBeVisible();
   await expect(lcv.locator('[data-testid="dat-node"][data-data="data"]')).toHaveCount(1);
-  await expect(l.getByTestId("as-child-trail")).toHaveText("Main › Call › Leaf");
+  await expect(l.getByTestId("as-child-trail")).toHaveText("Main › Middle › Leaf");
+  await expect(l.getByTestId("as-child-bar")).toHaveAttribute("data-detached", "true");
   await expect(l.getByTestId("as-child-pin")).toHaveAttribute("data-calls", "false");
   await expect(l.getByTestId("as-child-adopt")).toHaveCount(0);
   // it is protected as before: closing it asks
@@ -832,5 +833,129 @@ test("Agent Studio child tabs: a linked run shows in the tab that edits its work
   await expect(fw).toHaveAttribute("data-definition", far);
   await expect(fw.getByTestId("as-run-bar").first()).toHaveAttribute("data-run", farRun);
   await expect(dialog).toHaveCount(0);
+  expect(errs).toEqual([]);
+});
+
+const SAME_SITE = (mid: string, leaf: string) => ({ ...parent(mid, leaf), nodes: { A: call(mid, "x", "a", "Call"), Call: call(leaf, "a", "b", "End"), End: parent(mid, leaf).nodes.End } });
+
+test("Agent Studio child tabs: a tab whose caller left the catalog is detached: a call of the same name calling the same child above it is not focused or pinned for it until the tab is opened from that call", async ({ page }) => {
+  const { call, errs } = await login(page);
+  const store = `chd-${Date.now().toString(36)}`;
+  const { view, project } = await blankProject(page, store);
+  const leaf = await frozen(call, store, project, "Leaf", CHILD);
+  await revise(call, store, project, leaf, { ...CHILD, nodes: { ...CHILD.nodes, Add: { ...CHILD.nodes.Add, in: { left: "x", right: "one" } } }, data: { ...CHILD.data, one: { type: "Integer", literal: 1 } } });
+  const mid = await frozen(call, store, project, "Middle", ONE_CALL(leaf));
+  // Main: A calls Middle, Call calls Leaf r1; Middle's own call is named Call too and calls Leaf r1
+  await frozen(call, store, project, "Main", SAME_SITE(mid, leaf));
+  const wf = await openFlow(page, view, store, "Main");
+  const cv = designerCanvas(wf);
+  await selectNode(cv, "A");
+  await cv.getByTestId("as-d-call-edit").click();
+  const m = childOf(wf, mid), mcv = designerCanvas(m);
+  await selectNode(mcv, "Call");
+  await mcv.getByTestId("as-d-call-edit").click();
+  const l = childOf(wf, leaf), lcv = designerCanvas(l);
+  await expect(l.getByTestId("as-child-pin")).toHaveText(/^Call pins r1 · r\d+ is newer$/);
+  await stencil(lcv, "data").click();
+  await expect(l).toHaveAttribute("data-unsaved", "true");
+  // Middle leaves the catalog: Leaf stays below Main, detached: Main's Call (the same name, the same child) is not
+  // the call Leaf was opened from, so nothing is pinned there for it
+  await page.route(`**/api/v1/studio/stores/${store}/projects/*/catalog`, async (r) => {
+    const res = await r.fetch();
+    const body = await res.json();
+    body.definitions = body.definitions.filter((d: { definition: string }) => d.definition !== mid);
+    await r.fulfill({ response: res, json: body });
+  });
+  await l.getByTestId("as-child-crumb").first().click();
+  await expect(rootTab(wf)).toHaveAttribute("data-active", "true");
+  await stencil(cv, "data").click();
+  await wf.getByTestId("as-d-save").first().click();
+  await expect(tabOf(wf, mid, "edit")).toHaveCount(0);
+  await tabOf(wf, leaf, "edit").getByTestId("as-wtab-go").click();
+  await expect(l.getByTestId("as-child-pin")).toHaveAttribute("data-calls", "false");
+  await expect(l.getByTestId("as-child-adopt")).toHaveCount(0);
+  await expect(l.getByTestId("as-child-bar")).toHaveAttribute("data-detached", "true");
+  await expect(l.getByTestId("as-child-bar")).toHaveAttribute("data-site", "");
+  await expect(l.getByTestId("as-child-pin")).toContainText("in Middle, which is no longer in the catalog");
+  await expect(l.getByTestId("as-child-trail")).toHaveText("Main › Middle › Leaf");
+  // Back shows Main without putting the focus on its own Call
+  await l.getByTestId("as-child-back").click();
+  await expect(rootTab(wf)).toHaveAttribute("data-active", "true");
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => document.activeElement?.getAttribute("data-node") ?? "")).not.toBe("Call");
+  // Edit child at Main's Call: the same tab, attached to that call now, with its pin and its edit
+  await selectNode(cv, "Call");
+  await cv.getByTestId("as-d-call-edit").click();
+  await expect(tabOf(wf, leaf, "edit")).toHaveAttribute("data-active", "true");
+  await expect(wf.getByTestId("as-wtab")).toHaveCount(2);
+  await expect(l.getByTestId("as-child-bar")).toHaveAttribute("data-detached", "false");
+  await expect(l.getByTestId("as-child-bar")).toHaveAttribute("data-site", "Call");
+  await expect(l.getByTestId("as-child-pin")).toHaveText(/^Call pins r1 · r\d+ is newer$/);
+  await expect(l.getByTestId("as-child-adopt")).toBeVisible();
+  await expect(l).toHaveAttribute("data-unsaved", "true");
+  await expect(lcv.locator('[data-testid="dat-node"][data-data="data"]')).toHaveCount(1);
+  expect(errs).toEqual([]);
+});
+
+test("Agent Studio child tabs: another project, another workspace or a new project asks before unsaved tabs are discarded; Cancel keeps them and creates nothing", async ({ page }) => {
+  const { call, errs } = await login(page);
+  const store = `chp-${Date.now().toString(36)}`;
+  const api = `/studio/stores/${store}`;
+  const { view, project } = await blankProject(page, store);
+  const leaf = await frozen(call, store, project, "Leaf", CHILD);
+  const mid = await frozen(call, store, project, "Middle", ONE_CALL(leaf));
+  const other = await frozen(call, store, project, "Other", CHILD);
+  await frozen(call, store, project, "Main", parent(mid, other));
+  const far = await call("POST", `${api}/projects`, { name: "Far", withRoot: false, requestId: `p-far-${store}` });
+  expect(far.status, JSON.stringify(far.body)).toBe(201);
+  const wf = await openFlow(page, view, store, "Main");
+  const cv = designerCanvas(wf);
+  const dialog = page.getByTestId("confirm-dialog");
+  const projectCount = async () => (await call("GET", `${api}/projects`)).body.projects.length as number;
+  const before = await projectCount();
+  // Middle, edited in a child tab; nothing else unsaved
+  await selectNode(cv, "A");
+  await cv.getByTestId("as-d-call-edit").click();
+  const m = childOf(wf, mid);
+  await stencil(designerCanvas(m), "data").click();
+  await expect(m).toHaveAttribute("data-unsaved", "true");
+
+  // the project picker asks; Cancel stays here with every tab
+  await page.getByTestId("as-picker-project").selectOption({ label: "Far" });
+  await expect(dialog).toContainText("Middle has unsaved changes. Opening another project closes Main and its child tabs");
+  await dialog.getByTestId("confirm-cancel").click();
+  await expect(dialog).toHaveCount(0);
+  await expect(view).toHaveAttribute("data-project", project);
+  await expect(page.getByTestId("as-picker-project")).toHaveValue(project);
+  await expect(wf.getByTestId("as-wtab")).toHaveCount(2);
+  await expect(m).toHaveAttribute("data-unsaved", "true");
+
+  // so does a new project: Cancel creates none
+  await page.getByTestId("as-project-new").click();
+  await page.getByTestId("as-new-project").fill("Fresh");
+  await page.getByTestId("as-new-project-go").click();
+  await expect(dialog).toContainText("Creating a project closes Main and its child tabs");
+  await dialog.getByTestId("confirm-cancel").click();
+  await expect(dialog).toHaveCount(0);
+  await page.waitForTimeout(300);
+  expect(await projectCount()).toBe(before);
+  await expect(view).toHaveAttribute("data-project", project);
+  await expect(m).toHaveAttribute("data-unsaved", "true");
+
+  // and another workspace
+  const picker = page.getByTestId("as-store");
+  const elsewhere = (await picker.locator("option").evaluateAll((o) => o.map((x) => (x as HTMLOptionElement).value))).find((v) => v !== store)!;
+  await picker.selectOption(elsewhere);
+  await expect(dialog).toContainText("Opening another project closes Main and its child tabs");
+  await dialog.getByTestId("confirm-cancel").click();
+  await expect(dialog).toHaveCount(0);
+  await expect(view).toHaveAttribute("data-store", store);
+  await expect(picker).toHaveValue(store);
+  await expect(m).toHaveAttribute("data-unsaved", "true");
+
+  // confirmed, Far opens
+  await page.getByTestId("as-picker-project").selectOption({ label: "Far" });
+  await dialog.getByTestId("confirm-ok").click();
+  await expect(view).toHaveAttribute("data-project", far.body.project);
   expect(errs).toEqual([]);
 });

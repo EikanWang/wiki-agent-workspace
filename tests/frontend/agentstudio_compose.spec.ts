@@ -305,6 +305,82 @@ test("Agent Studio composition: an Agent leaf is converted on the canvas, its ch
   expect(errs).toEqual([]);
 });
 
+test("Agent Studio composition: a conversion whose catalog arrives after the author went to another tab opens the child's tab beside it without taking the author away", async ({ page }) => {
+  test.setTimeout(180000);
+  const { call, errs } = await login(page);
+  const store = `cvq-${Date.now().toString(36)}`;
+  const api = `/studio/stores/${store}`;
+  const { view, project } = await blankProject(page, store);
+  const agent = await takeAgent(view, call, store, project);
+  // Other: a frozen workflow called at C; the caller's draft: A (the Agent leaf) -> C -> End
+  const add = async (name: string, body: unknown, freezeIt: boolean) => {
+    const d = await call("POST", `${api}/drafts`, { project, kind: "workflow", name, body, layout: {}, requestId: `d-${name}-${store}` });
+    expect(d.status, JSON.stringify(d.body)).toBe(201);
+    if (freezeIt) {
+      const cur = (await call("GET", `${api}/drafts/${d.body.draft}`)).body;
+      const f = await call("POST", `${api}/drafts/${d.body.draft}/freeze`, { generation: cur.generation, requestId: `f-${name}-${store}` });
+      expect(f.status, JSON.stringify(f.body)).toBe(201);
+    }
+    return d.body.definition as string;
+  };
+  const other = await add("Other", { schemaVersion: 4, registry: "studio@1", entry: "Add", returns: ["completed"],
+    data: { x: { type: "Integer", input: "x" }, y: { type: "Integer" }, r: { type: "Integer" } },
+    nodes: { Add: { kind: "task", handler: "core.add@1", in: { left: "x", right: "x" }, out: { value: "y" }, next: { done: { node: "End" } } },
+      End: { kind: "end", handler: "core.value-end@1", in: { value: "y" }, out: { value: "r" } } } }, true);
+  await add("Caller", { schemaVersion: 4, registry: "studio@1", entry: "A", returns: ["completed"],
+    data: { remaining: { type: "Integer", input: "remaining" }, width: { type: "Integer", input: "width" }, left: { type: "Integer" }, taken: { type: "Integer" }, b: { type: "Integer" }, r: { type: "Integer" } },
+    nodes: { A: { kind: "agent", handler: `agent.${agent}`, in: { remaining: "remaining", width: "width" }, out: { left: "left", taken: "taken" }, next: { done: { node: "C" } } },
+      C: { kind: "workflowAgent", workflow: { id: other, revision: 1 }, in: { x: "taken" }, out: { value: "b" }, next: { completed: { node: "End" } } },
+      End: { kind: "end", handler: "core.value-end@1", in: { value: "b" }, out: { value: "r" } } } }, false);
+  await page.reload();
+  await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
+  if (!(await page.getByTestId("as-panel").isVisible())) await page.getByTestId("activity-agentstudio").click();
+  await page.getByTestId("as-store").selectOption(store);
+  await page.getByTestId("as-picker-project").selectOption({ label: "Blank" });
+  await components(view);
+  await view.locator('[data-testid="as-item"][data-kind="workflow"][data-name="Caller"]').click();
+  const d = designer(view);
+  const { cv } = d;
+  await expect(d.wf.getByTestId("as-title").first()).toHaveText("Caller");
+  // Other in a child tab, then back to the caller
+  await selectNode(cv, "C");
+  await cv.getByTestId("as-d-call-edit").click();
+  const otherTab = d.wf.locator(`[data-testid="as-wtab"][data-definition="${other}"][data-mode="edit"]`);
+  await expect(otherTab).toHaveAttribute("data-active", "true");
+  const root = d.wf.locator('[data-testid="as-wtab"][data-tab="root"]');
+  await root.getByTestId("as-wtab-go").click();
+  // the conversion is stored; the catalog that lists the child is held until the author is in Other's tab
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  let asked = 0;
+  await page.route(`**/api/v1/studio/stores/${store}/projects/*/catalog`, async (r) => { asked++; await held; await r.continue(); });
+  await selectNode(cv, "A");
+  const panel = cv.getByTestId("cmp-convert");
+  await panel.getByTestId("cmp-convert-name").fill("Late child");
+  const reply = page.waitForResponse((r) => r.url().endsWith("/convert") && r.request().method() === "POST");
+  await panel.getByTestId("cmp-convert-go").click();
+  const res = await (await reply).json();
+  await expect.poll(() => asked).toBeGreaterThan(0);
+  await otherTab.getByTestId("as-wtab-go").click();
+  await expect(otherTab).toHaveAttribute("data-active", "true");
+  release();
+  // the child's tab opens beside the others; the author stays in Other
+  const childTab = d.wf.locator(`[data-testid="as-wtab"][data-definition="${res.child.definition}"][data-mode="edit"]`);
+  await expect(childTab).toHaveCount(1);
+  await page.waitForTimeout(500);
+  await expect(otherTab).toHaveAttribute("data-active", "true");
+  await expect(childTab).toHaveAttribute("data-active", "false");
+  await page.unroute(`**/api/v1/studio/stores/${store}/projects/*/catalog`);
+  // shown from the strip: the child at its entry Agent, called from A
+  await childTab.getByTestId("as-wtab-go").click();
+  const child = d.wf.locator(`[data-testid="as-child-slot"][data-definition="${res.child.definition}"][data-mode="edit"] > [data-testid="as-workflow"]`);
+  await expect(child.getByTestId("as-title")).toHaveText("Late child");
+  await expect(child.getByTestId("ncv-node-inspector")).toHaveAttribute("data-node", "A");
+  await expect(child.getByTestId("as-child-bar")).toHaveAttribute("data-site", "A");
+  await expect(child.getByTestId("as-child-pin")).toHaveText("A pins r1 (the newest)");
+  expect(errs).toEqual([]);
+});
+
 test("Agent Studio composition: nodes marked on the canvas are extracted into a child workflow the caller calls, and the project is exported and imported as a new project", async ({ page }) => {
   test.setTimeout(180000);
   const { call, errs } = await login(page);

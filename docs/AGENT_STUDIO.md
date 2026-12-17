@@ -696,8 +696,14 @@ confirmed, and a run in another project asks before the project changes (`Projec
 navigation answered after a newer one (`live()` false) does nothing. Choosing another revision in the bar
 (`switchRevision`) asks first when the working copy is dirty. A hierarchy path (`then`) is dropped when its tab is
 left before it loads. A conversion (`onConverted`) opens the new child as an edit tab of the converted call, with
-the child's first node selected. When a tab's workflow leaves the catalog, the tab closes and its descendants that
-are still listed move under the nearest surviving tab (their caller bar then names no call). A rename (a new catalog name)
+the child's first node selected. A child whose catalog arrives after the author went to another tab opens without being shown (`Hub.open`
+`quiet`). When a tab's workflow leaves the catalog, the tab closes and its descendants that are still listed move
+under the nearest surviving tab, `detached` (the name of the caller that left): their old `site` named a call of
+that caller, so it is never looked up, focused or pinned in the new parent, even when a call there has the same
+name and calls the same child. Edit child or Open child from a call attaches the tab to that call again. Studio
+asks the same `leave` before anything that closes the project (the project and workspace pickers, Settings' workspace
+and principal changes, a new project, a project made by the Project Agent), after the task force check, and drops
+the navigation when a newer one came meanwhile. A rename (a new catalog name)
 relabels the tabs without loading any Designer again. The caller bar of a tab checks that its call site still
 names the tab's workflow: a rebound or removed call shows no pin and pins nothing. Closing a tab closes the tabs opened from it, after a confirmation when one has unsaved
 changes. Leaving a tab (Back, a caller in the trail, **Open…**) first stores its pending layout change (`settle`),
