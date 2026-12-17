@@ -1610,9 +1610,12 @@ profile (see **Runs** below). See
 
   Control routes and every other node are hidden. Values that Main flow hides, and nodes inside a folded Loop, are
   shown anyway; a Loop appears as one node. The bar above the graph counts what is shown, or says when the item has
-  no data connections. You can select, inspect and edit as usual, and zoom or pan; dragging and resizing are off.
-  Right-click another item there to switch to its flow. **← Back** (or Esc) returns to the view you had, with its
-  pan, zoom and selection. This view is temporary: it never changes the layout or the workflow.
+  no data connections. You can select and inspect, zoom and pan; positions and sizes are locked (no dragging, no
+  resize grip, no Width / Height fields). Right-click another item there to switch to its flow. **← Back** (or Esc)
+  returns to the view you had, with its pan, zoom and selection. Opening the menu does not scroll the canvas.
+  The view itself is temporary and never stored in the layout. Edits you make in the inspector while it is shown
+  (a name, a binding, a setting) are real edits of the workflow and are kept as usual. Switching between design and
+  a run replay, choosing another run, or reloading the workflow leaves the view.
 - **Replay run** (in the toolbar) draws a finished or running run on the revision it pinned, read-only. Choose the
   **Iteration** (and the **Loop**, when the graph has several). Each node shows whether it ran, was skipped or is
   pending, the route it took, and the exact value each port read in that iteration; a later value is never shown

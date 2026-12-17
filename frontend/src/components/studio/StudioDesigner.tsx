@@ -415,7 +415,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   const toggleDock = () => { if (dockOpen) setDockMax(false); setDockOpen(!dockOpen); };
   // a node or data node clicked on the canvas shows its inspector (unless the open tab works with the selection)
   toInspector.current = () => { if (!(dockOpen && KEEP_TAB.has(dock))) { setDock("inspector"); setDockOpen(true); } };
-  const pickOnCanvas = (set: (k: string | null) => void) => (k: string | null) => { set(k); if (k) toInspector.current(); };
+  const pickOnCanvas = (set: (k: string | null) => void) => (k: string | null, how?: { quiet?: boolean }) => { set(k); if (k && !how?.quiet) toInspector.current(); };
   // the store resolves the exact Skill revision the Agent revision of the frozen site pins (nothing newer)
   skill.current = (r: BoundSite) => void (async () => {
     const owner = r.workflow === item.definition ? st?.view.revisions.find((x) => x.number === r.revision)?.revision : undefined;

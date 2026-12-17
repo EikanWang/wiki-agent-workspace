@@ -113,3 +113,6 @@ span.ncv-input-state { color: var(--muted); }
   .ncv-palette { width: auto !important; flex-direction: row; flex-wrap: wrap; border-right: none; border-bottom: 1px solid var(--border); }
   .ncv-pal-top { position: static; margin: 0; padding: 0; width: 100%; border-bottom: none; }
 }
+/* a node's context menu: long nested names wrap, and the menu never runs off the viewport */
+.ncv-menu { max-width: min(360px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow: auto; }
+.ncv-menu > .muted, .ncv-menu button { overflow-wrap: anywhere; white-space: normal; }
