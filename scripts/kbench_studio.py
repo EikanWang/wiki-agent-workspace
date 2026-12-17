@@ -559,11 +559,18 @@ class Remote(Local):
         h = {"Origin": self.base, "Content-Type": "application/json", **({"X-CSRF-Token": self.csrf} if self.csrf else {})}
         req = urllib.request.Request(full, data=None if body is None else json.dumps(body).encode(), method=method,
                                      headers=h)
-        try:
-            with self.opener.open(req, timeout=120) as resp:
-                return json.loads(resp.read() or b"null")
-        except urllib.error.HTTPError as exc:
-            raise SystemExit(f"{method} {path}: {exc.code} {exc.read()[:1500].decode(errors='replace')}")
+        # a request with a requestId is idempotent: a timed-out one is sent again and answers with what was recorded
+        tries = 3 if isinstance(body, dict) and body.get("requestId") else 1
+        for n in range(tries):
+            try:
+                with self.opener.open(req, timeout=120) as resp:
+                    return json.loads(resp.read() or b"null")
+            except urllib.error.HTTPError as exc:
+                raise SystemExit(f"{method} {path}: {exc.code} {exc.read()[:1500].decode(errors='replace')}")
+            except (TimeoutError, urllib.error.URLError) as exc:
+                if n + 1 == tries:
+                    raise SystemExit(f"{method} {path}: {exc}")
+                print(f"  {method} {path}: {exc}; sending it again (requestId {body['requestId']})", file=sys.stderr)
 
     def install(self, packs: list[str]) -> None:
         self.call("POST", "/init", {})  # an initialized store is left as it is

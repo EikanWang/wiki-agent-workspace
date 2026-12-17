@@ -2271,7 +2271,9 @@ which close with Escape.
   machine steps and live agent turns on that machine over SSH; **Run here** removes the assignment. At launch,
   **runs on** picks another machine or this server for one run. If the machine cannot be reached, the run stops
   blocked (`machine_unavailable`); nothing runs on this server instead. The run shows **on *machine*** and
-  **On machine**: every command and agent turn it ran there, with its exit status and output. See
+  **On machine**: every command and agent turn it ran there, with its exit status and output. An answer you send
+  is recorded at once and the run goes on in the background (`running`), so a long machine step (a baseline or
+  profile run of minutes) does not hold the page; the command it runs shows under **On machine** while it runs. See
   [AGENT_STUDIO.md](AGENT_STUDIO.md#machines).
 - **Following a run.** The run shows its status, events, values and usage. A held run offers **step**,
   **continue** and **stop**. A Wait offers **Approve** / **Refuse** or an answer field; when the Wait expects a

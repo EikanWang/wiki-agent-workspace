@@ -115,7 +115,7 @@ def engine(ctx: AppContext) -> Engine:
     return eng
 
 
-def _spawn(ctx: AppContext, coro) -> None:
+def _spawn(ctx: AppContext, coro) -> asyncio.Task:
     tasks: set = ctx.extra.setdefault("workflow_tasks", set())
     t = asyncio.ensure_future(coro)
     tasks.add(t)
@@ -125,6 +125,7 @@ def _spawn(ctx: AppContext, coro) -> None:
         if not t.cancelled() and t.exception() is not None:
             log.warning("workflow driver failed: %r", t.exception())
     t.add_done_callback(done)
+    return t
 
 
 async def _drive(ctx: AppContext, rid: str) -> str:

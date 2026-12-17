@@ -1125,10 +1125,11 @@ class Engine:
 
     async def deliver_event(self, type_: str, payload: dict[str, Any], channel: str = "live", *,
                             account: str | None = None, delivery_id: str | None = None,
-                            at: float | None = None) -> dict[str, Any]:
+                            at: float | None = None, drive: bool = True) -> dict[str, Any]:
         """Store an authenticated delivery in the inbox (deduplicated by provider account and delivery id, or by
         content without one) and resume the wait it matches, if one is active; otherwise it stays for a wait that
-        registers later. Returns {"event", "duplicate", "resumed": [run ids], "status"}."""
+        registers later. Returns {"event", "duplicate", "resumed": [run ids], "status"}. `drive=False` leaves
+        driving the resumed runs (`drive_resumed`) to the caller."""
         spec = self._event_spec(type_)
         if spec is None:
             raise ValueError(f"unknown event type {type_!r}")
@@ -1146,7 +1147,7 @@ class Engine:
         resumed: list[str] = []
         for wid, rid, corr in waits:
             if self._matches(corr, payload):
-                await self._match_pending(rid)
+                await self._match_pending(rid, drive)
                 with self.db.read() as s:
                     e = s.get(WfEvent, eid)
                     if e is not None and e.status == "consumed":
@@ -1157,12 +1158,16 @@ class Engine:
             await self._acknowledge(spec, eid, payload)
         with self.db.read() as s:
             st = s.get(WfEvent, eid).status  # type: ignore[union-attr]
+        if drive:
+            await self.drive_resumed(resumed)
+        return {"event": eid, "duplicate": False, "resumed": resumed, "status": st}
+
+    async def drive_resumed(self, resumed: list[str]) -> None:
         for rid in resumed:
             await self.drive(rid)
             root = self.root_of(rid)
             if root != rid:  # a child invocation resumed: its callers continue with its return
                 await self.drive(root)
-        return {"event": eid, "duplicate": False, "resumed": resumed, "status": st}
 
     def _channel_of_run(self, run_id: str) -> str | None:
         with self.db.read() as s:
@@ -1256,13 +1261,14 @@ class Engine:
                 if self._matches(corr, json.loads(e.payload_json)) and (e.committed_at is None or e.committed_at <= w.deadline)]
             return w.id, out
 
-    async def _match_pending(self, run_id: str) -> bool:
+    async def _match_pending(self, run_id: str, drive: bool = True) -> bool:
         wid, events = self._eligible(run_id)
         for eid in events:
             if wid is None:
                 break
             if await self._resume(run_id, wid, eid):
-                await self.drive(run_id)
+                if drive:
+                    await self.drive(run_id)
                 return True
         return False
 

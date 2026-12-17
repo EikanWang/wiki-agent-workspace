@@ -49,6 +49,10 @@ if cmd == "list":
     for w in %(workloads)r:
         print(w, True, 3, 134217728 if w == "i32_16M" else 8000)
 elif cmd == "t-mem":
+    slow = Path(os.environ["KBTORCH_CACHE"]) / "SLOW"
+    if slow.exists():
+        import time
+        time.sleep(float(slow.read_text()))
     r, w = float(opt("--read-bytes")), float(opt("--write-bytes"))
     print("t-mem from the cached table")
     print(json.dumps({"bw_gbps": 400.8, "latency_us": 0.52, "t_mem_us": 0.52 + (r + w) / 400.8e3,
@@ -310,6 +314,49 @@ async def test_handoffs_carry_the_kernel_and_the_machine_measures_it(m_app, box)
     assert a["counterOutcome"] == "not-measured" and a["accepted"]
     calls = (await sync(c.call, "GET", f"/runs/{rid}/machine"))["calls"]
     assert any(x["label"] == "iter1/kernel.h" and x["node"] for x in calls)
+
+
+async def test_a_reply_answers_while_the_machine_job_it_unblocks_runs(m_app, box, monkeypatch):
+    """A reply is recorded and delivered, then the run is driven in the background: the request does not wait for
+    the machine job (t-mem here, minutes on a real machine), the run is `running` with the job in its machine trace
+    meanwhile, and a retried request (same requestId) runs nothing again."""
+    import time
+
+    from backend.app.studio import routes as sroutes
+
+    monkeypatch.setattr(sroutes, "REPLY_REST_SECONDS", 0.2)
+    api = await m_app()
+    c, made = await made_project(api, box, handoffs="handoff")
+    rid = await launch(c, made, box, case())
+    await settle(c, rid)
+    w = (await sync(c.waits, rid))[0]
+    assert w["node"] == "Bytes"
+    (Path(box["env"]).parent / "cache" / "SLOW").write_text("3")
+    body = {"wait": w["wait"], "requestId": "bytes-1",
+            "value": {"workload": "i32_16M", "bound": "memory", "bytesRead": BYTES, "bytesWritten": BYTES,
+                      "flops": 0, "peakGflops": 0, "evidence": "read and write once"}}
+    t0 = time.monotonic()
+    res = await api.post(f"{S}/stores/kb/runs/{rid}/replies", json=body)
+    assert res.status_code == 200 and time.monotonic() - t0 < 2.5, res.text
+    assert res.json()["state"] == "won" and res.json()["status"] == "running"
+    for _ in range(100):
+        calls = (await api.get(f"{S}/stores/kb/runs/{rid}/machine")).json()["calls"]
+        if any(x["label"] == "t-mem" for x in calls):
+            break
+        await asyncio.sleep(0.05)
+    assert [x["rc"] for x in calls if x["label"] == "t-mem"] == [None]  # running there now
+    assert (await api.get(f"{S}/stores/kb/runs/{rid}")).json()["status"] == "running"
+    again = await api.post(f"{S}/stores/kb/runs/{rid}/replies", json=body)
+    assert again.status_code == 200 and again.json()["replayed"] is True
+    (Path(box["env"]).parent / "cache" / "SLOW").unlink()
+    for _ in range(200):
+        if not any(x["rc"] is None for x in (await api.get(f"{S}/stores/kb/runs/{rid}/machine")).json()["calls"]):
+            if (await api.get(f"{S}/stores/kb/runs/{rid}")).json()["status"] != "running":
+                break
+        await asyncio.sleep(0.05)
+    calls = (await api.get(f"{S}/stores/kb/runs/{rid}/machine")).json()["calls"]
+    assert [x["rc"] for x in calls if x["label"] == "t-mem"] == [0]  # once
+    assert (await api.get(f"{S}/stores/kb/runs/{rid}")).json()["status"] == "waiting"  # at the next handoff
 
 
 def _reply(data: dict) -> str:

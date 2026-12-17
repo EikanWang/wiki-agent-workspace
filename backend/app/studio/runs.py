@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from typing import Any
+from typing import Any, Callable, Coroutine
 
 from sqlalchemy import func, select
 
@@ -482,18 +482,28 @@ def _grant(h: Any) -> str:
     return (h.config.get("grant") if h is not None else None) or "answer"
 
 
-async def reply(host: Host, actor: str, rid: str, body: dict[str, Any]) -> dict[str, Any]:
+async def reply(host: Host, actor: str, rid: str, body: dict[str, Any],
+                spawn: Callable[[Coroutine[Any, Any, str]], Any] | None = None) -> dict[str, Any]:
     """Answer a clarification or decide an approval. Each admitted reply is recorded once (by requestId); the first
     one delivered wins the wait, a later one is rejected without effect. The store reads and writes run in a worker
-    thread; only the engine's delivery and drive run on its event loop."""
+    thread; only the engine's delivery and drive run on its event loop. With `spawn` the run is driven by the
+    coroutine it is handed (a tracked background driver) and the reply answers once it is recorded and delivered: the steps it unblocks (a
+    machine job of minutes or hours) do not hold the request."""
     adm = await asyncio.to_thread(_admit_reply, host, actor, rid, body)
     if "replayed" in adm:
         return adm
     res = await host.engine.deliver_event(REPLY_EVENT, {**adm["corr"], "value": adm["value"],
-                                                        "replyId": adm["admission"], "actor": actor}, adm["channel"])
+                                                        "replyId": adm["admission"], "actor": actor}, adm["channel"],
+                                          drive=spawn is None)
     won = bool(res.get("resumed"))
     await asyncio.to_thread(_settle_reply, host, rid, adm, won)
-    await drive(host, rid)
+    if spawn is None:
+        await drive(host, rid)
+    else:
+        async def go() -> str:
+            await host.engine.drive_resumed(res.get("resumed") or [])
+            return await drive(host, rid)
+        spawn(go())
     return {"admission": adm["admission"], "state": "won" if won else "fenced",
             "status": await asyncio.to_thread(status_of, host, rid)}
 

@@ -643,7 +643,11 @@ timeoutSeconds}`, or `null` (this server). On a run with a machine:
   machine's. The CLI is not asked for a read-only sandbox, because the folder is the run's work area. Whether the
   CLI is logged in on the machine is the machine's affair: a turn that fails is recorded as failed;
 - every command and turn is recorded in `machine_call` (the command, folder, exit status, the tail of its output, the
-  times) and listed under **On machine** in the run view.
+  times) and listed under **On machine** in the run view; a command still running is listed without an exit status;
+- `POST …/runs/{run}/replies` records and delivers the reply, then drives the run in the background, like a launch:
+  it answers once the run rests or after 5 seconds with `status: running` (the machine job it unblocked goes on;
+  `?wait=true` waits for rest). A retry with the same `requestId` answers `replayed` with the recorded admission and
+  runs nothing again (the builder's client resends a timed-out request that has a `requestId`).
 
 ## Export and import
 

@@ -571,13 +571,17 @@ def create_plan(name: str, request: Request, body: dict[str, Any] = Body(default
 
 
 # --------------------------------------------------------------------------- runs
-def _after(ctx: AppContext, name: str, h: hostmod.Host, rid: str) -> None:
-    """Drive a run in the background on the workflow engine's task set; announce on the WAW event bus."""
+def _after(ctx: AppContext, name: str, h: hostmod.Host, rid: str, driver=None) -> asyncio.Task:
+    """Drive a run in the background on the workflow engine's task set (`driver`: the coroutine that drives it);
+    announce on the WAW event bus."""
     async def go() -> None:
-        status = await runs.drive(h, rid)
+        status = await (driver if driver is not None else runs.drive(h, rid))
         if ctx.events is not None:
             ctx.events.publish("global", {"type": "studio.run", "store": name, "run": rid, "status": status})
-    _spawn(ctx, go())
+    return _spawn(ctx, go())
+
+
+REPLY_REST_SECONDS = 5.0  # a reply answers once its run rests or after this long, the run still driven in the background
 
 
 @router.post("/stores/{name}/runs", status_code=201)
@@ -683,9 +687,20 @@ def run_waits(name: str, rid: str, request: Request, ctx: AppContext = Depends(r
 
 @router.post("/stores/{name}/runs/{rid}/replies")
 async def reply(name: str, rid: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
-                ctx: AppContext = Depends(require_auth_mutating)):
+                wait: bool = False, ctx: AppContext = Depends(require_auth_mutating)):
+    """Reply to a wait (`requestId` makes it idempotent: a retried request answers with the recorded admission and
+    runs nothing again). The run is driven in the background: the reply answers when the run rests or after
+    REPLY_REST_SECONDS with the run still `running` (a machine job of minutes or hours), its status, events and
+    machine trace readable meanwhile; `wait=true` drives it to rest before answering."""
     h, actor = await _host_actor(ctx, name, request)
-    return await runs.reply(h, actor, rid, body)
+    if wait:
+        return await runs.reply(h, actor, rid, body)
+    driver: list[asyncio.Task] = []
+    res = await runs.reply(h, actor, rid, body, lambda co: driver.append(_after(ctx, name, h, rid, co)))
+    if driver:
+        await asyncio.wait(driver, timeout=REPLY_REST_SECONDS)  # never cancels the driver
+        res["status"] = await asyncio.to_thread(runs.status_of, h, rid)
+    return res
 
 
 @router.post("/stores/{name}/runs/{rid}/commands")
