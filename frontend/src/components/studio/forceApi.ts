@@ -20,7 +20,12 @@ export interface Template {
   /** an absolute local Git checkout (workspace 'worktree' only) */
   repo?: string;
 }
+/** A Git checkout approved for a pool's tasks: a task naming it works in a worktree of `repo` at `revision`
+    (HEAD when absent) instead of its template's workspace. `commit` is what a mission froze it to (missions only). */
+export interface PoolTarget { id: string; repo: string; revision?: string; commit?: string }
 export interface Pool {
+  /** the approved Git checkouts (absent or empty: tasks of this pool name none) */
+  targets?: PoolTarget[];
   slotResources?: Record<string, ResourceOverride>;
   id: string; name: string; template: string; min: number; max: number; concurrency: number;
   /** the parent pool's id (absent: reports to the manager) */
@@ -47,7 +52,22 @@ export interface Spec {
   id: string; title: string; pool: string;
   /** an exact worker id `${pool}:${slot}` */
   worker?: string;
+  /** one of the pool's target ids: required when the pool has targets, absent otherwise */
+  target?: string;
   dependsOn: string[]; criteria: string;
+}
+/** The target a task of `pool` gets without choosing: the pool's only one. */
+export const autoTarget = (pool: Pick<Pool, "targets"> | undefined): string | undefined =>
+  pool?.targets?.length === 1 ? pool.targets[0].id : undefined;
+/** A task as it is sent or saved: the title trimmed, no empty worker or target. */
+export const cleanSpec = ({ worker, target, ...t }: Spec): Spec =>
+  ({ ...t, title: t.title.trim(), ...(worker ? { worker } : {}), ...(target ? { target } : {}) });
+/** Why `target` does not fit `pool` (null: it fits). */
+export function targetIssue(pool: Pick<Pool, "targets"> | undefined, target: string | undefined): string | null {
+  const list = pool?.targets ?? [];
+  if (!list.length) return target ? "This pool has no Git targets: choose none." : null;
+  if (!target) return "Choose the Git target this task works in.";
+  return list.some((t) => t.id === target) ? null : `"${target}" is not a Git target of the pool.`;
 }
 export type TaskStatus = "blocked" | "ready" | "running" | "waiting" | "submitted" | "failed" | "accepted" | "cancelled";
 export type Phase = "plan" | "update" | "summary" | "work";
@@ -90,7 +110,7 @@ export interface ForceProps {
 export const ACTIVE: ReadonlySet<MissionStatus> = new Set(["planning", "running", "paused", "attention", "summarizing"]);
 export const LIMITS = {
   name: 100, instructions: 8000, title: 4000, criteria: 4000, slots: 32, totalSlots: 64, depth: 6,
-  concurrency: 32, budget: 512, maxTasks: 128, maxAttempts: 5,
+  concurrency: 32, budget: 512, maxTasks: 128, maxAttempts: 5, targets: 16, forceTargets: 64, revision: 256,
 } as const;
 
 /** IDs the UI makes: letters, digits, '-' and '_', 1..64 (never ':' or '.'). */

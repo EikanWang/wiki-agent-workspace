@@ -3,7 +3,7 @@
    with other engineers) and the launch of a mission (the manager plans, or a hand-written task graph). Edits stay a
    local draft until Save; a newer saved catalog replaces the draft only while it has no edits of its own. */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { choiceLabel, ID_RULE as ID_RE, LIMITS, setForceDirty, type Catalog, type Choice, type Force, type ForceProps, type Pool, type Spec, type Template } from "./forceApi";
+import { autoTarget, choiceLabel, cleanSpec, ID_RULE as ID_RE, LIMITS, setForceDirty, targetIssue, type Catalog, type Choice, type Force, type ForceProps, type Pool, type PoolTarget, type Spec, type Template } from "./forceApi";
 import { Status, type Msg } from "./common";
 import { confirmAction } from "../Confirm";
 import "./ForceDesigner.css";
@@ -63,6 +63,13 @@ const subtreeHeight = (pools: Pool[], id: string): number => {
 };
 
 export const MAX_TEMPLATES = 200, MAX_FORCES = 100;
+/** A Git branch, tag or SHA as typed for a target (the server resolves it): no leading '-', no '..', no '.lock' end. */
+const REVISION_RE = /^(?!-)(?!.*\.\.)(?!.*\.lock$)[A-Za-z0-9_./@{}~^+-]{1,256}$/;
+/** A pool's targets as saved: trimmed, no empty revision, no frozen commit (missions only). */
+const cleanTargets = (l: PoolTarget[] | undefined): PoolTarget[] => (l ?? []).map(({ id, repo, revision }) =>
+  ({ id: id.trim(), repo: repo.trim(), ...(revision?.trim() ? { revision: revision.trim() } : {}) }));
+/** A pool's copy that shares no nested list with it (overrides, targets). */
+const copyPool = (p: Pool): Pool => ({ ...p, overrides: { ...(p.overrides ?? {}) }, ...(p.targets ? { targets: cleanTargets(p.targets) } : {}) });
 const intIn = (v: number, lo: number, hi: number) => Number.isInteger(v) && v >= lo && v <= hi;
 const nameIssue = (n: string) => (!n.trim() ? "Give it a name." : n.trim().length > LIMITS.name ? `At most ${LIMITS.name} characters.` : null);
 
@@ -123,6 +130,19 @@ export function validateDraft(d: Draft, c: Pick<Catalog, "roles" | "workflows" |
       else if (pool.reportsTo && !f.pools.some((x) => x.id === pool.reportsTo)) add(`${q}.reportsTo`, "It reports to a pool that is gone.");
       else if (depths[pool.id] === null) add(`${q}.reportsTo`, "The reporting lines loop.");
       else if ((depths[pool.id] ?? 0) > LIMITS.depth) add(`${q}.reportsTo`, `At most ${LIMITS.depth} levels below the manager.`);
+      const targets = pool.targets ?? [];
+      if (targets.length > LIMITS.targets) add(`${q}.targets`, `At most ${LIMITS.targets} Git targets (now ${targets.length}).`);
+      const seenTargets = new Set<string>();
+      targets.forEach((t, i) => {
+        const r = `${q}.targets.${i}`;
+        if (!ID_RE.test(t.id)) add(`${r}.id`, "The id may use letters, digits, - and _ (1–64).");
+        else if (seenTargets.has(t.id)) add(`${r}.id`, "Another target of this pool has this id.");
+        seenTargets.add(t.id);
+        if (!t.repo.trim().startsWith("/")) add(`${r}.repo`, "The absolute path of a local Git checkout.");
+        const rev = (t.revision ?? "").trim();
+        if (rev.length > LIMITS.revision) add(`${r}.revision`, `At most ${LIMITS.revision} characters.`);
+        else if (rev && !REVISION_RE.test(rev)) add(`${r}.revision`, "A branch, tag or commit SHA: letters, digits and _ . / @ { } ~ ^ + -, not starting with -, without .. and not ending in .lock.");
+      });
       for (const [slot, o] of Object.entries(pool.slotResources ?? {})) {
         const path = `${q}.slotResources.${slot}`;
         if (Number(slot) > pool.max) add(path, `Resources assigned beyond the pool's ${pool.max} slots.`);
@@ -137,6 +157,8 @@ export function validateDraft(d: Draft, c: Pick<Catalog, "roles" | "workflows" |
       }
     }
     if (total > LIMITS.totalSlots) add(`${p}.pools`, `At most ${LIMITS.totalSlots} slots in all (now ${total}).`);
+    const targets = f.pools.reduce((n, pool) => n + (pool.targets?.length ?? 0), 0);
+    if (targets > LIMITS.forceTargets) add(`${p}.pools`, `At most ${LIMITS.forceTargets} Git targets in all pools together (now ${targets}).`);
   }
   return out;
 }
@@ -159,6 +181,8 @@ export function validatePlan(tasks: Spec[], force: Force): Issue[] {
     const pool = force.pools.find((x) => x.id === t.pool);
     if (!pool) add(`${p}.pool`, "Choose a pool.");
     else if (t.worker && !slotIds(pool).includes(t.worker)) add(`${p}.worker`, "This worker is not a slot of the pool.");
+    const ti = pool && targetIssue(pool, t.target);
+    if (ti) add(`${p}.target`, ti);
   });
   tasks.forEach((t, i) => {
     for (const d of t.dependsOn) {
@@ -194,7 +218,8 @@ export function parsePlan(text: string): Spec[] {
     const deps = o.dependsOn === undefined ? [] : o.dependsOn;
     if (!Array.isArray(deps) || deps.some((d) => typeof d !== "string")) throw new Error(`${at}: "dependsOn" must be a list of task ids.`);
     const worker = o.worker === undefined || o.worker === "" ? "" : str("worker");
-    return { id: str("id"), title: str("title"), pool: str("pool"), criteria: str("criteria", true), dependsOn: deps as string[], ...(worker ? { worker } : {}) };
+    const target = o.target === undefined || o.target === "" ? "" : str("target");
+    return { id: str("id"), title: str("title"), pool: str("pool"), criteria: str("criteria", true), dependsOn: deps as string[], ...(worker ? { worker } : {}), ...(target ? { target } : {}) };
   });
 }
 
@@ -211,14 +236,15 @@ export function normalize(d: Draft): Draft {
     forces: d.forces.map((f) => ({
       ...f, name: f.name.trim(),
       pools: f.pools.map((p) => {
-        const { reportsTo, overrides, slotResources, ...rest } = p;
+        const { reportsTo, overrides, slotResources, targets, ...rest } = p;
+        const t = cleanTargets(targets);
         const slots: Record<string, ResourceOverride> = {};
         for (const [n, value] of Object.entries(slotResources ?? {})) {
           const normalized = normalizeOverride(value);
           if (normalized) slots[n] = normalized;
         }
         const o = Object.fromEntries(Object.entries(overrides ?? {}).filter(([, v]) => v && v !== p.template).sort(([a], [b]) => Number(a) - Number(b)));
-        return { ...rest, name: p.name.trim(), ...(reportsTo ? { reportsTo } : {}), ...(Object.keys(o).length ? { overrides: o } : {}), ...(Object.keys(slots).length ? { slotResources: slots } : {}) };
+        return { ...rest, name: p.name.trim(), ...(reportsTo ? { reportsTo } : {}), ...(Object.keys(o).length ? { overrides: o } : {}), ...(Object.keys(slots).length ? { slotResources: slots } : {}), ...(t.length ? { targets: t } : {}) };
       }),
     })),
   };
@@ -240,7 +266,7 @@ export function copyPools(pools: Pool[], parent: string | undefined, taken: Iter
     const inside = p.reportsTo && map.has(p.reportsTo);
     const reportsTo = inside ? map.get(p.reportsTo!) : parent;
     const { reportsTo: _r, ...rest } = p;
-    return { ...rest, id: map.get(p.id)!, overrides: { ...(p.overrides ?? {}) }, ...(reportsTo ? { reportsTo } : {}) };
+    return { ...copyPool(rest), id: map.get(p.id)!, ...(reportsTo ? { reportsTo } : {}) };
   });
 }
 
@@ -629,7 +655,7 @@ function Forces({ draft, catalog, issues, sel, setSel, selP, setSelP, updF, setF
   };
   const duplicate = (x: Force) => {
     const id = freshId("force", draft.forces.map((y) => y.id));
-    setForces((l) => [...l, { ...x, id, name: `${x.name} (copy)`.slice(0, LIMITS.name), version: 0, pools: x.pools.map((p) => ({ ...p, overrides: { ...(p.overrides ?? {}) } })) }]);
+    setForces((l) => [...l, { ...x, id, name: `${x.name} (copy)`.slice(0, LIMITS.name), version: 0, pools: x.pools.map(copyPool) }]);
     setSel(id);
   };
   const remove = (x: Force) => {
@@ -656,7 +682,7 @@ function Forces({ draft, catalog, issues, sel, setSel, selP, setSelP, updF, setF
   };
   const dupPool = (p: Pool) => {
     const id = slug(p.id, f.pools.map((q) => q.id));
-    upd((x) => ({ ...x, pools: [...x.pools, { ...p, id, name: `${p.name} (copy)`.slice(0, LIMITS.name), overrides: { ...(p.overrides ?? {}) } }] }));
+    upd((x) => ({ ...x, pools: [...x.pools, { ...copyPool(p), id, name: `${p.name} (copy)`.slice(0, LIMITS.name) }] }));
     setSelP(id);
   };
   const removePool = (p: Pool) => {
@@ -884,6 +910,10 @@ function PoolForm({ draft, sources, force, pool, index, templates, issues, updPo
         <label className="tf-field"><span>Slots</span><Num value={pool.max} onChange={(v) => set({ max: v })} min={1} max={LIMITS.slots} label="Slots" test="tf-pool-max" /><Err list={issues} path={`${q}.max`} /></label>
         <label className="tf-field"><span>At once</span><Num value={pool.concurrency} onChange={(v) => set({ concurrency: v })} min={1} max={pool.max} label="Working at once" test="tf-pool-concurrency" /><Err list={issues} path={`${q}.concurrency`} /></label>
       </div>
+      <TargetsEditor pool={pool} path={q} issues={issues} set={(targets) => updPool(pool.id, (p) => {
+        const { targets: _t, ...rest } = p;
+        return targets.length ? { ...rest, targets } : rest;
+      })} />
       <p className="small muted">Slots are filled when there is work for them. Give a slot another worker template to mix roles or workflows in one pool.</p>
       <div className="tf-overrides" data-testid="tf-overrides">
         {Array.from({ length: slotCount }, (_, i) => (
@@ -924,7 +954,36 @@ function PoolForm({ draft, sources, force, pool, index, templates, issues, updPo
   );
 }
 
-const emptySpec = (id: string, pool: string): Spec => ({ id, title: "", pool, dependsOn: [], criteria: "" });
+/** The Git checkouts a pool's tasks may work in. With any, every task of the pool names one (the only one is chosen
+    by itself) and works in a worktree of it instead of its template's workspace. */
+function TargetsEditor({ pool, path, issues, set }: { pool: Pool; path: string; issues: Issue[]; set: (targets: PoolTarget[]) => void }) {
+  const list = pool.targets ?? [];
+  const upd = (i: number, patch: Partial<PoolTarget>) => set(list.map((t, n) => (n === i ? { ...t, ...patch } : t)));
+  const add = () => set([...list, { id: slug("repo", list.map((t) => t.id), "repo"), repo: "" }]);
+  return (
+    <fieldset className="tf-field tf-targets" data-testid="tf-targets">
+      <legend>Git targets <span className="small muted">({list.length}/{LIMITS.targets})</span></legend>
+      <span className="small muted">{list.length
+        ? "Each task of this pool names one of these local checkouts and works in a Git worktree of it, on its own branch, instead of the template's workspace. With only one, tasks get it by themselves."
+        : "None: tasks work in their template's workspace. Add the local Git checkouts this pool may change to have each task work in a worktree of one."}</span>
+      {list.map((t, i) => (
+        <div key={i} className="tf-row tf-target" data-testid="tf-target" data-index={i}>
+          <label className="tf-field"><span>Id</span><input value={t.id} maxLength={64} size={12} onChange={(e) => upd(i, { id: e.target.value })} aria-label={`Target ${i + 1} id`} data-testid="tf-target-id" /><Err list={issues} path={`${path}.targets.${i}.id`} /></label>
+          <label className="tf-field grow"><span>Checkout (absolute path)</span><input value={t.repo} onChange={(e) => upd(i, { repo: e.target.value })} placeholder="/home/me/src/project" aria-label={`Target ${i + 1} checkout`} data-testid="tf-target-repo" /><Err list={issues} path={`${path}.targets.${i}.repo`} /></label>
+          <label className="tf-field"><span>Branch, tag or SHA</span><input value={t.revision ?? ""} maxLength={LIMITS.revision} size={14} onChange={(e) => upd(i, { revision: e.target.value })} placeholder="HEAD" aria-label={`Target ${i + 1} revision`} data-testid="tf-target-revision" /><Err list={issues} path={`${path}.targets.${i}.revision`} /></label>
+          <button type="button" className="btn small danger" onClick={() => set(list.filter((_, n) => n !== i))} aria-label={`Remove target ${t.id || i + 1}`} data-testid="tf-target-remove">✕</button>
+        </div>
+      ))}
+      <Err list={issues} path={`${path}.targets`} />
+      <div className="tf-row"><button type="button" className="btn small" onClick={add} disabled={list.length >= LIMITS.targets} data-testid="tf-target-add">+ Git target</button></div>
+    </fieldset>
+  );
+}
+
+const emptySpec = (id: string, pool: Pool | undefined): Spec => {
+  const target = autoTarget(pool);
+  return { id, title: "", pool: pool?.id ?? "", dependsOn: [], criteria: "", ...(target ? { target } : {}) };
+};
 
 /** Whether a force's saved version differs from the draft (itself or a template it uses): a mission would not run
     what the designer shows. A force only in the draft is unsaved too. */
@@ -987,7 +1046,7 @@ function Launch({ catalog, draft, missions, disabled, initial, openMission, save
   const chooseManual = () => {
     setMode("manual");
     if (tasks.length) return;
-    const first = [emptySpec("task-1", force?.pools[0]?.id ?? "")];
+    const first = [emptySpec("task-1", force?.pools[0])];
     setTasks(first); setAuto(canonical(first));
   };
   const applyJson = () => {
@@ -997,7 +1056,7 @@ function Launch({ catalog, draft, missions, disabled, initial, openMission, save
   const go = async () => {
     if (!force || !ok) return;
     const sent = now.current;
-    const launched = await onLaunch(force.id, objective.trim(), mode === "manual" ? tasks.map(({ worker, ...t }) => ({ ...t, title: t.title.trim(), ...(worker ? { worker } : {}) })) : undefined);
+    const launched = await onLaunch(force.id, objective.trim(), mode === "manual" ? tasks.map(cleanSpec) : undefined);
     if (!launched) return;
     // cleared only when it is still what was launched: edits made while it was on its way stay (still unsaved work)
     const c = now.current;
@@ -1084,12 +1143,24 @@ function Launch({ catalog, draft, missions, disabled, initial, openMission, save
   );
 }
 
+/** The Git target of a task of `pool` ('' for none: only while the pool has none, or before one is chosen). */
+export function TargetSelect({ pool, value, onChange, test }: { pool: Pick<Pool, "targets"> | undefined; value: string | undefined; onChange: (v: string | undefined) => void; test: string }) {
+  const list = pool?.targets ?? [];
+  return (
+    <select value={value ?? ""} onChange={(e) => onChange(e.target.value || undefined)} aria-label="Git target" data-testid={test}>
+      <option value="">{list.length ? "choose…" : "none"}</option>
+      {value && !list.some((x) => x.id === value) && <option value={value}>{value} (not a target of the pool)</option>}
+      {list.map((x) => <option key={x.id} value={x.id}>{`${x.id} · ${x.repo}${x.revision ? ` @ ${x.revision}` : ""}`}</option>)}
+    </select>
+  );
+}
+
 /** Manual launches and agent proposals use the same editable task graph. */
 export function PlanEditor({ force, tasks, onChange, issues: planIssues = validatePlan(tasks, force), tools, children }: {
   force: Force; tasks: Spec[]; onChange: (next: Spec[]) => void; issues?: Issue[]; tools?: React.ReactNode; children?: React.ReactNode;
 }) {
   const updTask = (i: number, patch: Partial<Spec>) => onChange(tasks.map((t, n) => n === i ? { ...t, ...patch } : t));
-  const addTask = () => onChange([...tasks, emptySpec(slug(`task-${tasks.length + 1}`, tasks.map((t) => t.id), "task"), force.pools[0]?.id ?? "")]);
+  const addTask = () => onChange([...tasks, emptySpec(slug(`task-${tasks.length + 1}`, tasks.map((t) => t.id), "task"), force.pools[0])]);
   const removeTask = (i: number) => {
     const gone = tasks[i].id;
     onChange(tasks.filter((_, n) => n !== i).map((t) => ({ ...t, dependsOn: t.dependsOn.filter((d) => d !== gone) })));
@@ -1116,7 +1187,7 @@ export function PlanEditor({ force, tasks, onChange, issues: planIssues = valida
                     <div className="tf-row">
                       <label className="tf-field"><span>Id</span><IdInput value={t.id} taken={(id) => tasks.some((x, n) => n !== i && x.id === id)} onCommit={(id) => renameTask(i, id)} what="task" test="tf-plan-id" /><Err list={planIssues} path={`tasks.${i}.id`} /></label>
                       <label className="tf-field"><span>Pool</span>
-                        <select value={t.pool} onChange={(e) => updTask(i, { pool: e.target.value, worker: undefined })} data-testid="tf-plan-pool">
+                        <select value={t.pool} onChange={(e) => updTask(i, { pool: e.target.value, worker: undefined, target: autoTarget(force.pools.find((p) => p.id === e.target.value)) })} data-testid="tf-plan-pool">
                           <option value="">choose…</option>
                           {force.pools.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                         </select>
@@ -1129,6 +1200,12 @@ export function PlanEditor({ force, tasks, onChange, issues: planIssues = valida
                         </select>
                         <Err list={planIssues} path={`tasks.${i}.worker`} />
                       </label>
+                      {(pool?.targets?.length || t.target) && (
+                        <label className="tf-field"><span>Git target</span>
+                          <TargetSelect pool={pool} value={t.target} onChange={(v) => updTask(i, { target: v })} test="tf-plan-target" />
+                          <Err list={planIssues} path={`tasks.${i}.target`} />
+                        </label>
+                      )}
                       <button type="button" className="btn small danger tf-task-remove" onClick={() => removeTask(i)} aria-label={`Remove task ${t.id}`} data-testid="tf-plan-remove">✕</button>
                     </div>
                     <label className="tf-field"><span>What to do</span><textarea rows={2} value={t.title} maxLength={LIMITS.title} onChange={(e) => updTask(i, { title: e.target.value })} data-testid="tf-plan-title" /><Err list={planIssues} path={`tasks.${i}.title`} /></label>

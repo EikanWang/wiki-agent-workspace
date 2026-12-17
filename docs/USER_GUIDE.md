@@ -2712,7 +2712,7 @@ revision and save the team. Existing missions keep their original revisions.
    freeze a workflow with a Text input named `task`, `question` or `objective`, optionally `evidence` (Text),
    and a Text End. Connect the input to the agent that should receive the assignment. The workflow can call other
    workflows. Its internal agents keep their models, skills, policies and tools.
-2. Make a template for each combination of role, workflow, instructions and working folder. Use **Duplicate** to
+2. Make a template for each combination of role, workflow and instructions. Use **Duplicate** to
    pair the same Grade 6 role with development and investigation workflows. Give the manager a template
    whose workflow can plan and summarize. [Manager replies](AGENT_STUDIO.md#task-forces) shows the expected format.
 3. Create a force, select the manager and add a development pool. Set **Slots**, **Always staffed** and **At once**
@@ -2728,6 +2728,21 @@ revision and save the team. Existing missions keep their original revisions.
    keeps the saved settings and revision ids from launch. You can revise the design for the next mission.
    Switching to manager planning keeps your manual task graph in the form for later. **Discard this launch**
    clears the form. Save the design and finish or copy any draft work before closing the browser.
+
+**Use one pool for several repositories.** For example, give a pool two slots with the same *Kernel engineer*
+template. In the pool settings add two repository targets: `pytorch` pointing to `/project/pytorch` and
+`xpu-ops` pointing to `/project/torch-xpu-ops`. Choose a branch, tag or commit for each, or leave the revision
+empty to use the checkout's `HEAD`. Save the team. Both checkouts must already exist on the server.
+
+Assign the copy task to `pytorch` and the softmax task to `xpu-ops`. Leave worker selection automatic so either
+engineer can take either task. A pool with one target selects it automatically. With several, choose one per
+task or let the manager select from the saved IDs. To work on two revisions of the same checkout, give each
+revision its own target ID.
+
+At launch, Studio records the commit for every target, even for tasks added later. Each task starts in its own
+Git worktree at that commit, overriding the template's working folder. Retries and revisions keep the worktree
+even if another slot in that pool takes over. To change repositories, add a new task. Keep machine-based testing
+in a separate pool: these worktrees are local. Pools without targets keep their template workspace settings.
 
 **Give each role its own resources.** In **Task Forces → Designer → Worker templates**, select a template.
 Set the default resources for its frozen role revision. All templates in this project using that revision
@@ -2760,9 +2775,10 @@ keys out of descriptions, references and attached files. An assignment does not 
 workflow or host CLI already has.
 
 **Working folders.** Scratch gives each attempt a separate folder. Shared lets workers exchange files in the
-same mission; coordinate concurrent writes. For local code changes, choose Git worktree and enter the absolute
-path of the checkout. Each task gets its own branch, `waw-force/<mission>/<task>`, starting from the checkout's
-HEAD. Retries in the same repository reuse that task's worktree, including unfinished edits. Leave the branch
+same mission; coordinate concurrent writes. For local code changes, configure pool targets or choose Git worktree
+on the template and enter the absolute path of the checkout. Each task gets its own branch,
+`waw-force/<mission>/<task>`, starting from the target's launch commit or, for a template checkout, its HEAD at
+dispatch. Retries in the same repository reuse that task's worktree, including unfinished edits. Leave the branch
 checked out until the task finishes. Local folders stay under `<state_dir>/task-forces/` after a mission ends.
 Open the attempt to find the exact path. Review and integrate changes yourself before removing a worktree.
 The folder sets the agent's starting directory; provider permissions still govern what it can do. A workflow

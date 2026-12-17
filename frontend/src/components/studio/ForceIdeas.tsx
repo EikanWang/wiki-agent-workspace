@@ -13,7 +13,7 @@ import { confirmAction } from "../Confirm";
 import { requestId, sget, spost } from "../agentStudioApi";
 import AgentCliChoice, { answeringWith, type CliChoice } from "./AgentCliChoice";
 import { cap, errText } from "./common";
-import { STALE_GENERATION, setForceDirty, type Catalog, type Force, type Spec } from "./forceApi";
+import { STALE_GENERATION, cleanSpec, setForceDirty, type Catalog, type Force, type Spec } from "./forceApi";
 import { PlanEditor, canonical, validatePlan } from "./ForceDesigner";
 import "./ForceIdeas.css";
 
@@ -46,7 +46,7 @@ type Busy = null | "start" | "discuss" | "plan" | "save" | "launch" | "load" | "
 const keyOfSnap = (s: Snap) => canonical({ objective: s.objective, tasks: s.tasks });
 const sameAs = (e: Snap, d: Snap) => keyOfSnap(e) === keyOfSnap(d);
 const snapOf = (d: IdeaDraft): Snap => ({ objective: d.objective, tasks: d.tasks });
-const cleanTasks = (tasks: Spec[]): Spec[] => tasks.map(({ worker, ...t }) => ({ ...t, title: t.title.trim(), ...(worker ? { worker } : {}) }));
+const cleanTasks = (tasks: Spec[]): Spec[] => tasks.map(cleanSpec);
 const rowOf = (t: Thread): Row => ({ id: t.id, title: t.title, forceId: t.forceId, provider: t.provider, model: t.model, variant: t.variant, updated: t.updated });
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 /** Refusals after which the conversation is read again (edits stay); only stale_version is a version conflict, the
@@ -664,7 +664,7 @@ function TaskView({ tasks, force }: { tasks: Spec[]; force: Force | null }) {
   return (
     <ol className="fidea-tasks" data-testid="fi-idea-tasks-view">
       {tasks.map((t, i) => <li key={`${i}:${t.id}`} data-testid="fi-idea-task-view" data-id={t.id}>
-        <div><code className="small">{t.id}</code> <span className="small muted">· {poolName(t.pool)}{t.worker ? ` · ${t.worker}` : ""}{t.dependsOn.length ? ` · after ${t.dependsOn.join(", ")}` : ""}</span></div>
+        <div><code className="small">{t.id}</code> <span className="small muted">· {poolName(t.pool)}{t.worker ? ` · ${t.worker}` : ""}{t.target ? ` · in ${t.target}` : ""}{t.dependsOn.length ? ` · after ${t.dependsOn.join(", ")}` : ""}</span></div>
         <div className="fidea-pre">{t.title}</div>
         {t.criteria && <div className="small muted fidea-pre">Done when: {t.criteria}</div>}
       </li>)}

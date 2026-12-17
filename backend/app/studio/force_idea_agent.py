@@ -35,7 +35,7 @@ REPLY_LIMIT = fm.REPLY_LIMIT
 REPAIRS = discussion.REPAIRS
 HISTORY = discussion.HISTORY
 OBJECTIVE_LIMIT = fm.OBJECTIVE_LIMIT
-SPEC_KEYS = ("id", "title", "pool", "worker", "dependsOn", "criteria")
+SPEC_KEYS = ("id", "title", "pool", "worker", "target", "dependsOn", "criteria")
 
 EXAMPLE = {"text": "Two missions: the change itself, then its rollout.", "drafts": [
     {"objective": "Add CSV export to the report page: a button that downloads the visible rows with their headers.",
@@ -114,7 +114,8 @@ WORKSPACE_USE = {
     "scratch": "a fresh empty folder for each attempt: no project files or repository; the result is its text answer",
     "shared": "a folder shared by every worker of the mission (files persist between tasks; others may change them "
               "concurrently)",
-    "worktree": "a dedicated Git worktree of the named repository: the worker can read and change the code there",
+    "worktree": "a dedicated Git worktree of the named repository (or, in a pool with targets, of the task's "
+                "target): the worker can read and change the code there",
 }
 
 
@@ -137,6 +138,11 @@ def _workspaces(m: dict) -> tuple[str, str]:
     templates = {t.get("id"): t for t in fm._snapshot(m).get("templates") or [] if isinstance(t, dict)}
     lines, used = [], set()
     for p in fm._force(m).get("pools") or []:
+        if fm._targets(p):  # every slot works in a worktree of its task's target, whatever its template says
+            used.add("worktree")
+            lines.append(f"- `{p['id']}`: 1" + (f"-{p.get('max')}" if int(p.get("max") or 1) > 1 else "")
+                         + " worktree of the task's target")
+            continue
         runs: list[list[Any]] = []
         for n in range(1, int(p.get("max") or 1) + 1):
             ws = _workspace_of(templates, slot_template(p, n))
@@ -181,6 +187,7 @@ def _task_line(t: Any) -> str:
         return "  - (unreadable task)"
     deps = [str(d) for d in t.get("dependsOn") or []]
     return (f"  - `{t.get('id')}` pool `{t.get('pool')}`" + (f" worker `{t['worker']}`" if t.get("worker") else "")
+            + (f" target `{t['target']}`" if t.get("target") else "")
             + (f" after {', '.join(deps)}" if deps else "") + f": {fm.clip(t.get('title'), 600)}"
             + (f" — criteria: {fm.clip(t['criteria'], 400)}" if t.get("criteria") else ""))
 
@@ -228,7 +235,8 @@ def _job(action: str, force: dict, room: int, launched: int) -> str:
             "Rules: `objective` is 1 to 16000 characters; each draft has 1 to "
             f"{force.get('maxTasks', 1)} tasks; a task `id` is 1-64 letters, digits, '-' or '_', unique within its "
             "draft; `pool` is a pool id of the team; `worker` is optional (an exact worker `<pool>:<n>` of that "
-            "pool, to pick its template); `dependsOn` lists ids of tasks of the same draft and has no cycle; `title` "
+            "pool, to pick its template); `target` is a target id of that pool, required when the pool lists several "
+            "targets (its only target is the default) and not allowed when it lists none; `dependsOn` lists ids of tasks of the same draft and has no cycle; `title` "
             "says exactly what to do and `criteria` how to verify it (each at most 4000 characters).")
 
 
@@ -245,7 +253,8 @@ def build_prompt(thread: dict, catalog: dict, force: dict, action: str, text: st
         {"text": f"You advise the user on the missions of the task force \"{force.get('name', '')}\" of their "
                  "project: what to ask the team to do and, when asked, mission drafts the user can launch."},
         {"text": SAFETY},
-        {"head": "THE TEAM (pools of worker slots; a task goes to a pool, optionally to one exact worker)",
+        {"head": "THE TEAM (pools of worker slots; a task goes to a pool, optionally to one exact worker, and to one of "
+                 "the pool's repository targets when it lists them)",
          "items": _team(m), "prio": 3, "detail": 20, "excerpt": 40},
         {"head": "WHERE EACH WORKER WORKS (pool: slot numbers and their workspace, by the template of the slot)",
          "text": places},

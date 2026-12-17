@@ -5,6 +5,12 @@ takes one Text input (`task`, `question` or `objective`, optionally `evidence`) 
 same shape a discussion answerer has (`discussions.py`). A force arranges pools of worker slots under a manager
 template. The library is saved whole, checked against the generation the client read; a launch takes an independent
 snapshot of one force and the templates it uses, its pins checked again.
+
+A pool may name up to MAX_TARGETS `targets` {id, repo, revision?}: local Git checkouts (top folder, absolute path)
+and a branch, tag or commit in each (HEAD by default), checked when saved. The library keeps them as given and never
+holds a commit; a launch snapshot freezes `repo` as the canonical checkout path (symlinks resolved, first) and adds
+`commit`, the SHA the revision names then in that checkout. A pool with targets runs on this server only: none of
+its slots may bind a machine resource or use a workflow assigned to a machine.
 """
 
 from __future__ import annotations
@@ -27,7 +33,9 @@ ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 SLOT = re.compile(r"[1-9][0-9]{0,1}")
 MAX_NAME, MAX_INSTRUCTIONS = 100, 8000
 MAX_TEMPLATES, MAX_FORCES, MAX_POOLS = 200, 100, 64
-MAX_POOL, MAX_SLOTS, MAX_DEPTH = 32, 64, 6
+MAX_POOL, MAX_SLOTS, MAX_DEPTH, MAX_TARGETS = 32, 64, 6, 16
+MAX_FORCE_TARGETS = 64  # the planner and idea agent keep all selectable IDs in their bounded briefs
+REVISION = re.compile(r"[A-Za-z0-9_./@{}~^+-]{1,256}")
 LIMITS = {"concurrency": (1, 32), "budget": (1, service.MAX_BUDGET), "maxTasks": (1, 128), "maxAttempts": (1, 5)}
 
 
@@ -126,18 +134,24 @@ def _list(v: Any, where: str, limit: int) -> list[Any]:
     return v
 
 
-def _repo(v: Any, where: str) -> str:
+def _repo_path(v: Any, where: str) -> str:
     if not (isinstance(v, str) and v.startswith("/") and "\0" not in v and len(v) <= 1024
             and os.path.normpath(v) == v):
         raise bad("repo is the absolute path of a local Git checkout", "invalid_repo", location=where)
-    from .force_runner import _checkout, _git  # the checks a worktree launch makes
+    return v
+
+
+def _repo(v: Any, where: str, *, require_head: bool = True) -> str:
+    from .force_runner import _checkout, _git
+    _repo_path(v, where)
     try:
-        _checkout(v)
-        _git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], v)
+        repo = _checkout(v)
+        if require_head:
+            _git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], repo)
     except ApiError as exc:
         raise rejected(f"{v} is not the top folder of a local Git checkout with a commit ({exc.message})",
                        "repo_not_git", location=where) from None
-    return v
+    return str(repo)
 
 
 def _ref(v: Any, where: str, templates: Any) -> str:
@@ -196,7 +210,61 @@ def _pool(p: Any, at: str, templates: set[str]) -> dict[str, Any]:
         slots = fr.slot_resources(p["slotResources"], f"{at}.slotResources", out["max"])
         if slots:
             out["slotResources"] = slots
+    if p.get("targets") is not None:
+        targets = [_target(t, f"{at}.targets.{i}")
+                   for i, t in enumerate(_list(p["targets"], f"{at}.targets", MAX_TARGETS))]
+        if len({t["id"] for t in targets}) != len(targets):
+            raise rejected("target ids are unique within a pool", "duplicate_id", location=f"{at}.targets")
+        if targets:
+            out["targets"] = targets
     return out
+
+
+def _target(t: Any, at: str) -> dict[str, Any]:
+    """A pool target {id, repo, revision?} as the library keeps it: the commit is resolved at launch only."""
+    if not isinstance(t, dict):
+        raise bad(f"{at} is an object", location=at)
+    if set(t) - {"id", "repo", "revision"}:
+        raise bad(f"{at} has only id, repo and revision (the commit is resolved at launch)", location=at)
+    out = {"id": _id(t.get("id"), f"{at}.id")}
+    out["repo"] = _repo_path(t.get("repo"), f"{at}.repo")
+    if t.get("revision") is not None:
+        rev = t["revision"]
+        if not (isinstance(rev, str) and REVISION.fullmatch(rev) and not rev.startswith("-") and ".." not in rev
+                and not rev.endswith(".lock")):
+            raise bad(f"{at}.revision is a branch, tag or commit of the checkout", "invalid_revision",
+                      location=f"{at}.revision")
+        out["revision"] = rev
+    return out
+
+
+def _commit(t: dict[str, Any], at: str) -> tuple[str, str]:
+    """The canonical checkout path of target `t` (symlinks resolved, first) and the commit its revision (HEAD by
+    default) names now in that checkout."""
+    from .force_runner import _git
+
+    repo = _repo(t["repo"], f"{at}.repo", require_head=False)
+    rev = t.get("revision", "HEAD")
+    try:
+        sha = _git(["rev-parse", "--verify", "--quiet", "--end-of-options", f"{rev}^{{commit}}"], repo)
+    except ApiError:
+        sha = ""
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha):
+        raise rejected(f"{rev} is not a commit of {repo}", "revision_unknown", location=f"{at}.revision")
+    return repo, sha
+
+
+def _check_targets(db, lib: dict[str, Any], by_id: dict[str, dict[str, Any]], force: dict[str, Any],
+                   at: str) -> None:
+    """A pool with targets runs every slot on this server: no machine resource, no workflow assigned to a machine."""
+    for i, p in enumerate(force["pools"]):
+        if not p.get("targets"):
+            continue
+        for n in range(1, p["max"] + 1):
+            t = by_id[p.get("overrides", {}).get(str(n), p["template"])]
+            if _on_machine(db, t["workflow"]) or any(r.get("machine") for r in fr.effective(lib, t, p, n)):
+                raise rejected(f"{p['name']}: a pool with targets works on this server only, but slot {n} runs on "
+                               "a machine", "target_remote", location=f"{at}.pools.{i}.targets")
 
 
 def _force(f: Any, at: str, templates: dict[str, dict[str, Any]]) -> dict[str, Any]:
@@ -216,6 +284,9 @@ def _force(f: Any, at: str, templates: dict[str, dict[str, Any]]) -> dict[str, A
     by_id = {p["id"]: p for p in pools}
     if len(by_id) != len(pools):
         raise rejected("pool ids are unique within a force", "duplicate_id", location=f"{at}.pools")
+    if sum(len(p.get("targets", [])) for p in pools) > MAX_FORCE_TARGETS:
+        raise rejected(f"a force has at most {MAX_FORCE_TARGETS} repository targets", "too_many_targets",
+                       location=f"{at}.pools")
     if sum(p["max"] for p in pools) > MAX_SLOTS:
         raise rejected(f"a force has at most {MAX_SLOTS} worker slots", "too_many_slots", location=f"{at}.pools")
     for i, p in enumerate(pools):
@@ -254,7 +325,8 @@ def _library(body: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str,
     return templates, forces
 
 
-def _check_pins(db, t: dict[str, Any], at: str, roles: set[str], workflows: set[str]) -> None:
+def _check_pins(db, t: dict[str, Any], at: str, roles: set[str], workflows: set[str], *,
+                check_repo: bool = True) -> None:
     if t["role"] not in roles:
         raise rejected(f"{t['name']}: the role is not a Role revision of this project", "role_unavailable",
                        location=f"{at}.role")
@@ -264,7 +336,7 @@ def _check_pins(db, t: dict[str, Any], at: str, roles: set[str], workflows: set[
     if t["workspace"] != "scratch" and _on_machine(db, t["workflow"]):
         raise rejected(f"{t['name']}: a workflow assigned to a machine works in a scratch folder only",
                        "machine_workspace", location=f"{at}.workspace")
-    if t["workspace"] == "worktree":
+    if check_repo and t["workspace"] == "worktree":
         _repo(t.get("repo"), f"{at}.repo")
 
 
@@ -359,6 +431,16 @@ def save(db, actor: str, project: str, body: Any) -> dict[str, Any]:
             got = _worker_refs(lib, after, f, f"forces.{i}")
             if {**f, "version": 0} != {**old.get(f["id"], {}), "version": 0}:
                 refs += got
+            _check_targets(db, lib, after, f, f"forces.{i}")
+            known = {(p["id"], canonical(t)) for p in old.get(f["id"], {}).get("pools", [])
+                     for t in p.get("targets", [])}
+            for j, p in enumerate(f["pools"]):
+                for k, t in enumerate(p.get("targets", [])):
+                    if (p["id"], canonical(t)) in known:  # an unchanged target is resolved again at launch
+                        continue
+                    if actor != service.OWNER:
+                        raise forbidden("only the owner sets a pool's target repositories")
+                    _commit(t, f"forces.{i}.pools.{j}.targets.{k}")
         _check_sources(refs, source_bodies)
 
         def content(f, lib, by_role):  # a force with the templates it uses and their roles' resources: what a launch pins
@@ -400,16 +482,22 @@ def snapshot(db, actor: str, project: str, force_id: Any, generation: Any) -> di
     roles, workflows, titles = _choices(db, actor, project)
     role_ids, wf_ids = {r["revision"] for r in roles}, {w["revision"] for w in workflows}
     templates = []
+    fallback = {p.get("overrides", {}).get(str(n), p["template"])
+                for p in force["pools"] if not p.get("targets") for n in range(1, p["max"] + 1)}
     for tid in _used(force):
         t = by_id.get(tid)
         if t is None:
             raise rejected(f"{force['name']} uses a template that is no longer in the library", "unknown_template")
-        _check_pins(db, t, f"templates.{tid}", role_ids, wf_ids)
+        _check_pins(db, t, f"templates.{tid}", role_ids, wf_ids, check_repo=tid in fallback)
         templates.append(t)
     role_res = {t["role"]: stored["roleResources"][t["role"]] for t in templates if t["role"] in stored["roleResources"]}
     lib, used = {"roleResources": role_res}, {t["id"]: t for t in templates}
     refs = _worker_refs(lib, used, force, "force", launching=True)
     if refs:
         _check_sources(refs, _sources(db, actor, project)[1])
+    _check_targets(db, lib, used, force, "force")
+    for i, p in enumerate(force["pools"]):
+        for k, t in enumerate(p.get("targets", [])):
+            t["repo"], t["commit"] = _commit(t, f"force.pools.{i}.targets.{k}")
     return copy.deepcopy({"force": force, "templates": templates, "roleResources": role_res,
                           "roleNames": {t["role"]: titles[t["role"]] for t in templates}})

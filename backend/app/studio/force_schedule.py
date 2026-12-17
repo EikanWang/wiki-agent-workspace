@@ -113,6 +113,17 @@ def slot_template(pool: dict, n: int) -> str:
     return (pool.get("overrides") or {}).get(str(n)) or pool["template"]
 
 
+def task_target(pool: dict, value: Any, location: str) -> str | None:
+    """A plan can choose a pool's target by id only. Record even an implicit single choice."""
+    ids = [item["id"] for item in pool.get("targets", [])]
+    if value in (None, "") and len(ids) <= 1:
+        return ids[0] if ids else None
+    if not isinstance(value, str) or value not in ids:
+        hint = f"choose one of {', '.join(ids)}" if ids else "this pool has no repository targets"
+        raise service.bad(f"{location}: {hint}.", code="invalid_target", location=location)
+    return value
+
+
 def _text(value: Any, location: str, limit: int, required: bool = True) -> str:
     if value is None and not required:
         return ""
@@ -183,6 +194,9 @@ def add_tasks(m: dict, specs: Any) -> None:
                               location=f"{loc}.pool")
         task: dict[str, Any] = {"id": tid, "title": title, "pool": pool["id"], "dependsOn": [],
                                 "criteria": criteria, "status": "blocked", "attempts": [], "revision": 0}
+        target = task_target(pool, s.get("target"), f"{loc}.target")
+        if target:
+            task["target"] = target
         if s.get("worker") not in (None, ""):
             wpool, _ = _slot(m, s["worker"], f"{loc}.worker")
             if wpool is not pool:
@@ -624,6 +638,9 @@ def _assign(m: dict, t: dict, body: dict) -> None:
         t.pop("worker", None)
         return
     pool, _ = _slot(m, worker, "worker")
+    if pool["id"] != t["pool"] and (t.get("target") or pool.get("targets")):
+        raise service.bad("A retry cannot change the task's repository. Choose a worker in the same pool "
+                          "or add a new task.", location="worker")
     t["pool"] = pool["id"]
     t["worker"] = worker
 

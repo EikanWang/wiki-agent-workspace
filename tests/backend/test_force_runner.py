@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from backend.app.errors import ApiError
-from backend.app.studio import force_runner, routes, runs, service
+from backend.app.studio import force_runner, force_runtime, routes, runs, service
 from backend.app.workflows.engine import Fail
 from conftest import make_workspace
 from test_studio_routes import Http, init
@@ -118,8 +118,12 @@ async def test_each_attempt_works_in_its_own_workspace_and_replays_to_the_same_r
     sh1, out = await _run(ctx, host, m, t1, attempt("a3", "team"))
     assert out == {"status": "completed", "output": "three"}  # through the nested workflow
     sh2, _ = await _run(ctx, host, m, t2, attempt("a4", "team"))
-    w1, _ = await _run(ctx, host, m, t1, attempt("a5", "coder"))
-    w2, _ = await _run(ctx, host, m, t1, attempt("a6", "coder"))  # a retry continues in the task's worktree
+    # The CLI reloads the persisted assignment before entering a worktree on each turn.
+    attempts = [attempt("a5", "coder"), attempt("a6", "coder")]
+    m.update(status="running", created=service.now(), tasks=[dict(t1, attempts=attempts)])
+    host.session.write(force_runtime._store, m)
+    w1, _ = await _run(ctx, host, m, t1, attempts[0])
+    w2, _ = await _run(ctx, host, m, t1, attempts[1])  # a retry continues in the task's worktree
 
     root = settings.state_dir / "task-forces" / "author-a" / "m1"
     assert boss["workspace"] == str(root / "scratch" / "a0")
@@ -143,6 +147,9 @@ async def test_each_attempt_works_in_its_own_workspace_and_replays_to_the_same_r
     assert [(r[0], r[1]) for r in rows] == [(x, g["run"]) for x, g in
                                             zip(["a0", "a1", "a2", "a3", "a4", "a5", "a6"],
                                                 [boss, s1, s2, sh1, sh2, w1, w2])]
+    host.session.write(lambda db: db.execute("DELETE FROM force_mission WHERE mission_id=?", (m["id"],)))
+    with pytest.raises(Fail, match="Mission not found"):
+        force_runner.cwd_of(host, w1["run"])
 
 
 async def test_outcomes_lookup_and_normal_runs(running_app, settings, stubs):
@@ -202,6 +209,31 @@ def test_machine_runs_take_only_scratch_and_worktrees_need_a_checkout_top(tmp_pa
     odd = Path(force_runner.workspace(ctx, h, mission("p", [template("solo", "w")], mid="../x"), task,
                                       attempt("a:1/..", "solo")))
     assert odd.is_relative_to(tmp_path / "state" / "task-forces") and ".." not in odd.parts
+
+
+def test_repository_target_checks_launch_commit_on_recovery_and_retry(tmp_path):
+    ctx, h = _stub(tmp_path)
+    repo = tmp_path / "repo"
+    make_workspace(repo)
+    git(repo, "commit", "--allow-empty", "-m", "base")
+    base = git(repo, "rev-parse", "HEAD")
+    m = mission("p", [template("coder", "w")])
+    target = {"id": "core", "repo": str(repo), "commit": base}
+    m["snapshot"]["force"]["pools"] = [{"id": "pool", "targets": [target]}]
+    t = {"id": "t1", "pool": "pool", "target": "core"}
+    a = attempt("a1", "coder")
+    with pytest.raises(ApiError, match="scratch"):
+        force_runner.workspace(ctx, h, m, t, a, remote=True)
+    a["workspace"] = force_runner.workspace(ctx, h, m, t, a)
+    folder = Path(a["workspace"])
+    git(folder, "commit", "--allow-empty", "-m", "worker fix")
+    force_runner.validate_reserved(m, t, a)
+    git(folder, "reset", "--soft", "HEAD~2")
+    with pytest.raises(ApiError, match="launch commit"):
+        force_runner.validate_reserved(m, t, a)
+    with pytest.raises(ApiError, match="launch commit"):
+        force_runner.workspace(ctx, h, m, t, attempt("a2", "coder"))
+    assert git(folder, "rev-parse", "HEAD") == git(repo, "rev-parse", "HEAD~1")
 
 
 def test_a_reused_worktree_must_still_be_on_its_task_branch(tmp_path):

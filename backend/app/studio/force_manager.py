@@ -32,7 +32,7 @@ OBJECTIVE_LIMIT = 16_000
 EXCERPT = 100  # result characters every task / dependency entry of a prompt keeps, besides its whole id
 MAX_ITEMS = 128  # tasks or actions in one reply, checked before anything else
 MANAGER_ACTIONS = ("retry", "revise", "accept", "cancelTask")
-SPEC_KEYS = {"id", "title", "pool", "worker", "dependsOn", "criteria"}
+SPEC_KEYS = {"id", "title", "pool", "worker", "target", "dependsOn", "criteria"}
 ACTION_KEYS = {"action", "task", "worker", "note"}
 OPEN = ("blocked", "ready", "running", "waiting", "submitted", "failed")
 WORKSPACES = {
@@ -115,6 +115,42 @@ def _result(task: dict) -> dict | None:
 
 def _event(m: dict, message: str) -> None:
     m.setdefault("events", []).append({"at": time.time(), "message": message})
+
+
+def _targets(pool: dict) -> list[dict]:
+    """The repository targets of `pool` ({id, repo, revision?, commit?}), the readable ones only."""
+    got = pool.get("targets") if isinstance(pool, dict) else None
+    return [t for t in got or [] if isinstance(t, dict) and isinstance(t.get("id"), str)]
+
+
+def _repo_name(repo: Any) -> str:
+    """The folder name of a target's repository: agents see target ids and names, never local paths."""
+    return _cut(str(repo or "").rstrip("/").rpartition("/")[2], 60)
+
+
+def target_text(target: dict) -> str:
+    """A target as an agent is told about it: its id, repository name, revision and (frozen at launch) commit."""
+    return f"`{target['id']}`" + _target_details(target)
+
+
+def _target_details(target: dict) -> str:
+    out = ""
+    if _repo_name(target.get("repo")):
+        out += f" repository `{_repo_name(target.get('repo'))}`"
+    if target.get("revision"):
+        out += f" at `{_cut(str(target['revision']), 80)}`"
+    if target.get("commit"):
+        out += f" (commit `{_cut(str(target['commit']), 64)}`)"
+    return out
+
+
+def task_target(m: dict, task: dict) -> dict | None:
+    """The target `task` selected, as its pool in the mission's snapshot defines it."""
+    tid = task.get("target")
+    if not isinstance(tid, str) or not tid:
+        return None
+    pool = _pools(m).get(task.get("pool") or "") or {}
+    return next((t for t in _targets(pool) if t["id"] == tid), {"id": tid})
 
 
 def _owner(m: dict, pool: dict) -> str:
@@ -238,10 +274,19 @@ def _pool_key(m: dict, p: dict, depth: int, overrides: list[tuple[int, str]], na
                  f"{mx} on-demand slot(s) `{pid}:1`..`{pid}:{mx}`")
         default = f"; default {_who(m, p.get('template'))}" if _default_used(p, overrides) else ""
         return (f"{indent}- pool `{pid}`: {slots}, at most {conc} at a time{default}"
-                + "".join(f"; `{pid}:{n}` is {_who(m, o)}" for n, o in overrides))
+                + "".join(f"; `{pid}:{n}` is {_who(m, o)}" for n, o in overrides) + _target_ids(p))
     default = f" default {_who(m, p.get('template'), names)};" if _default_used(p, overrides) else ""
     return (f"{indent}- `{pid}` slots 1-{mx} ({mn} standing, {conc} at once):{default}"
-            + "".join(f" {n}: {_who(m, o, names)};" for n, o in overrides)).rstrip(";")
+            + "".join(f" {n}: {_who(m, o, names)};" for n, o in overrides)).rstrip(";") + _target_ids(p)
+
+
+def _target_ids(p: dict) -> str:
+    ids = [t["id"] for t in _targets(p)]
+    if not ids:
+        return ""
+    if len(ids) == 1:
+        return f"; target `{ids[0]}` (the default)"
+    return "; target required, one of " + ", ".join(f"`{i}`" for i in ids)
 
 
 ORG_KEYS = 16_000  # the never-cut pool lines switch to the compact form (with shorter names) beyond this
@@ -284,13 +329,15 @@ def organization(m: dict) -> list[tuple[str, str, str]]:
         labelled = [("focus", p.get("template"))] if _default_used(p, overrides) else []
         labelled += [(f"`{p['id']}:{n}` focus" if names is None else f"slot {n} focus", o) for n, o in overrides]
         focus = [f"{label}: {text}" for label, tid in labelled if (text := _focus(m, tid))]
+        focus += [f"target {target_text(t)}" for t in _targets(p)]
         out.append((key, f"\"{p.get('name', '')}\"", "\n".join(focus)))
     return out
 
 
 ORG_HEAD = ("ORGANIZATION (assign each task to a pool, optionally to one exact worker `<pool>:<n>` to pick its "
             "template; automatic assignment prefers the previous worker if free, then the lowest free slot; "
-            "standing slots are the first ones, on-demand slots start only when needed)")
+            "standing slots are the first ones, on-demand slots start only when needed; a pool with repository "
+            "targets works on the `target` its task names, by id)")
 
 
 def _limits(m: dict) -> str:
@@ -312,6 +359,12 @@ def _task_detail(task: dict) -> str:
     return title + (f"\n  Acceptance criteria: {clip(criteria, CRITERIA_LIMIT)}" if criteria else "")
 
 
+def _target_note(m: dict, task: dict) -> str:
+    """`task`'s target as its pool defines it (bounded: id, repository name, revision, commit), or ''."""
+    target = task_target(m, task)
+    return f" target {target_text(target)}" if target else ""
+
+
 def _board(m: dict) -> list[tuple[str, str, str]]:
     """One (key, detail, body) entry per task: its id and state; its pool, worker, attempts, dependencies and
     title; then its error, feedback and output."""
@@ -321,6 +374,7 @@ def _board(m: dict) -> list[tuple[str, str, str]]:
         key = f"- `{t['id']}` [{t.get('status')}]"
         detail = (f"pool `{t.get('pool')}`"
                   + (f" worker `{t['worker']}`" if t.get("worker") else "")
+                  + _target_note(m, t)
                   + f", {len(attempts)} attempt(s)"
                   + (f", depends on {', '.join(t['dependsOn'])}" if t.get("dependsOn") else "")
                   + f": {_task_detail(t)}")
@@ -364,13 +418,16 @@ def _job(m: dict, phase: str) -> str:
                 "Reply with only a JSON object (no prose) of the form:\n"
                 + json.dumps(PLAN_EXAMPLE, indent=2) + "\n"
                 "Rules: `id` uses letters, digits, '-' or '_' (at most 64) and is unique; `pool` is a pool id from "
-                "the organization; `worker` is optional (an exact worker id of that pool); `dependsOn` lists ids of "
+                "the organization; `worker` is optional (an exact worker id of that pool); `target` is a target id of "
+                "that pool, required when the pool lists several targets (its only target is the default) and not "
+                "allowed when it lists none; `dependsOn` lists ids of "
                 "other tasks and must not form a cycle; `title` and `criteria` are at most 4000 characters.")
     if phase == "update":
         review = _force(m).get("review")
         allowed = "retry, revise, cancelTask" + ("" if review else ", accept")
         return ("YOUR JOB\nReview the progress and the user's messages. You may add tasks and act on existing ones: "
-                "`retry` a failed or cancelled task (optionally on another `worker`, of any pool, or "
+                "`retry` a failed or cancelled task (optionally on another `worker`, of any pool unless the task or that pool has "
+                "repository targets, or "
                 "`\"worker\": \"\"` for any free worker, with a `note`), `revise` a submitted, accepted or failed task (the `note` tells the "
                 "worker what to change), " + ("" if review else "`accept` a submitted task, ")
                 + "`cancelTask` an unfinished task that is no longer needed. Failed tasks you leave alone wait for "
@@ -419,8 +476,12 @@ def work_prompt(m: dict, task: dict, attempt: dict) -> str:
     for d in (_task(m, i) for i in task.get("dependsOn") or []):
         if d:
             r = _result(d)
-            deps.append((f"- `{d['id']}` [{d.get('status')}]",
-                         _task_detail(d), r["output"] if r else "(no output)"))
+            key = f"- `{d['id']}` [{d.get('status')}]"
+            detail = _task_detail(d)
+            if selected := task_target(m, d):
+                key += f" pool `{d['pool']}` target `{selected['id']}`"
+                detail = f"{_target_details(selected).strip()}: {detail}"
+            deps.append((key, detail, r["output"] if r else "(no output)"))
     history = [a for a in task.get("attempts") or [] if a.get("id") != attempt.get("id")]
     lines = []
     for n, a in enumerate(history[-3:], max(len(history) - 2, 1)):
@@ -432,7 +493,12 @@ def work_prompt(m: dict, task: dict, attempt: dict) -> str:
     last = _result({"attempts": history})
     if last:
         lines.append(f"  latest output:\n{clip(last['output'], 6000)}")
-    ws = WORKSPACES.get(template.get("workspace") or "scratch", WORKSPACES["scratch"])
+    target = task_target(m, task)
+    if target:  # a targeted task always works in a worktree of its target, whatever the template's workspace
+        ws = (f"a dedicated Git worktree of the repository target {target_text(target)} on this task's own branch; "
+              "keep your changes inside it")
+    else:
+        ws = WORKSPACES.get(template.get("workspace") or "scratch", WORKSPACES["scratch"])
     return _compose([
         {"text": f"You are a {_role(m, template)}, worker `{attempt.get('worker') or ''}` of the task force "
                  f"\"{_force(m).get('name', '')}\"."},
@@ -449,7 +515,7 @@ def work_prompt(m: dict, task: dict, attempt: dict) -> str:
          "text": clip(attempt.get("feedback") or task.get("feedback"), NOTE_LIMIT), "prio": 0, "floor": 1000},
         {"head": "RESULTS OF THE TASKS YOU DEPEND ON", "items": deps, "prio": 4},
         {"head": "EARLIER ATTEMPTS OF THIS TASK", "text": "\n".join(lines), "prio": 5, "floor": 500},
-        {"head": NOTES_HEAD, "items": _notes(m), "prio": 6, "detail": 100},
+        {"head": NOTES_HEAD, "items": _notes(m), "prio": 6, "detail": 40 if len(deps) > 100 else 100},
         {"head": "WORKSPACE", "text": f"Your working directory is {ws}."
                                       + (f" Path: {attempt['workspace']}" if attempt.get("workspace") else "")},
         {"text": "Reply with your complete result for this task as text; it is what your manager and the tasks "
@@ -617,6 +683,7 @@ def specs(m: dict, raw: Any, what: str) -> list[dict]:
             problems.append((f"{loc}.criteria", f"is longer than {CRITERIA_LIMIT} characters"))
         pool = _pool_of(m, item.get("pool"))
         worker: str | bool = ""
+        target = None
         if pool is None:
             problems.append((f"{loc}.pool", f"{_show(item.get('pool'))} is not a pool; use one of "
                                             + ", ".join(f"`{p}`" for p in pools)))
@@ -626,6 +693,7 @@ def specs(m: dict, raw: Any, what: str) -> list[dict]:
                 problems.append((f"{loc}.worker", f"{_show(item.get('worker'))} is not a worker of pool "
                                                   f"`{pool['id']}`; use `{pool['id']}:1`..`{pool['id']}:"
                                                   f"{pool.get('max', 1)}` or omit it"))
+            target = _target_of(pool, item.get("target"), f"{loc}.target", problems)
         deps = item.get("dependsOn", item.get("depends_on"))
         if deps is None:
             deps = []
@@ -643,6 +711,8 @@ def specs(m: dict, raw: Any, what: str) -> list[dict]:
                 "criteria": criteria.strip() if isinstance(criteria, str) else ""}
         if worker:
             spec["worker"] = worker
+        if target:
+            spec["target"] = target
         out.append(spec)
     known = existing | {s["id"] for s in out}
     for s in out:
@@ -655,6 +725,26 @@ def specs(m: dict, raw: Any, what: str) -> list[dict]:
     if problems:
         raise _problems(problems, what)
     return out
+
+
+def _target_of(pool: dict, value: Any, loc: str, problems: list[tuple[str, str]]) -> str | None:
+    """The target id a spec of `pool` selects (its sole target by default; as `force_schedule.task_target` checks
+    it), recording a problem when it is missing, unknown or given for a pool without targets."""
+    if isinstance(value, str):
+        value = value.strip()
+    ids = [t["id"] for t in _targets(pool)]
+    if value in (None, "") and len(ids) <= 1:
+        return ids[0] if ids else None
+    if isinstance(value, str) and value in ids:
+        return value
+    if not ids:
+        problems.append((loc, f"pool `{pool['id']}` has no repository targets; omit `target`"))
+    elif value in (None, ""):
+        problems.append((loc, f"is required for pool `{pool['id']}`; use one of " + ", ".join(f"`{i}`" for i in ids)))
+    else:
+        problems.append((loc, f"{_show(value)} is not a target of pool `{pool['id']}`; use one of "
+                              + ", ".join(f"`{i}`" for i in ids)))
+    return None
 
 
 def _cycle(specs_: list[dict]) -> list[str]:
@@ -729,6 +819,12 @@ def actions(m: dict, raw: Any, what: str) -> list[dict]:
                                                   "of a pool of the organization, or \"\" for any free worker"))
             else:
                 act["worker"] = worker  # '' = any free worker of the task's pool
+                moved = worker.rpartition(":")[0] if worker else task.get("pool")
+                if moved != task.get("pool") and (task.get("target") or _targets(_pools(m).get(moved) or {})):
+                    problems.append((f"{loc}.worker", f"a task with a repository target stays in pool "
+                                                      f"`{task.get('pool')}`, and a pool with targets only takes "
+                                                      "its own tasks; choose a worker of that pool or add a new "
+                                                      "task"))
         changed = _changed(m, task)
         if changed:
             problems.append((loc, changed))

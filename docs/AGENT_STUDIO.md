@@ -124,6 +124,14 @@ can shorten the descriptions of these groups. Workers receive their own assignme
 up to four selected files (first 4,000 characters each). A retry reads the files again. The Board shows the
 launch snapshot under **Team**; the run's saved input contains the text supplied to that attempt.
 
+A local worker pool can define up to 16 `targets` (64 across the force), for example
+`[{"id":"core","repo":"/project/core","revision":"main"},{"id":"ui","repo":"/project/ui"}]`.
+The server resolves `revision` (default `HEAD`) to `commit` in the mission snapshot. In a task spec, use
+`"target":"core"` to select a pool entry by ID. A single entry is implicit. A pool with multiple entries
+requires an explicit choice. This applies to manual graphs, idea drafts, manager plans and added tasks. Targeted
+tasks use a local worktree on `waw-force/<mission>/<task>` and can be reassigned within their original pool.
+The template continues to determine role, workflow and resources. The selected target determines the checkout.
+
 Migration `015_force_ideas.sql` adds saved conversations. A `plan` replaces unlaunched drafts after validation.
 Each launch records its mission id on the draft in the same transaction. On a version conflict read the thread
 again before making another change. A changed task force catalog requires a fresh plan.

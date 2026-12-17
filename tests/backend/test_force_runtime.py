@@ -1,8 +1,11 @@
 """Task force integration through Studio HTTP and its real durable engine, with local models only."""
 import asyncio
+import json
+import os
 import sqlite3
 import subprocess
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -144,6 +147,53 @@ async def test_manual_assignments_parallel_results_and_human_review(api, monkeyp
     await until(api, path, lambda x: x['tasks'][2]['status'] == 'submitted')
     await post(api, path, action='cancel')
     assert (await api.get(path)).json()['status'] == 'cancelled'
+
+
+async def test_same_engineers_work_in_task_repositories_at_launch_commits(api, tmp_path):
+    base, catalog = await setup(api)
+    force = catalog['forces'][0]
+    force['review'] = True
+    pool = force['pools'][0]
+    pool.update(max=2, concurrency=2, overrides={}, targets=[])
+
+    def git(repo, *args):
+        return subprocess.check_output(['git', *args], cwd=repo, text=True).strip()
+
+    for name in ('core', 'kernels'):
+        repo = tmp_path / name
+        make_workspace(repo)
+        git(repo, 'commit', '--allow-empty', '-qm', name)
+        pool['targets'].append(dict(id=name, repo=str(repo), revision='HEAD'))
+    catalog = await post(api, base, **{k: catalog[k] for k in ('templates', 'forces', 'generation')})
+    for bad in (None, 'unknown', str(tmp_path), {'repo': str(tmp_path)}):
+        body = dict(launch_body(catalog), tasks=[task(pool, target=bad)], requestId=service.new_id())
+        r = await api.post(base + '/missions', json=body)
+        assert r.status_code == 400 and r.json()['error']['code'] == 'invalid_target'
+    tasks = [task(pool, name, target=name) for name in ('core', 'kernels')]
+    initial = await post(api, base + '/missions', **launch_body(catalog), tasks=tasks)
+    path = base + '/missions/' + initial['id']
+    ready = await until(api, path, lambda m: all(t['status'] == 'submitted' for t in m['tasks']))
+    assert {t['attempts'][0]['template'] for t in ready['tasks']} == {pool['template']}
+    assert len({t['attempts'][0]['worker'] for t in ready['tasks']}) == 2
+    for t in ready['tasks']:
+        ws = t['attempts'][0]['workspace']
+        assert git(ws, 'log', '-1', '--format=%s') == t['target'] == t['id']
+    original = ready['tasks'][0]['attempts'][0]
+    marker = Path(original['workspace']) / 'in-progress'
+    marker.write_text('keep')
+    revise = dict(action='revise', task='core', expectedAttempt=original['id'], note='Check again')
+    assert (await api.post(path, json=dict(revise, worker='qa:1', requestId=service.new_id()))).status_code == 400
+    await post(api, path, **revise, worker='engineers:2')
+    updated = await until(api, path, lambda m: m['tasks'][0]['status'] == 'submitted')
+    assert updated['tasks'][0]['attempts'][-1]['workspace'] == original['workspace']
+    assert marker.read_text() == 'keep'
+    # A later assignment still uses the launch commit after the checkout has moved.
+    git(tmp_path / 'core', 'commit', '--allow-empty', '-qm', 'newer')
+    await post(api, path, action='add', tasks=[task(pool, 'later', target='core')])
+    later = await until(api, path, lambda m: m['tasks'][-1]['status'] == 'submitted')
+    last = later['tasks'][-1]['attempts'][0]['workspace']
+    assert last != original['workspace'] and git(last, 'log', '-1', '--format=%s') == 'core'
+    await post(api, path, action='cancel')
 
 
 async def test_restart_between_reservation_and_board_link_reuses_original_run(running_app, settings, monkeypatch):
@@ -434,3 +484,55 @@ async def test_waiting_assignment_reply_or_stop_before_expiry(running_app, setti
         assert runs.status_of(h, rid) == 'waiting'
     await interaction.tick(h)
     assert runs.status_of(h, rid) in runs.TERMINAL
+
+
+async def test_reply_resuming_into_a_live_agent_rechecks_the_task_branch(running_app, settings, tmp_path):
+    settings.workflows = {'live_models': True}
+    app = await running_app()
+    api = app.api
+    base, catalog = await setup(api)
+    project = base.split('/')[-2]
+    http = Http(api, 'engineering')
+    agent = await http.ok('post', f'/projects/{project}/agents', {'requestId': 'n1', 'name': 'Worker'})
+    applied = await http.ok('post', f"/agents/{agent['definition']}/apply", {
+        'requestId': 'a1', 'baseRevision': agent['revision'], 'liveModel': {'provider': 'opencode', 'model': 'fake/alpha'},
+        'interface': {'inputs': {'task': 'Text'}, 'outputs': {'answer': 'Text'}, 'outcomes': {'done': ['answer']}}})
+    graph = {
+        'schemaVersion': 4, 'registry': 'studio@1', 'entry': 'Ask', 'returns': ['completed'],
+        'data': {'question': {'type': 'Text', 'input': 'question'}, 'answer': {'type': 'Text'},
+                 'result': {'type': 'Text'}, 'text': {'type': 'Text'}},
+        'nodes': {
+            'Ask': {'kind': 'wait', 'handler': 'core.clarify@1', 'in': {'question': 'question'},
+                    'out': {'answer': 'answer'}, 'next': {'answered': {'node': 'Work'}, 'timeout': {'node': 'Work'}}},
+            'Work': {'kind': 'agent', 'handler': applied['handler'], 'in': {'task': 'question'},
+                     'out': {'answer': 'result'}, 'next': {'done': {'node': 'End'}}},
+            'End': {'kind': 'end', 'handler': 'core.text-end@1', 'in': {'text': 'result'}, 'out': {'text': 'text'}},
+        },
+    }
+    wf = await http.component(project, 'workflow', 'Ask then work', graph)
+    repo = tmp_path / 'checkout'
+    make_workspace(repo)
+    pool = catalog['forces'][0]['pools'][0]
+    pool['targets'] = [dict(id='core', repo=str(repo))]
+    next(t for t in catalog['templates'] if t['id'] == pool['template'])['workflow'] = wf['revision']
+    catalog = await post(api, base, **{k: catalog[k] for k in ('templates', 'forces', 'generation')})
+    state = Path(os.environ['FAKE_AGENT_STATE'])
+    # Had the CLI been started, it would have answered and completed the task.
+    reply = {'outcome': 'done', 'data': {'answer': 'worked'}}
+    (state / 'opencode_replies.json').write_text(json.dumps(['```json\n' + json.dumps(reply) + '\n```']))
+    m = await post(api, base + '/missions', **launch_body(catalog), tasks=[task(pool, target='core')])
+    url = base + '/missions/' + m['id']
+    waiting = await until(api, url, lambda x: x['tasks'][0]['status'] == 'waiting')
+    first = waiting['tasks'][0]['attempts'][0]
+    ws = first['workspace']
+    assert Path(ws).parent.name == 'worktrees'
+    wid = (await api.get(f"{BASE}/runs/{first['run']}/waits")).json()['waits'][0]['wait']
+    subprocess.run(['git', 'switch', '-q', '-c', 'another'], cwd=ws, check=True)
+    await post(api, f"{BASE}/runs/{first['run']}/replies?wait=true", wait=wid, value='Proceed')
+    end = await until(api, url, lambda x: x['tasks'][0]['attempts'][0]['status'] == 'failed')
+    assert 'workspace_unavailable' in end['tasks'][0]['attempts'][0]['error']
+    run = await api.get(f"{BASE}/runs/{first['run']}")
+    assert 'another' in run.text, run.text[:2000]
+    assert not (state / 'opencode_turns.jsonl').exists()
+    assert json.loads((state / 'opencode_replies.json').read_text())  # the queued answer was never taken
+    await post(api, url, action='cancel')

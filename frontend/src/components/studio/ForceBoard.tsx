@@ -9,7 +9,8 @@ import { confirmAction } from "../Confirm";
 import { timeAgo, utc8 } from "../../time";
 import { documentationLabel } from "../../resourceLabels";
 import { effectiveResources } from "./ForceResources";
-import { type Action, type Attempt, type ForceProps, ID_RULE, LIMITS, type Mission, type MissionStatus, type Pool, type Spec, type Summary, type Task, type TaskStatus, type Template, workerId } from "./forceApi";
+import { type Action, type Attempt, type ForceProps, ID_RULE, LIMITS, autoTarget, cleanSpec, targetIssue, type Mission, type MissionStatus, type Pool, type Spec, type Summary, type Task, type TaskStatus, type Template, workerId } from "./forceApi";
+import { TargetSelect } from "./ForceDesigner";
 import "./ForceBoard.css";
 
 const TASK_LABEL: Record<TaskStatus, string> = {
@@ -513,7 +514,7 @@ function TaskTable({ tasks, selected, onSelect, ctx }: { tasks: Task[]; selected
               <td><button type="button" className="link-btn" aria-pressed={t.id === selected} onClick={() => onSelect(t.id === selected ? null : t.id)}>
                 <code>{t.id}</code> {t.title.length > 90 ? `${t.title.slice(0, 89)}…` : t.title}</button></td>
               <td><TaskChip status={t.status} /></td>
-              <td className="small">{poolName(ctx, t.pool)}{t.worker ? ` · ${ctx.workerName(t.worker)}` : ""}</td>
+              <td className="small">{poolName(ctx, t.pool)}{t.worker ? ` · ${ctx.workerName(t.worker)}` : ""}{t.target ? ` · in ${t.target}` : ""}</td>
               <td className="small">{t.dependsOn.join(", ") || "—"}</td>
               <td className="small">{t.attempts.length}</td>
             </tr>
@@ -529,7 +530,9 @@ function TaskTable({ tasks, selected, onSelect, ctx }: { tasks: Task[]; selected
 
 function WorkerSelect({ ctx, pool, value, onChange, test, only, disabled }: { ctx: Ctx; pool: string; value: string; onChange: (v: string) => void; test: string; only?: boolean; disabled?: boolean }) {
   const mine = ctx.slots.filter((s) => s.pool.id === pool);
-  const others = only ? [] : ctx.slots.filter((s) => s.pool.id !== pool);
+  // a task cannot move between pools when either has Git targets (its checkout is the pool's)
+  const pinned = !!ctx.mission.snapshot.force.pools.find((p) => p.id === pool)?.targets?.length;
+  const others = only || pinned ? [] : ctx.slots.filter((s) => s.pool.id !== pool && !s.pool.targets?.length);
   const opt = (s: Slot) => <option key={s.id} value={s.id}>{`${s.pool.name} #${s.index} · ${ctx.templateName(s.template)}`}</option>;
   return (
     <select value={value} onChange={(e) => onChange(e.target.value)} data-testid={test} aria-label="Worker" disabled={disabled}>
@@ -599,6 +602,7 @@ function TaskDetail({ task: t, ctx, onSelect, onClose, draft, setDraft }: {
       <dl className="fb-facts small">
         <dt>Pool</dt><dd>{poolName(ctx, t.pool)}</dd>
         <dt>Worker</dt><dd>{t.worker ? ctx.workerName(t.worker) : "any free worker"}</dd>
+        {t.target ? <><dt>Git target</dt><dd data-testid="fb-task-target"><TargetFacts pool={m.snapshot.force.pools.find((p) => p.id === t.pool)} id={t.target} /></dd></> : null}
         {deps.length ? <><dt>Depends on</dt><dd className="fb-links">{deps.map((d) => <button key={d.id} type="button" className="link-btn" onClick={() => onSelect(d.id)}><span className="fb-dot" data-status={d.status} aria-hidden="true" />{d.id}</button>)}</dd></> : null}
         {dependents.length ? <><dt>Needed by</dt><dd className="fb-links">{dependents.map((d) => <button key={d.id} type="button" className="link-btn" onClick={() => onSelect(d.id)}><span className="fb-dot" data-status={d.status} aria-hidden="true" />{d.id}</button>)}</dd></> : null}
       </dl>
@@ -638,6 +642,7 @@ function TaskDetail({ task: t, ctx, onSelect, onClose, draft, setDraft }: {
               <textarea id={`fb-tnote-${t.id}`} rows={3} maxLength={LIMITS.criteria} value={note} onChange={(e) => edit({ note: e.target.value })} disabled={ctx.locked} readOnly={stale} data-testid="fb-task-note" />
               <div className="as-row">
                 <WorkerSelect ctx={ctx} pool={t.pool} value={worker} onChange={(w) => edit({ worker: w })} test="fb-task-worker" disabled={stale} />
+                {t.target ? <span className="small muted" data-testid="fb-task-pinned">It stays in this pool: it works in one of the pool's Git targets.</span> : null}
                 {can.retry ? (
                   <button type="button" className="btn small primary" disabled={ctx.locked || stale}
                     onClick={() => run("retry", { action: "retry", task: t.id, note: note.trim() || undefined, worker, expectedAttempt: latestId ?? null })} data-testid="fb-retry">{label("retry", worker ? "Retry on this worker" : "Retry")}</button>
@@ -698,6 +703,18 @@ function AttemptView({ a, ctx, open, number, manager }: { a: Attempt; ctx: Ctx; 
 }
 const pretty = (s: string) => { try { return JSON.stringify(JSON.parse(s), null, 2); } catch { return s; } };
 
+/** A task's Git target as the mission froze it: the checkout, the revision asked for and the commit it resolved to. */
+function TargetFacts({ pool, id }: { pool: Pool | undefined; id: string }) {
+  const t = pool?.targets?.find((x) => x.id === id);
+  if (!t) return <><code>{id}</code> <span className="muted">(not a target of the pool)</span></>;
+  return (
+    <>
+      <code>{t.id}</code> · <code title={t.repo}>{t.repo}</code> @ {t.revision || "HEAD"}
+      {t.commit ? <> · <code title={t.commit} data-testid="fb-task-target-commit">{t.commit.slice(0, 12)}</code></> : null}
+    </>
+  );
+}
+
 /* ---------- add a task ---------- */
 
 export function specProblems(spec: Spec, m: Pick<Mission, "tasks" | "snapshot">): string[] {
@@ -712,6 +729,10 @@ export function specProblems(spec: Spec, m: Pick<Mission, "tasks" | "snapshot">)
   if (spec.criteria.length > LIMITS.criteria) p.push("The criteria are longer than 4000 characters.");
   if (!spec.pool) p.push("Choose a pool.");
   else if (spec.worker && !spec.worker.startsWith(`${spec.pool}:`)) p.push("The worker must belong to the task's pool.");
+  if (spec.pool) {
+    const ti = targetIssue(m.snapshot.force.pools.find((x) => x.id === spec.pool), spec.target);
+    if (ti) p.push(ti);
+  }
   const cancelled = spec.dependsOn.filter((d) => m.tasks.find((t) => t.id === d)?.status === "cancelled");
   if (cancelled.length) p.push(`It cannot start after a cancelled task (${cancelled.join(", ")}).`);
   return p;
@@ -722,16 +743,19 @@ function AddTask({ ctx, onDone }: { ctx: Ctx; onDone: () => void }) {
   const m = ctx.mission;
   const ids = m.tasks.map((t) => t.id);
   const pools = m.snapshot.force.pools;
-  const [spec, setSpec] = useState<Spec>(() => ({ id: nextId(ids), title: "", pool: pools[0]?.id ?? "", dependsOn: [], criteria: "" }));
+  const [spec, setSpec] = useState<Spec>(() => {
+    const target = autoTarget(pools[0]);
+    return { id: nextId(ids), title: "", pool: pools[0]?.id ?? "", dependsOn: [], criteria: "", ...(target ? { target } : {}) };
+  });
   const [tried, setTried] = useState(false);
   const set = (p: Partial<Spec>) => setSpec((s) => ({ ...s, ...p }));
   const problems = specProblems(spec, m);
+  const addPool = pools.find((p) => p.id === spec.pool);
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setTried(true);
     if (problems.length) return;
-    const body: Spec = { ...spec, title: spec.title.trim(), criteria: spec.criteria.trim() };
-    if (!body.worker) delete body.worker;
+    const body = cleanSpec({ ...spec, criteria: spec.criteria.trim() });
     if (await ctx.run("add", { action: "add", tasks: [body] })) onDone();
   };
   if (!pools.length) return <p className="muted small">This force has no worker pools, so no task can be added.</p>;
@@ -740,11 +764,12 @@ function AddTask({ ctx, onDone }: { ctx: Ctx; onDone: () => void }) {
       <div className="fb-add-grid">
         <label className="small">Id<input value={spec.id} onChange={(e) => set({ id: e.target.value })} maxLength={64} data-testid="fb-add-id" /></label>
         <label className="small">Pool
-          <select value={spec.pool} onChange={(e) => set({ pool: e.target.value, worker: undefined })} data-testid="fb-add-pool">
+          <select value={spec.pool} onChange={(e) => set({ pool: e.target.value, worker: undefined, target: autoTarget(pools.find((p) => p.id === e.target.value)) })} data-testid="fb-add-pool">
             {pools.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
         </label>
         <label className="small">Worker<WorkerSelect ctx={ctx} pool={spec.pool} value={spec.worker ?? ""} onChange={(v) => set({ worker: v || undefined })} test="fb-add-worker" only /></label>
+        {addPool?.targets?.length ? <label className="small">Git target<TargetSelect pool={addPool} value={spec.target} onChange={(v) => set({ target: v })} test="fb-add-target" /></label> : null}
       </div>
       <label className="small">Task<textarea rows={3} maxLength={4000} value={spec.title} onChange={(e) => set({ title: e.target.value })} placeholder="What the worker should do" data-testid="fb-add-title" /></label>
       <label className="small">Acceptance criteria<textarea rows={2} maxLength={4000} value={spec.criteria} onChange={(e) => set({ criteria: e.target.value })} placeholder="How a submission is judged (optional)" data-testid="fb-add-criteria" /></label>

@@ -10,7 +10,7 @@ Workspaces (`Template.workspace`), under `<state dir>/task-forces/<store>/<missi
 
 - `scratch`: a new empty folder per attempt (`scratch/<attempt>`); the manager always works in one;
 - `shared`: one folder for all the mission's shared-mode attempts (`shared`);
-- `worktree`: a Git worktree of the template's checkout (`repo`) per task, on branch `waw-force/<mission>/<task>`,
+- `worktree`: a Git worktree of the task target (or template checkout) on branch `waw-force/<mission>/<task>`,
   so a retry or revision continues the task's earlier work. The checkout itself is never modified: no checkout,
   reset, clean or forced command runs in it; an existing folder is reused only when it is a worktree of that repo.
 
@@ -107,7 +107,14 @@ def _branch(m: dict[str, Any], task: dict[str, Any]) -> str:
     return f"waw-force/{_seg(m['id'])}/{_seg(task['id'])}"
 
 
-def _verify(repo: Path, path: Path, branch: str) -> None:
+def _check_base(path: Path, commit: str | None, ref: str = "HEAD") -> None:
+    # No commits reachable from the frozen base may be missing from the task branch.
+    if commit and _git(["rev-list", "--max-count=1", commit, "--not", ref], path):
+        raise rejected(f"{ref} in {path} does not include the task's launch commit {commit}. "
+                       "Check the task branch before retrying.", "workspace_failed", location="workspace")
+
+
+def _verify(repo: Path, path: Path, branch: str, commit: str | None = None) -> None:
     """Read-only: `path` is a worktree of `repo` on `branch`."""
     try:
         ours = (path / ".git").exists() and _common(path) == _common(repo)
@@ -124,28 +131,46 @@ def _verify(repo: Path, path: Path, branch: str) -> None:
         # switched or detached by someone: its contents are left as they are, nothing is checked out
         raise rejected(f"the task worktree {path} is {'detached' if not head else 'on ' + head[11:]}, not on "
                        f"{branch}: switch it back to {branch} or remove it", "workspace_failed",
-                       location="workspace")
+                        location="workspace")
+    _check_base(path, commit)
 
 
-def _worktree(repo: Path, path: Path, branch: str) -> None:
+def _worktree(repo: Path, path: Path, branch: str, commit: str | None = None) -> None:
     with _GUARD:
         lock = _REPO_LOCKS.setdefault(str(repo), threading.Lock())
     with lock:
         if path.exists():
-            _verify(repo, path, branch)
+            _verify(repo, path, branch, commit)
             return
         path.parent.mkdir(parents=True, exist_ok=True)
         _git(["check-ref-format", "--branch", branch], repo)
         exists = subprocess.run(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], cwd=repo,
                                 capture_output=True, timeout=GIT_TIMEOUT).returncode == 0
-        _git(["worktree", "add", str(path), branch] if exists else ["worktree", "add", "-b", branch, str(path), "HEAD"],
-             repo)
+        if exists:
+            _check_base(repo, commit, f"refs/heads/{branch}")
+            _git(["worktree", "add", str(path), branch], repo)
+        else:
+            _git(["worktree", "add", "-b", branch, str(path), commit or "HEAD"], repo)
+
+
+def _workspace_spec(m: dict, task: dict | None, attempt: dict) -> tuple[str, str | None, str | None]:
+    """Use only the checkout and commit approved in the launch snapshot, including on retries."""
+    if task is None:
+        return "scratch", None, None
+    if task.get("target"):
+        pool = next(p for p in m["snapshot"]["force"]["pools"] if p["id"] == task["pool"])
+        for target in pool.get("targets", []):
+            if target["id"] == task["target"] and target.get("commit"):
+                return "worktree", target["repo"], target["commit"]
+        raise rejected("Missing frozen repository target for this task", "workspace_repo", location="target")
+    template = _template(m, attempt["template"])
+    return template.get("workspace", "scratch"), template.get("repo"), None
 
 
 def workspace(ctx: Any, h: Any, m: dict[str, Any], task: dict[str, Any] | None, attempt: dict[str, Any],
               remote: bool = False) -> str:
     """The attempt's workspace folder, created (idempotent); '' for a run on a machine (its own folder there)."""
-    mode = "scratch" if task is None else _template(m, attempt["template"]).get("workspace", "scratch")
+    mode, checkout, commit = _workspace_spec(m, task, attempt)
     if mode not in MODES:
         raise rejected(f"workspace is one of {', '.join(MODES)}", "workspace_mode", location="workspace")
     if remote:
@@ -160,9 +185,9 @@ def workspace(ctx: Any, h: Any, m: dict[str, Any], task: dict[str, Any] | None, 
     elif mode == "shared":
         path = root / "shared"
     else:
-        repo = _checkout(_template(m, attempt["template"]).get("repo"))
+        repo = _checkout(checkout)
         path = root / "worktrees" / _wt_name(task, repo)
-        _worktree(repo, path, _branch(m, task))
+        _worktree(repo, path, _branch(m, task), commit)
         return str(path)
     path.mkdir(parents=True, exist_ok=True)
     return str(path)
@@ -182,14 +207,14 @@ def validate_reserved(m: dict[str, Any], task: dict[str, Any] | None, attempt: d
     path = Path(ws)
     if not path.is_dir():
         raise rejected(f"the task force workspace {ws} is gone", "workspace_unavailable", location="workspace")
-    mode = "scratch" if task is None else _template(m, attempt["template"]).get("workspace", "scratch")
+    mode, checkout, commit = _workspace_spec(m, task, attempt)
     if mode != "worktree":
         return
-    repo = _checkout(_template(m, attempt["template"]).get("repo"))
+    repo = _checkout(checkout)
     if path.name != _wt_name(task, repo):
         raise rejected(f"{ws} is not the worktree of task {task['id']} in {repo}", "workspace_failed",
                        location="workspace")
-    _verify(repo, path, _branch(m, task))
+    _verify(repo, path, _branch(m, task), commit)
 
 
 # ---------------------------------------------------------------------------------------------------- dispatch
@@ -203,10 +228,13 @@ def cwd_of(h: Any, run_id: str) -> str | None:
     """The workspace of the force attempt whose root run is `run_id` (None: not a force run, or one on a machine).
     A recorded folder that is gone fails the call: nothing falls back to another folder."""
     import sqlite3
+    from ..workflows.engine import Fail
+    from . import force_runtime
 
     try:
-        row = h.session.read(lambda db: db.execute("SELECT workspace FROM force_dispatch WHERE run_id=?",
-                                                   (run_id,)).fetchone())
+        row = h.session.read(lambda db: db.execute(
+            "SELECT d.workspace,m.project_id,d.mission_id,d.attempt_id FROM force_dispatch d "
+            "LEFT JOIN force_mission m USING(mission_id) WHERE d.run_id=?", (run_id,)).fetchone())
     except sqlite3.OperationalError as exc:
         if "no such table: force_dispatch" in str(exc):  # a store before schema 13
             return None
@@ -214,8 +242,14 @@ def cwd_of(h: Any, run_id: str) -> str | None:
     if row is None or not row[0]:
         return None
     if not Path(row[0]).is_dir():
-        from ..workflows.engine import Fail
         raise Fail("workspace_unavailable", f"the task force workspace {row[0]} is gone", "blocked")
+    # A workflow may wait between CLI turns. Check the recorded task branch again before resuming.
+    if Path(row[0]).parent.name == "worktrees":
+        try:
+            m, task, attempt = h.session.read(force_runtime._current, *row[1:])
+            validate_reserved(m, task, {**attempt, "workspace": row[0]})
+        except ApiError as exc:
+            raise Fail("workspace_unavailable", exc.message, "blocked") from None
     return row[0]
 
 
@@ -246,7 +280,7 @@ def launch(ctx: Any, h: Any, m: dict[str, Any], task: dict[str, Any] | None, att
     revision, project = tpl["workflow"], m["project"]
     resources = force_resource_context.for_attempt(m, task, attempt)
     named = force_resource_context.machine_of(resources)
-    mode = "scratch" if task is None else tpl.get("workspace", "scratch")
+    mode, _, _ = _workspace_spec(m, task, attempt)
     if named is not None and mode != "scratch":
         raise rejected(f"a machine resource runs this worker on {named}: only a scratch workspace is possible there",
                        "workspace_unsupported", location="resources")
