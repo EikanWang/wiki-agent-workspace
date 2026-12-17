@@ -55,6 +55,7 @@ async function runOnce(call: Call, store: string, d: ReturnType<typeof designer>
   const before = (await run.count()) ? await run.getAttribute("data-run") : null;
   await d.bar.getByTestId("as-d-run").click();
   const launch = d.bar.page().getByTestId("as-launch-dialog");
+  await launch.getByTestId("as-launch-from").selectOption("blank");  // not the last launch's versions
   await launch.getByTestId("as-run-revision").selectOption(String(n));
   await launch.locator('[data-testid="as-run-input"][data-port="remaining"]').fill("5");
   await launch.locator('[data-testid="as-run-input"][data-port="width"]').fill("3");

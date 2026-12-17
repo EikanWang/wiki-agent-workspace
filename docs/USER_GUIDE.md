@@ -2297,27 +2297,46 @@ which close with Escape.
 - **Interaction mode** appears beside the **Interact** composer. Only Run Time is available. Design Time is shown but disabled.
 - **Launch dialog.** **Run** and **Debug** on the design bar, **Run…** and **Debug…** in **Runs & history → Launch**,
   **F5** (debug) and **Ctrl+F5** (normal run) all open one dialog before anything starts. F5 works in the Designer
-  that has the focus while it shows the design (not a selected run). The dialog asks for:
+  that has the focus while it shows the design (not a selected run); with the focus in another part of the page,
+  F5 is left to the browser. The dialog asks for:
   - **Mode**: **Run (normal)** or **Debug** (breakpoints and assertions).
   - **Revision**: the frozen revision to run, the newest by default.
-  - **Start from**: **Last used settings** (what this workflow was last launched with, kept across reloads),
-    an **Empty form**, or a run of the history, which fills in that run's revision and its exact input versions.
+  - **Start from**: **Last used settings**, an **Empty form**, or a run of the history.
+    - **Last used settings** is what this workflow was last launched with, kept across reloads: the input versions
+      that launch ran with (a value you typed is stored as a version first), its rules and its budget, on the
+      newest revision. An input the last launch left out stays out. The browser keeps only these references, never
+      a typed value, and the machine pick is not kept.
+    - **Empty form** clears the inputs, the rules and the budget.
+    - A run of the history (also **Run again…**) fills in that run's revision and its exact input versions. While
+      its inputs are read, the form is locked and nothing can be launched. If they cannot be read, the dialog says
+      so with **Retry** and **Use an empty form**. Choosing another start meanwhile wins.
+    - A version whose type does not match the chosen revision's input is dropped, and so is a typed value of an input
+      that is gone or changed type.
   - **Inputs**: one field per run input of the chosen revision, with its type and the nodes that read it. The field
     fits the type. A prompt, question, task or notes input is a multi-line text box. An input named like a folder,
     directory, path or repository has a path box with **Browse…**, which browses the machine the run goes to. A list
     of folders has one row per folder, with **+ Add folder**, **Browse and add…**, ↑ and ✕. Numbers, true/false and
     choices have their own controls, a document its source editor, and a structured value the typed value editor.
     If the input already has value versions, pick one (**v1**, **v2** …) instead of **a new value…**. Choosing
-    **a new value…** after a version starts from that version's value.
+    **a new value…** after a version starts from that version's value (not for a type with restricted fields, whose
+    value is not shown either). A list that is not given is left out (an optional one) or marked (a required one);
+    **Use an empty list** gives an empty list, which is a value and is sent; **Leave out** clears an optional list.
+    A folder of only spaces counts as no folder, and folders are sent without surrounding spaces; other list items
+    are sent as typed.
   - **Where it runs**: the workflow's machine assignment, which the dialog shows but never changes (**Change the
     assignment…** opens it in **Runs & history**). **runs on** picks another machine or this server for this launch
-    only. **Call live models** is the host-wide **Live model calls** setting. **Budget** limits the activations.
+    only. **Call live models** is the host-wide **Live model calls** setting. **Budget** limits the activations: a
+    whole number from 1 to 512, or empty for the default.
   - In debug mode, **Breakpoints and assertions**: pick breakpoint or assertion, the node (the one selected on the
-    canvas is suggested), an optional Round and, for an assertion, its expression, then **Add rule**.
+    canvas is suggested), an optional Round (a whole number from 1) and, for an assertion, its expression, then
+    **Add rule**. A rule at a node the chosen revision does not have is marked and must be removed before launching.
 
   **Run** (or **Start debugging**) checks every input first: a required input left empty, a number that is not
-  whole, or an invalid structured value is marked next to the field, the first one gets the focus and nothing is
-  stored. A path that is not absolute only gets a hint. **Ctrl+Enter** launches from anywhere in the dialog, and
+  whole, a structured value missing a required field or otherwise not of its type, a budget out of range or a rule
+  at a missing node is marked, the first one gets the focus and nothing is stored. A path that is not absolute only
+  gets a hint. Nothing launches while the machine assignment is being read (Browse… waits for it too), while
+  **Call live models** is being saved, while the folder picker is open (it keeps the focus; Escape closes only the
+  picker) or while a launch is under way (the form is locked). **Ctrl+Enter** launches from anywhere in the dialog, and
   **Enter** does too from a one-line field (in a list row, Enter adds a row). **Escape**, **Cancel** or **×**
   closes it and returns the focus to the button you came from. If the server refuses the launch, the dialog stays
   open with the reason. Once the run starts, the dialog closes and the Designer shows the run in

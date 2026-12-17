@@ -48,6 +48,7 @@ async function reviewFlow(page: Page, call: Call, store: string): Promise<Locato
 async function debugRun(wf: Locator, rule: { kind: "break" | "assert"; site: string; expr?: string }): Promise<string> {
   await wf.getByTestId("as-d-debug").click();
   await expect(wf.getByTestId("as-run-mode")).toHaveValue("debug");
+  await wf.getByTestId("as-launch-from").selectOption("blank");
   await wf.getByTestId("as-run-rule-kind").selectOption(rule.kind);
   await wf.getByTestId("as-run-rule-site").selectOption(rule.site);
   if (rule.expr) await wf.getByTestId("as-run-rule-expr").fill(rule.expr);

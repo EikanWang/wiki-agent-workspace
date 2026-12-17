@@ -76,7 +76,7 @@ test("A live stop explains its inputs once; pinned history and design selection 
   await expect(wf.getByTestId("as-launch-dialog")).toHaveCount(0);
   await wf.getByTestId("as-d-run").click();
   await expect(wf.getByTestId("as-run-mode")).toHaveValue("normal");
-  await expect(wf.locator("[data-testid=as-run-input][data-port=subtotal]")).toHaveValue("42");
+  await expect(wf.locator("[data-testid=as-launch-field][data-field=subtotal] [data-testid=as-launch-frozen]")).toHaveText("42");
   await wf.getByTestId("as-launch-go").click();
   await expect(history).not.toHaveValue(first);
   await expect(wf.getByTestId("as-r-state")).toHaveText("completed");

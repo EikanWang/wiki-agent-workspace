@@ -62,6 +62,7 @@ async function runOnce(wf: Locator, n: number) {
   const run = wf.getByTestId("as-run");
   const before = (await run.count()) ? await run.getAttribute("data-run") : null;
   await wf.getByTestId("as-d-run").click();
+  await wf.getByTestId("as-launch-from").selectOption("blank");  // not the last launch's versions
   await wf.getByTestId("as-run-revision").selectOption(String(n));
   await wf.locator('[data-testid="as-run-input"][data-port="remaining"]').fill("5");
   await wf.locator('[data-testid="as-run-input"][data-port="width"]').fill("3");

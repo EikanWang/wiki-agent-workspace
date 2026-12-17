@@ -71,6 +71,7 @@ async function launch(wf: Locator, machine?: string, open = true) {
   const dialog = wf.getByTestId("as-launch-dialog");
   if (open) await wf.getByTestId("as-launch-run").click();
   await expect(dialog).toHaveAttribute("data-ready", "true");
+  await dialog.getByTestId("as-launch-from").selectOption("blank");
   if (machine !== undefined) await dialog.getByTestId("as-run-machine").selectOption(machine);
   for (const [k, v] of Object.entries({ a: "2", b: "3" })) await dialog.locator(`[data-testid="as-run-input"][data-port="${k}"]`).fill(v);
   await dialog.getByTestId("as-launch-go").click();

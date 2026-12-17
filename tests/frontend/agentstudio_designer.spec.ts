@@ -370,7 +370,7 @@ test("Agent Studio Designer: a debug run holds at a breakpoint and is continued 
   // the dialog starts from the last launch's settings: its inputs and its breakpoint
   await bar.getByTestId("as-r-design").click();
   await wf.getByTestId("as-d-debug").click();
-  await expect(wf.locator('[data-testid="as-run-input"][data-port="a"]')).toHaveValue("2");
+  await expect(wf.locator('[data-testid="as-launch-field"][data-field="a"] [data-testid="as-launch-frozen"]')).toHaveText("2");
   await expect(wf.locator('[data-testid="as-run-rule"][data-site="Max"]')).toHaveCount(1);
   await wf.getByTestId("as-launch-go").click();
   await expect(bar.getByTestId("as-r-state")).toHaveText(/held at Max/, { timeout: 20000 });
@@ -505,6 +505,7 @@ test("Agent Studio Designer: A1 — a placed leaf Agent shows its exact pins in 
   // a width of zero breaks the Skill's precondition: the run fails at A, nothing is taken
   await expect(wf).toHaveAttribute("data-selection", "run");
   await wf.getByTestId("as-launch-run").click();  // Runs & history → Run… while a run is shown
+  await wf.getByTestId("as-launch-from").selectOption("blank");
   await wf.locator('[data-testid="as-run-input"][data-port="remaining"]').fill("5");
   await wf.locator('[data-testid="as-run-input"][data-port="width"]').fill("0");
   const prev = await run.getAttribute("data-run");

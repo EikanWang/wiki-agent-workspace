@@ -368,13 +368,16 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
     setRunMode(mode); setLaunching({ from });
   };
   // F5 opens the dialog in debug mode, Ctrl+F5 for a normal run (as in VS Code): in the Designer that has the focus
-  // (the innermost one; with the focus outside every Designer, the top-level one shown), not while it shows a run
+  // (the innermost one; with nothing focused, the top-level one shown), not while it shows a run. With the focus in
+  // another part of the page, F5 is left to the browser.
   const f5 = useRef<(e: KeyboardEvent) => void>(() => undefined);
   f5.current = (e) => {
     const r = root.current;
     if (e.key !== "F5" || e.altKey || e.shiftKey || e.defaultPrevented || !r || !shown || child || launching || (replay && run)) return;
     if (!r.getClientRects().length || document.querySelector("dialog[open], [role=dialog][aria-modal=true]")) return;
-    const t = e.target instanceof Element && e.target !== document.body ? e.target.closest(".as-designer") : null;
+    const focus = e.target instanceof Element && e.target !== document.body && e.target !== document.documentElement ? e.target : null;
+    const t = focus ? focus.closest(".as-designer") : null;
+    if (focus && !t) return;
     if (t ? t !== r : !!r.parentElement?.closest(".as-designer")) return;
     e.preventDefault();
     openLaunch(e.ctrlKey || e.metaKey ? "normal" : "debug");

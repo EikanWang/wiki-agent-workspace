@@ -228,7 +228,7 @@ test("Agent Studio: a workflow drawn from a blank project is frozen, run and ste
   // Runs & history → Debug… opens the launch dialog in debug mode, with the last inputs and Live model calls
   await wf.getByTestId("as-launch-debug").click();
   await expect(wf.getByTestId("as-run-mode")).toHaveValue("debug");
-  await expect(wf.locator('[data-testid="as-run-input"][data-port="count"]')).toHaveValue("7");
+  await expect(wf.locator('[data-testid="as-launch-field"][data-field="count"] [data-testid="as-launch-frozen"]')).toHaveText("7");
   const live = wf.getByTestId("as-launch-live");
   await expect(live).toBeChecked();
   try {

@@ -320,3 +320,6 @@
 .as-launch-foot { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--border); }
 .as-launch-foot .spacer { flex: 1; }
 .as-launch-dialog [data-testid="as-run-rule-round"], .as-launch-dialog [data-testid="as-run-budget"] { width: 7em; }
+.as-launch-dialog .as-launch-lock { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.as-launch-dialog .as-launch-lock:disabled { opacity: 0.7; }
+.as-launch-dialog .as-launch-prefill { margin: 0 0 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
