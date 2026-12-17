@@ -59,7 +59,7 @@ export function revealIn(nav: TodoNav, t: Todo): TodoNav {
 export function ordered(todos: Todo[], sort: TodoSort = "smart"): Todo[] {
   const rank = (t: Todo) => (t.status === "done" ? 2 : overdue(t) ? 0 : 1);
   const prio = (t: Todo) => PRIO_RANK[t.priority ?? "normal"] ?? 1;
-  const due = (a: Todo, b: Todo) => (a.due ?? "9999").localeCompare(b.due ?? "9999");
+  const due = (a: Todo, b: Todo) => a.due.localeCompare(b.due);
   const newest = (a: Todo, b: Todo) => (b.created_at ?? "").localeCompare(a.created_at ?? "");
   const smart = (a: Todo, b: Todo) => rank(a) - rank(b) || prio(a) - prio(b) || due(a, b) || newest(a, b);
   const by: Record<TodoSort, (a: Todo, b: Todo) => number> = {
@@ -74,7 +74,6 @@ export function ordered(todos: Todo[], sort: TodoSort = "smart"): Todo[] {
 }
 
 export function DueChip({ t }: { t: Todo }) {
-  if (!t.due) return null;
   const late = overdue(t);
   const now = t.status !== "done" && t.due === today();
   return <span className={`chip todo-due ${late ? "overdue" : now ? "today" : ""}`} title={late ? `Overdue: it was due ${t.due}` : `Due ${t.due}`} data-testid={late ? "todo-overdue" : "todo-due"}>
@@ -151,6 +150,7 @@ type Flush = () => Promise<boolean>;
 export default function TodoView({ todos, err: loadErr, onRetry, nav, onNav, sessions, owner, onSource }: { todos: Todo[] | null; err?: string | null; onRetry?: () => void;
   nav: TodoNav; onNav: (n: TodoNav) => void; sessions: AgentSession[]; owner: boolean; onSource: (t: Todo) => void }) {
   const cols = useColumns("todos");
+  const [deadline, setDeadline] = useState<string | null>(null);
   const [title, setTitle] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const flushRef = useRef<Flush>(async () => true);
@@ -164,8 +164,12 @@ export default function TodoView({ todos, err: loadErr, onRetry, nav, onNav, ses
   const disc = useInsightsDiscussion("@todos", open ? `todo:${open.id}` : null, sessions, start,
     { label: "to-do", onFold: () => cols.setMainFolded(true) }, "/todos/discussion", "todos");
   useEffect(() => {
-    if (nav.reveal && open) onNav({ ...revealIn(nav, open), reveal: undefined });
-  }, [nav, open, onNav]);
+    if (!nav.reveal) return;
+    if (!nav.id) {
+      if (cols.list.folded) cols.list.setFolded(false);
+      onNav({ ...nav, reveal: undefined });
+    } else if (open) onNav({ ...revealIn(nav, open), reveal: undefined });
+  }, [nav, open, onNav, cols.list]);
   // another to-do is shown, or one is added, only once what is typed in the open one is saved (else it stays open, with
   // what was typed and why it was not saved)
   const select = async (id: string) => {
@@ -178,7 +182,8 @@ export default function TodoView({ todos, err: loadErr, onRetry, nav, onNav, ses
     if (!(await flushRef.current())) return;
     try {
       const r = await addTodos([{ title: title.trim(), source: "manual" }], {
-        assignee: nav.assignee && nav.assignee !== "-" ? nav.assignee : null, priority: nav.priority || undefined });
+        due: deadline, assignee: nav.assignee && nav.assignee !== "-" ? nav.assignee : null, priority: nav.priority || undefined });
+      setDeadline(null);
       setTitle("");
       const t = r.added[0];
       if (t) onNav({ ...revealIn(nav, t), id: t.id });
@@ -192,8 +197,9 @@ export default function TodoView({ todos, err: loadErr, onRetry, nav, onNav, ses
     <div className="insights-view todo-view" data-testid="todo-view">
       <div className="insights-body">
         <Columns cols={cols} mainLabel="to-do" panel={disc.panel} panelShown={disc.shown} list={<>
-          <form className="row nowrap todo-new" onSubmit={(e) => { e.preventDefault(); void add(); }}>
+          <form className="row todo-new" onSubmit={(e) => { e.preventDefault(); void add(); }}>
             <input value={title} maxLength={300} onChange={(e) => setTitle(e.target.value)} placeholder="New to-do…" data-testid="todo-new-title" />
+            <label className="row nowrap">Due <input type="date" required value={deadline ?? today(7)} onChange={(e) => setDeadline(e.target.value)} data-testid="todo-new-due" /></label>
             <button className="btn small primary" disabled={!title.trim()} data-testid="todo-new-add">Add</button>
           </form>
           <div className="row nowrap todo-search">
@@ -422,7 +428,7 @@ function TodoDetail({ t, owner, onSource, onAsk, onDeleted, flushRef }: { t: Tod
         </label>
         <label>Due
           <span className="row nowrap">
-            <input type="date" value={t.due ?? ""} onChange={(e) => void save({ due: e.target.value })} data-testid="todo-due-input" />
+            <input type="date" required value={t.due} onChange={(e) => { if (e.target.value) void save({ due: e.target.value }); }} data-testid="todo-due-input" />
             <DueChip t={t} />
           </span>
         </label>

@@ -6,7 +6,7 @@ export type TodoSource = "insights" | "radar" | "manual";
 export type TodoPriority = "high" | "normal" | "low";
 export interface Todo {
   id: string; title: string; notes: string; status: TodoStatus; priority: TodoPriority; source: TodoSource; repo: string | null; source_key: string | null;
-  source_label: string | null; name_key: string | null; context: string; assignee: string | null; due: string | null; issue_url: string | null;
+  source_label: string | null; name_key: string | null; context: string; assignee: string | null; due: string; issue_url: string | null;
   /** its GitHub issue is being made (from this or another tab) */
   issue_pending?: boolean;
   /** pending: being made; uncertain: GitHub's answer was unclear or lost (or the server stopped half-way), so whether it
@@ -42,18 +42,19 @@ export function useOpenTodo(on: (id: string) => void) {
 }
 
 export async function addTodos(items: NewTodo[], extra: { assignee?: string | null; due?: string | null; priority?: TodoPriority } = {}) {
-  const r = await post<{ added: Todo[]; existing: Todo[] }>("/todos", { items, ...extra });
+  const r = await post<{ added: Todo[]; existing: Todo[] }>("/todos", { items, ...extra, due: extra.due || today(7) });
   todosChanged();
   return r;
 }
 
 /** Today in the browser's time zone (YYYY-MM-DD): a to-do due before it is overdue. */
-export function today(): string {
+export function today(daysAhead = 0): string {
   const d = new Date();
+  d.setDate(d.getDate() + daysAhead);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
-export const overdue = (t: Todo) => t.status !== "done" && !!t.due && t.due < today();
+export const overdue = (t: Todo) => t.status !== "done" && t.due < today();
 
 /** Every to-do while `enabled` (the To-do list shows): loaded again when they change, and every minute so that what
  * becomes overdue shows. A failed load keeps what was shown and says why (`err`; `reload` tries again). */
@@ -74,8 +75,10 @@ export function useTodos(enabled: boolean) {
     if (!enabled) return;
     void load();
     window.addEventListener(CHANGED, load);
-    const t = setInterval(() => { if (document.visibilityState !== "hidden") void load(); }, 60_000);
-    return () => { latest.current++; window.removeEventListener(CHANGED, load); clearInterval(t); };
+    const refresh = () => { if (document.visibilityState === "visible") void load(); };
+    document.addEventListener("visibilitychange", refresh);
+    const t = setInterval(refresh, 60_000);
+    return () => { latest.current++; window.removeEventListener(CHANGED, load); document.removeEventListener("visibilitychange", refresh); clearInterval(t); };
   }, [enabled, load]);
   return { todos, err, reload: load };
 }
@@ -84,18 +87,23 @@ export function useTodos(enabled: boolean) {
  * when they change, every minute while the page is visible and when it becomes visible again. */
 export function useOverdueCount(enabled: boolean) {
   const [n, setN] = useState(0);
-  const load = useCallback(async () => {
-    try { setN((await get<{ overdue: number }>(`/todos/summary?today=${today()}`)).overdue); } catch { /* the badge keeps what it showed */ }
-  }, []);
   useEffect(() => {
     if (!enabled) return;
+    let latest = 0;
+    const load = async () => {
+      const request = ++latest;
+      try {
+        const result = await get<{ overdue: number }>(`/todos/summary?today=${today()}`);
+        if (request === latest) setN(result.overdue);
+      } catch { /* the badge keeps what it showed */ }
+    };
     void load();
     const vis = () => { if (document.visibilityState === "visible") void load(); };
     window.addEventListener(CHANGED, load);
     document.addEventListener("visibilitychange", vis);
     const t = setInterval(() => { if (document.visibilityState !== "hidden") void load(); }, 60_000);
-    return () => { window.removeEventListener(CHANGED, load); document.removeEventListener("visibilitychange", vis); clearInterval(t); };
-  }, [enabled, load]);
+    return () => { latest++; window.removeEventListener(CHANGED, load); document.removeEventListener("visibilitychange", vis); clearInterval(t); };
+  }, [enabled]);
   return n;
 }
 

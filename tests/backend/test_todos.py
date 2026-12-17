@@ -3,6 +3,7 @@ assignee), discussed with the agent with their source as material, and made into
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 
 from backend.app.insights import settings as ist
@@ -55,8 +56,10 @@ async def test_add_follow_up_and_discuss(running_app, tmp_path):
     r = await api.patch(f"/api/v1/todos/{tid}", json={"status": "done", "notes": "Asked Bob", "assignee": ""})
     t = r.json()
     assert (t["status"], t["notes"], t["assignee"]) == ("done", "Asked Bob", None) and t["done_at"] and t["source_path"].endswith(name)
-    t = (await api.patch(f"/api/v1/todos/{tid}", json={"status": "doing", "due": ""})).json()
-    assert t["done_at"] is None and t["due"] is None
+    for empty in ("", None):
+        assert (await api.patch(f"/api/v1/todos/{tid}", json={"due": empty})).status_code == 400
+    t = (await api.patch(f"/api/v1/todos/{tid}", json={"status": "doing"})).json()
+    assert t["done_at"] is None and t["due"] == "2026-12-20"
     assert (await api.patch(f"/api/v1/todos/{tid}", json={"issue_url": "https://evil.example/x"})).status_code == 400
     ls = (await api.get("/api/v1/todos")).json()
     assert ls["counts"] == {"open": 3, "doing": 1, "done": 0} and ls["assignees"] == ["alice"]
@@ -191,6 +194,11 @@ async def test_priority_and_overdue_summary(running_app, tmp_path):
     assert (await api.get("/api/v1/todos/summary", params={"today": "2026-12-31"})).json() == {"active": 1, "overdue": 1}
     assert (await api.get("/api/v1/todos/summary", params={"today": "16/12"})).status_code == 400
     assert {t["id"]: t["priority"] for t in (await api.get("/api/v1/todos")).json()["todos"]}[later["id"]] == "low"
+    await api.patch(f"/api/v1/todos/{late['id']}", json={"status": "open"})
+    for day, count in [("2026-12-10", 0), ("2026-12-30", 1), ("2026-12-31", 2)]:
+        assert (await api.get("/api/v1/todos/summary", params={"today": day})).json()["overdue"] == count
+    batch = await api.post("/api/v1/todos", json={"items": [{"title": "A"}, {"title": "B"}]})
+    assert {t["due"] for t in batch.json()["added"]} == {(dt.date.today() + dt.timedelta(days=7)).isoformat()}
 
 
 async def test_issue_preview_edit_and_one_at_a_time(running_app, tmp_path):
@@ -254,7 +262,7 @@ async def test_issue_preview_edit_and_one_at_a_time(running_app, tmp_path):
     assert (await api.get(f"/api/v1/todos/{t3['id']}/issue-preview")).json()["retry"] is True
     r = await api.post(f"/api/v1/todos/{t3['id']}/issue", json={"repo": "acme/proj", "assignee": "", "retry": True})
     assert r.status_code == 201, r.text
-    assert "assignees" not in sent[-1][2] and sent[-1][2]["body"] == "Other"
+    assert "assignees" not in sent[-1][2] and sent[-1][2]["body"] == f"Other\n\n_Due {t3['due']}._"
     assert r.json()["todo"]["issue_state"] is None and r.json()["todo"]["issue_attempt"] is None
     # while it is being made (a live claim): not deleted, not linked or unlinked by hand
     with h.ctx.db.write() as s:

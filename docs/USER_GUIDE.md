@@ -3000,6 +3000,12 @@ interests. A **•** on the icon means a new digest.
 The checklist icon in the activity bar: the new things of Repo Insights and AI Radar you want to follow up, and your
 own to-dos. Its red badge counts the to-dos that are overdue.
 
+Every to-do starts with a deadline seven calendar days away, including items added in bulk. Choose another date
+under **Due** when adding a manual to-do or editing any to-do. On upgrade, undated items get a week from the
+upgrade date; existing dates stay as set. An unfinished item becomes overdue the day after its deadline in your
+browser’s time zone. Click **⚠ N overdue** in the top bar to see all overdue items, earliest deadline first,
+regardless of current filters. Completing or rescheduling an item for today or later clears it from the count.
+
 - **Adding**: next to every NEW badge in a Repo Insights report or daily summary (also in reports opened together),
   and in an AI Radar digest (daily, or an earlier weekly one) or report, **＋ To-do** adds that new thing to the list
   (with the line it appeared in and where it was seen: each report of several opened together is its own source);

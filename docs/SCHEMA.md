@@ -244,7 +244,7 @@ once. Its discussions with the agent are `kv_settings` `insights_disc:@todos:tod
 | `name_key` | TEXT, nullable | The new thing's name as read marks keep it (lower case, spaces collapsed): one to-do per name and `repo`. |
 | `context` | TEXT | The bullet or paragraph it appeared in (plain text). |
 | `assignee` | VARCHAR(100), nullable | The GitHub login it is assigned to in this list (GitHub is only told when an issue is made of it). |
-| `due` | VARCHAR(10), nullable | Due date (`YYYY-MM-DD`). |
+| `due` | VARCHAR(10), not null | Deadline (`YYYY-MM-DD`), defaulting to seven calendar days after creation. |
 | `issue_url` | TEXT, nullable | The GitHub issue made for it (or linked to it). |
 | `issue_claim` | VARCHAR(36), nullable | Set while its GitHub issue is being made, so that a second "Create issue" meanwhile is refused instead of making a second issue; cleared when GitHub answers. |
 | `issue_claim_at` | DATETIME, nullable | When that began (a claim older than 10 minutes is stale: the server stopped half-way, and whether GitHub made the issue is unknown). |

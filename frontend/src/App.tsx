@@ -1294,6 +1294,14 @@ export default function App() {
         </button>
         <span className="brand-mark">W</span>
         <span className="brand-title">Wiki Reader</span>
+        <span role="status" aria-live="polite" hidden={!todosLate}>
+          {todosLate > 0 && <button className="btn small todo-alarm" data-testid="todo-alarm" title="Show all overdue to-dos" onClick={() => {
+            setTodoNav({ ...TODO_NAV, overdue: true, sort: "due", reveal: true });
+            updatePrefs({ sidebarView: "todos", listOpen: true });
+            setView("todos");
+            setMobilePane("doc");
+          }}>⚠ {todosLate} overdue</button>}
+        </span>
         <span className="nav-arrows">
           <button className="icon-btn small" disabled={!navBack.current.length} onClick={() => void navGo(-1)} title="Back to where you were before following a link (Alt+←)" aria-label="Back" data-testid="nav-back">←</button>
           <button className="icon-btn small" disabled={!navFwd.current.length} onClick={() => void navGo(1)} title="Forward (Alt+→)" aria-label="Forward" data-testid="nav-forward">→</button>

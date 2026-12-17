@@ -170,7 +170,7 @@ class Todo(Base):
     name_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     context: Mapped[str] = mapped_column(Text, nullable=False, default="")
     assignee: Mapped[str | None] = mapped_column(String(100), nullable=True)
-    due: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    due: Mapped[str] = mapped_column(String(10), nullable=False)
     issue_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     issue_claim: Mapped[str | None] = mapped_column(String(36), nullable=True)  # its GitHub issue is being made (one at a time)
     issue_claim_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

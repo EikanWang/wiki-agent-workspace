@@ -221,7 +221,8 @@ def _check_item(it: NewItem) -> tuple[str | None, str | None]:
 def add_todos(body: NewTodosIn, ctx: AppContext = Depends(require_auth_mutating)):
     """Adds to-dos (one, or every new thing of a summary at once). A new thing already in the list (the same name of the
     same repository, or of AI Radar) is not added twice: it is returned under `existing`."""
-    assignee, due = _login(body.assignee), _due(body.due)
+    assignee = _login(body.assignee)
+    due = _due(body.due) or (dt.date.today() + dt.timedelta(days=7)).isoformat()
     checked = [(it, *_check_item(it)) for it in body.items]
     added: list[dict[str, Any]] = []
     existing: list[dict[str, Any]] = []
@@ -251,7 +252,7 @@ class PatchIn(BaseModel):
     status: Literal["open", "doing", "done"] | None = None
     priority: Literal["high", "normal", "low"] | None = None
     assignee: str | None = Field(None, max_length=100)  # "" unassigns
-    due: str | None = Field(None, max_length=10)  # "" clears it
+    due: str | None = Field(None, max_length=10)
     issue_url: str | None = Field(None, max_length=500)  # "" unlinks the issue
 
 
@@ -271,7 +272,10 @@ def update_todo(tid: str, body: PatchIn, ctx: AppContext = Depends(require_auth_
         if "assignee" in patch:
             t.assignee = _login(patch["assignee"])
         if "due" in patch:
-            t.due = _due(patch["due"])
+            due = _due(patch["due"])
+            if not due:
+                raise ApiError(400, "INVALID_DATE", "Choose a deadline for this to-do.")
+            t.due = due
         if "issue_url" in patch:
             url = (patch["issue_url"] or "").strip()
             if url and not re.match(r"^https://github\.com/[\w.-]+/[\w.-]+/(issues|pull)/\d+$", url):
@@ -349,9 +353,10 @@ def issue_body(t: dict[str, Any]) -> str:
         lines.append(f"_Seen in {where}{' · ' + t['source_label'] if t['source_label'] else ''}._")
     if t.get("priority") and t["priority"] != "normal":
         lines.append(f"_Priority: {t['priority']}._")
-    if t["due"]:
-        lines.append(f"_Due {t['due']}._")
-    return "\n".join(lines).strip() or t["title"]
+    if not lines:
+        lines = [t["title"], ""]
+    lines.append(f"_Due {t['due']}._")
+    return "\n".join(lines).strip()
 
 
 @router.get("/todos/{tid}/issue-preview")

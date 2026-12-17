@@ -8886,6 +8886,11 @@ test("To-do list: a new thing of Repo Insights added from its NEW badge, followe
     const detail = page.getByTestId("todo-detail");
     await expect(detail.getByTestId("todo-title")).toHaveValue("Ring buffer API");
     await expect(detail.getByTestId("todo-context")).toContainText("a new API");
+    const defaultDue = await page.evaluate(() => {
+      const d = new Date();
+      return new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate() + 7)).toISOString().slice(0, 10);
+    });
+    await expect(detail.getByTestId("todo-due-input")).toHaveValue(defaultDue);
     await detail.getByTestId("todo-assignee").fill("octocat");
     await detail.getByTestId("todo-assignee-save").click();
     await expect(page.locator('[data-testid="todo-item"]').first()).toContainText("octocat");
@@ -8908,6 +8913,7 @@ test("To-do list: a new thing of Repo Insights added from its NEW badge, followe
     // done: the badge stops counting it; back to where it was seen
     await detail.getByTestId("todo-status-done").click();
     await expect(page.getByTestId("activity-todos-badge")).toHaveCount(0);
+    await expect(page.getByTestId("todo-alarm")).toHaveCount(0);
     await detail.getByTestId("todo-source").click();
     await expect(page.getByTestId("insights-file-view")).toContainText("Old day");
     await expect(page.getByTestId("insights-file-view").locator('.waw-todo-add[data-todo-name="ring buffer api"]').first()).toHaveAttribute("data-label", "✓ Done");
@@ -9072,8 +9078,12 @@ test("To-do list: new things of reports shown together and of an earlier weekly 
     // a new to-do of your own while the list shows only Done: the list shows it
     await page.locator('[data-testid="todo-filter-status"][data-value="done"]').click();
     await page.getByTestId("todo-new-title").fill("Write the plan");
+    await page.getByTestId("todo-new-due").fill("2019-02-01");
     await page.getByTestId("todo-new-add").click();
     await expect(detail.getByTestId("todo-title")).toHaveValue("Write the plan");
+    await expect(page.getByTestId("todo-alarm")).toContainText("2 overdue");
+    await detail.getByTestId("todo-due-input").fill("2099-02-01");
+    await expect(page.getByTestId("todo-alarm")).toContainText("1 overdue");
     await expect(page.locator('[data-testid="todo-item"].selected')).toContainText("Write the plan");
     await expect(page.locator('[data-testid="todo-filter-status"][data-value="active"]')).toHaveClass(/selected/);
     // the overdue badge elsewhere (a small request), not the whole list
@@ -9084,8 +9094,11 @@ test("To-do list: new things of reports shown together and of an earlier weekly 
     await expect(page.getByTestId("activity-todos-badge")).toHaveText("1");
     expect(lists).toEqual([]);
 
+    await page.getByTestId("todo-alarm").click();
+    await expect(page.getByTestId("todo-item")).toHaveCount(1);
+    await expect(page.getByTestId("todo-item")).toContainText("Diffusion LMs");
+    await page.getByTestId("todo-filter-overdue").click();
     // back to where each was seen: the weekly digest (at the new thing), the report
-    await page.getByTestId("activity-todos").click();
     await page.locator('[data-testid="todo-item"]', { hasText: "Sparse attention" }).click();
     await detail.getByTestId("todo-source").click();
     await expect(page.locator('[data-testid="radar-digest"][data-kind="weekly"][data-day="2026-11-02"]')).toBeVisible();
@@ -9233,7 +9246,7 @@ test("To-do list: a GitHub issue whose answer was lost is not made again by itse
     await expect(form.getByTestId("todo-issue-repo")).toHaveValue("acme/lost2");
     await expect(form.getByTestId("todo-issue-body")).toHaveValue("Sent once"); // what was sent then
     await form.getByTestId("todo-issue-reset").click();
-    await expect(form.getByTestId("todo-issue-body")).toHaveValue(never); // back to the current to-do
+    await expect(form.getByTestId("todo-issue-body")).toHaveValue(`${never}\n\n_Due ${await detail.getByTestId("todo-due-input").inputValue()}._`);
     await expect(form.getByTestId("todo-issue-create")).toHaveText("Create it again");
     await form.getByTestId("todo-issue-create").click();
     await expect(detail.getByTestId("todo-issue-link")).toContainText("acme/lost2/issues/");
