@@ -1451,17 +1451,20 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
   const start = sizing && (sizing.key.startsWith("data:") ? original.dat[sizing.key.slice(5)] : original.op[sizing.key]);
   const preview = sizing && start ? { w: start.w + sizing.dx, h: start.h + sizing.dy } : undefined;
   const geo = sizing && preview ? geometry(def, reg, resizeLayout(layout, original, sizing.key, preview), mode, !!overlay) : original;
-  const live = useRef({ onMove, onWire, onResize, onMarks, onSel, zoom, original, enclosed: (_b: Box): string[] => [], lasso: (_e: PointerEvent) => {} });
-  live.current = { onMove, onWire, onResize, onMarks, onSel, zoom, original, enclosed: (b: Box) => enclosed(b), lasso: (e: PointerEvent) => lasso(e) };
+  const live = useRef({ onMove, onWire, onResize, onMarks, onSel, zoom, original, enclosed: (_b: Box): string[] => [], lasso: (_e: PointerEvent) => {}, blank: (_e: MouseEvent) => {} });
+  live.current = { onMove, onWire, onResize, onMarks, onSel, zoom, original, enclosed: (b: Box) => enclosed(b), lasso: (e: PointerEvent) => lasso(e), blank: (e: MouseEvent) => blank(e) };
   const at = (e: { clientX: number; clientY: number }) => diagramPoint(e, svg.current, live.current.zoom);
   const acting = act?.type ?? null;
-  // the canvas around the diagram (not its scroll bars) starts a selection rectangle too
+  // the canvas around the diagram (not its scroll bars) starts a selection rectangle too, and a click there selects nothing
   useEffect(() => {
     const host = svg.current?.parentElement;
     if (!host) return;
-    const down = (e: PointerEvent) => { if (e.target === host && e.offsetX < host.clientWidth && e.offsetY < host.clientHeight) live.current.lasso(e); };
+    const inside = (e: MouseEvent) => e.target === host && e.offsetX < host.clientWidth && e.offsetY < host.clientHeight;
+    const down = (e: PointerEvent) => { if (inside(e)) live.current.lasso(e); };
+    const click = (e: MouseEvent) => { if (inside(e)) live.current.blank(e); };
     host.addEventListener("pointerdown", down);
-    return () => host.removeEventListener("pointerdown", down);
+    host.addEventListener("click", click);
+    return () => { host.removeEventListener("pointerdown", down); host.removeEventListener("click", click); };
   }, []);
   useEffect(() => {
     if (!acting) return;
@@ -1483,7 +1486,11 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
     const up = (e: PointerEvent) => {
       const a = cur.current;
       setAct(null);
-      if (a?.type === "move" && moved.current) live.current.onMove(a.key, Math.round(a.dx), Math.round(a.dy));
+      if (a?.type === "move" && moved.current) {
+        live.current.onMove(a.key, Math.round(a.dx), Math.round(a.dy));
+        // the click that ends the drag (wherever it lands) is no selection; a drag released off the canvas leaves none to skip
+        window.setTimeout(() => { moved.current = false; }, 0);
+      }
       if (a?.type === "resize" && moved.current) {
         const { original, onResize } = live.current;
         const b = a.key.startsWith("data:") ? original.dat[a.key.slice(5)] : original.op[a.key];
@@ -1557,7 +1564,17 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
       <path d="M-12,-2 L-2,-12 M-7,-2 L-2,-7" fill="none" stroke="currentColor" strokeWidth="1.6" />
     </g>
   );
+  // a click on empty canvas (the sheet, the space around it, an open Loop's body) selects nothing and unmarks every node;
+  // with Shift or Ctrl (adding to the marks) it keeps both
+  const blank = (e: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) => {
+    if (moved.current) { moved.current = false; return; }
+    if (e.shiftKey || e.ctrlKey || e.metaKey) return;
+    onSel(null);
+    if (marks.length) onMarks?.([], false);
+  };
   const click = (key: string) => (e: React.MouseEvent) => {
+    // an open Loop's body is canvas: its title bar selects the Loop
+    if ((e.target as Element).classList?.contains("ncv-body")) return;
     e.stopPropagation();
     if (moved.current) { moved.current = false; return; }
     if ((e.shiftKey || e.ctrlKey || e.metaKey) && !key.startsWith("data:") && !readOnly) onMark(key); else onSel(key);
@@ -1626,11 +1643,25 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
       onMenu(key, r.left + 12, r.top + 12);
     },
   };
+  // the selection and the marks are outlined above every node, edge and run state (below the ports), so no node style hides them
+  const kindAt = new Map(ents.map((e) => [e.path, String(e.node.kind ?? "")]));
+  const ring = (key: string, what: "selected" | "marked", gap: number) => {
+    const data = key.startsWith("data:"), b = data ? dat[key.slice(5)] : op[key], k = kindAt.get(key);
+    if (!b) return null;
+    const r = (data ? 14 : k === "loop" ? 12 : k === "decision" || k === "branch" ? 2 : 8) + gap;
+    const box = { x: b.x - gap, y: b.y - gap, width: b.w + 2 * gap, height: b.h + 2 * gap, rx: r };
+    return (
+      <g key={`${what}|${key}`} className={`ncv-ring ${what}`} data-testid="ncv-ring" data-key={key} data-ring={what}>
+        {what === "selected" && <rect {...box} className="ncv-ring-halo" />}
+        <rect {...box} className="ncv-ring-line" />
+      </g>
+    );
+  };
   return (
     <svg ref={svg} className={`wf-graph dat-graph ncv-graph m-${mode}${acting === "wire" ? " wiring" : ""}`} width={geo.width * zoom} height={geo.height * zoom} viewBox={`${geo.left} ${geo.top} ${geo.width} ${geo.height}`}
       style={acting === "move" || acting === "box" ? { overflow: "visible" } : undefined}
       onPointerDown={lasso} data-testid="dat-graph" data-mode={mode} data-isolated={only ? only.key : undefined} role="group"
-      aria-label={only ? `Data flow of ${only.key.startsWith("data:") ? only.key.slice(5) : only.key} only: ${ents.length} operations and ${data.length} data nodes` : `Graph of ${def.id}: ${ents.length} operations and ${data.length} data nodes, ${MODES[mode]} view`} onClick={() => { if (!moved.current) onSel(null); moved.current = false; }}>
+      aria-label={only ? `Data flow of ${only.key.startsWith("data:") ? only.key.slice(5) : only.key} only: ${ents.length} operations and ${data.length} data nodes` : `Graph of ${def.id}: ${ents.length} operations and ${data.length} data nodes, ${MODES[mode]} view`} onClick={blank}>
       <defs>
         <marker id="ncv-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" className="wf-arrowhead forward" /></marker>
         <marker id="ncv-arrow-data" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" className="ncv-arrowhead-data" fill="none" /></marker>
@@ -1773,6 +1804,10 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
           </g>
         );
       })}
+      <g className="ncv-rings" aria-hidden="true">
+        {marks.map((m) => ring(m, "marked", m === sel ? 10 : 5))}
+        {sel && ring(sel, "selected", 5)}
+      </g>
       <g className="ncv-handles">
         {ents.flatMap((e) => {
           const p = ports[e.path], lbl = `${e.path}.`, cp = fold.compact.has(e.path);
