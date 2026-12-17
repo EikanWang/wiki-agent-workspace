@@ -1776,7 +1776,17 @@ export default function App() {
           </section>
         )}
         <section className="center agents-center" style={{ display: view === "agents" ? undefined : "none" }}>
-          {authed && <AgentMonitor watched={watched} onWatched={setWatched} visible={view === "agents"} onAlarms={setAlarms} autoVersion={autoVersion} />}
+          {authed && <AgentMonitor watched={watched} onWatched={setWatched} visible={view === "agents"} onAlarms={setAlarms} autoVersion={autoVersion}
+            workspaces={workspaces} onReviewChanges={(ws) => {
+              const back = navBack.current;
+              const fwd = navFwd.current;
+              pushNav(); // Back returns to the Agents dashboard
+              if (ws !== getWorkspace()) {
+                switchWorkspace(ws, false);
+                if (getWorkspace() !== ws) { navBack.current = back; navFwd.current = fwd; setNavTick((n) => n + 1); return; } // stayed (unsaved edits)
+              }
+              openDiff("", true);
+            }} />}
         </section>
 
         <section className="center local-center" style={{ display: view === "local" ? undefined : "none" }}>

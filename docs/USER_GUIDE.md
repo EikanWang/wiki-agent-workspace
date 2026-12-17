@@ -2537,6 +2537,37 @@ a terminal or another tool — and tells you when one needs you.
 Sessions are read where the agents keep them: `opencode session list` / `opencode export`, `$CODEX_HOME/sessions`,
 `$CLAUDE_CONFIG_DIR/projects` (default `~/.claude`). `[agents.claude] bin` sets the Claude Code executable.
 
+### Picking up work across several agents
+
+Open **Agents → By status** to decide where to spend your attention. Start with **Needs you** for questions or problems,
+check **Ready for review** for finished sessions with new updates, and leave **Working** sessions to run.
+Once you acknowledge the updates, a finished session moves to **Idle**. Unavailable sessions appear under
+**Not found**. **Parked** is for tasks you want
+to set aside. Parking a session changes how you organize it; the agent can still run.
+
+Read the card for the goal, progress, current activity and next step. These are short extracts from the agent's
+conversation, generated locally as the monitor refreshes. **Refresh all** checks again on demand. No extra model
+calls are needed. Open the conversation for the complete answer, especially when the agent hasn't stated a next
+step. **Changes** shows recent updates and, for an open workspace, a shortcut to review its uncommitted changes.
+That diff covers the whole folder, including edits by others. Use **Reply** to answer directly on the card or
+**Terminal** to open the provider's interactive session. In **Context…**, enter your own goal or clear it to
+restore the automatic one. You can also edit and save notes in the open conversation's **Context** section.
+
+**New since your last visit** starts with the latest request and what followed it. Opening a conversation marks
+the updates as seen but keeps them on screen until you choose **Got it**. You can also use **Mark seen** on a
+card or **mark all seen** for every monitored session, including those hidden by filters. Scanning the dashboard
+doesn't mark conversations as read. Search by name, goal, notes or tags, filter by priority, or select **new only**
+to see sessions with updates. Expand **Today** to see activity across
+monitored sessions since midnight UTC. Both lists are condensed; open the session for the full history.
+
+For example, if three agents are investigating a slowdown, open **Context…** on each card, give them the same
+task group, *Import performance*, and **Save**. Choose **By project** to see them together (stars come first in
+their own group). Click a tag such as *benchmark* or *release* to find work across groups. Give the release blocker high
+priority. In the benchmark session, link the profiler as a dependency and add a personal note such as
+“Compare with Tuesday's baseline before merging.” Use a related-session link for a parallel investigation
+that doesn't block the benchmark. These links help you check progress and switch conversations; they don't
+schedule agents. Notes stay separate from the agent conversation and survive automatic summary updates.
+
 ## After a reload or closing the browser
 
 The window comes back as you left it: the folders and document tabs, the active document with its reading

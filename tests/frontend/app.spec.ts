@@ -6772,6 +6772,110 @@ test("pictures: pasted into a discussion reply or a new chat, they go to the age
 });
 
 // e2e shard split: the tests from here on pass without the ones above (scripts/test.sh --e2e may run them on a server of their own)
+test("Agents dashboard: a new turn after leaving a conversation appears in catch-up", async ({ page }) => {
+  const sid = "ses_dashboard123456789";
+  const file = path.join(path.dirname(workspaceDir()), "fake-agent-state", `opencode_export_${sid}.json`);
+  const start = Date.now() - 5000;
+  function publish(...texts: string[]) {
+    const messages = texts.map((text, i) => {
+      const created = start + i * 1000;
+      const info = i % 2 ? { role: "assistant", time: { created, completed: created + 1 }, finish: "stop" }
+        : { role: "user", time: { created } };
+      return { info, parts: [{ type: "text", text }] };
+    });
+    fs.writeFileSync(file, JSON.stringify({ messages, info: { id: sid, directory: workspaceDir(),
+      title: "Dashboard benchmark", time: { updated: Date.now() } } }));
+  }
+  const firstTurn = ["Investigate slow imports", "Found duplicate reads."];
+  publish(...firstTurn);
+  await login(page);
+  await page.getByTestId("activity-agents").click();
+  await page.getByTestId("mon-manual-provider").selectOption("opencode");
+  await page.getByTestId("mon-manual-id").fill(sid);
+  await page.getByTestId("mon-manual-add").click();
+  const card = page.locator(`[data-testid="mon-card-wrap"][data-key="opencode:${sid}"]`);
+  await expect(card).toContainText(firstTurn[0], { timeout: 15000 });
+  const seen = page.waitForResponse(r => r.url().includes(`/${sid}/dashboard`) && r.request().postDataJSON()?.seen);
+  await card.getByTestId("mon-card").click();
+  await expect(page.getByTestId("mon-stage")).toContainText(firstTurn[1]);
+  expect((await seen).ok()).toBeTruthy();
+  await page.getByTestId("mon-stage-close").click();
+  publish(...firstTurn, "Check the fix", "Benchmark completed in 14 seconds.");
+  await page.getByTestId("mon-refresh").click();
+  await expect(card).toContainText("14 seconds", { timeout: 30000 });
+  const catchup = card.getByTestId("mon-catchup");
+  await expect(catchup).toContainText("14 seconds");
+  await expect(catchup).not.toContainText(firstTurn[1]);
+  await page.getByTestId("mon-today-toggle").click();
+  await expect(page.locator(`[data-testid="mon-today-row"][data-key="opencode:${sid}"]`)).toContainText("14 seconds");
+
+  // A second session owns the prerequisite. Saving metadata must not clear unread activity.
+  const dep = "ses_profile123456789";
+  await page.getByTestId("mon-manual-id").fill(dep);
+  await page.getByTestId("mon-manual-add").click();
+  const other = page.locator(`[data-testid="mon-card-wrap"][data-key="opencode:${dep}"]`);
+  await expect(other).toBeVisible({ timeout: 15000 });
+  await card.getByTestId("mon-edit").click();
+  await page.getByTestId("mon-edit-priority-high").click();
+  const goal = `Check the import benchmark\n${"Across all profiles. ".repeat(16).trim()}`;
+  await page.getByTestId("mon-edit-goal").fill(goal);
+  await page.getByTestId("mon-edit-notes").fill("Compare with Tuesday's baseline");
+  await page.getByTestId("mon-edit-group").fill("Import performance");
+  await page.getByTestId("mon-edit-tags").fill("benchmark, release");
+  await page.locator(`[data-testid="mon-edit-dep"][data-key="opencode:${dep}"]`).check();
+  // A failed save must leave the draft in place for retry.
+  const endpoint = `**/monitor/session/opencode/${sid}/dashboard`;
+  await page.route(endpoint, route => route.fulfill({ status: 503, json: { detail: "Try again" } }), { times: 1 });
+  const failed = page.waitForResponse(endpoint);
+  await page.getByTestId("mon-edit-save").click();
+  expect((await failed).status()).toBe(503);
+  await expect(page.getByTestId("mon-edit-notes")).toHaveValue("Compare with Tuesday's baseline");
+  const saved = page.waitForResponse(r => r.url().includes(`/${sid}/dashboard`) && r.request().postDataJSON()?.notes);
+  await page.getByTestId("mon-edit-save").click();
+  expect((await saved).ok()).toBeTruthy();
+  await page.reload();
+  await expect(card).toHaveAttribute("data-priority", "high", { timeout: 15000 });
+  await expect(card.getByTestId("mon-notes")).toContainText("Tuesday");
+  await card.getByTestId("mon-edit").click();
+  await expect(page.getByTestId("mon-edit-goal")).toHaveValue(goal);
+  await page.getByTestId("mon-edit-cancel").click();
+  await expect(card.getByTestId("mon-dep")).toHaveAttribute("data-key", `opencode:${dep}`);
+  await expect(other.getByTestId("mon-blocks")).toHaveAttribute("data-key", `opencode:${sid}`);
+  await expect(catchup).toContainText("14 seconds");
+  await other.getByTestId("mon-edit").click();
+  await page.getByTestId("mon-edit-group").fill("Import performance");
+  await page.getByTestId("mon-edit-save").click();
+  await page.getByTestId("mon-groupby-project").click();
+  const group = page.locator('[data-testid="mon-group"][aria-label="Import performance"]');
+  await expect(group.getByTestId("mon-card")).toHaveCount(2);
+  await page.getByTestId("mon-groupby-status").click();
+  await expect(card).toHaveAttribute("data-bucket", "review");
+  const marked = page.waitForResponse(endpoint);
+  await card.getByTestId("mon-catchup-seen").click();
+  expect((await marked).ok()).toBeTruthy();
+  await page.getByTestId("mon-refresh").click();
+  await expect(page.getByTestId("mon-refresh")).toBeEnabled({ timeout: 15000 });
+  await expect(card).toHaveAttribute("data-unseen", "0");
+  await expect(card).toHaveAttribute("data-bucket", "idle");
+  await card.getByTestId("mon-reply").click();
+  await card.getByTestId("mon-reply-input").fill("Can you rerun this?");
+  await card.getByTestId("mon-park").click();
+  await expect(card).toHaveAttribute("data-bucket", "parked");
+  if (!(await card.getByTestId("mon-reply-input").isVisible())) await card.getByTestId("mon-reply").click();
+  await expect(card.getByTestId("mon-reply-input")).toHaveValue("Can you rerun this?");
+  await other.getByTestId("mon-pick").check();
+  await expect(page.getByTestId("mon-delete-selected")).toBeVisible();
+  await card.locator('[data-testid="mon-tag"][data-tag="release"]').click();
+  await expect(other).toHaveCount(0);
+  await expect(page.getByTestId("mon-delete-selected")).not.toBeVisible();
+  await expect(card).toBeVisible();
+  await card.getByTestId("mon-changes").click();
+  await card.getByTestId("mon-review-diff").click();
+  await expect(page.getByTestId("view-diff")).toHaveClass(/active/);
+  await page.getByTestId("nav-back").click();
+  await expect(card).toBeVisible();
+});
+
 test("Agents: a sound of your choice when a session starts needing you", async ({ page }) => {
   // count the notes played (Web Audio) and the files played (<audio>)
   await page.addInitScript(() => {
@@ -6783,7 +6887,7 @@ test("Agents: a sound of your choice when a session starts needing you", async (
     HTMLMediaElement.prototype.play = function () { w.files.push(this.src.slice(0, 20)); return Promise.resolve(); };
   });
   let alarm = false;
-  await page.route("**/api/v1/monitor/status", async (route) => {
+  await page.route(/\/api\/v1\/monitor\/status(?:\?refresh=1)?$/, async (route) => {
     let r, body;
     try {
       r = await route.fetch();
