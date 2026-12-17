@@ -58,6 +58,7 @@ DESIGN_EXITS = ("goal_at_baseline", "unremovable_gap", "knowledge_gap", "theory_
 TERMINAL = ("completed", "partial", "blocked", "failed", "cancelled")
 STOPS = ("goal", "budget", "correctness", "implementation_gap", "model_gap", "prediction_gap", "knowledge_gap_after")
 REVIEW_EXIT = "gap_stopped"
+VERIFY_OK = "OK: run deliverables consistent"
 
 DESIGN_IFACE = {"inputs": {"case": "KbCase", "projection": "KbProjection", "baseline": "KbBaseline",
                            "state": "KbState"},
@@ -502,6 +503,17 @@ def text(v: Any) -> str:
     return "" if v is None else v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
 
 
+def filled(v: Any) -> bool:
+    """A recorded value with content: not None, an empty or blank string, or an empty (or all-empty) container."""
+    if isinstance(v, str):
+        return bool(v.strip())
+    if isinstance(v, dict):
+        return any(filled(x) for x in v.values())
+    if isinstance(v, (list, tuple)):
+        return any(filled(x) for x in v)
+    return v is not None
+
+
 def number(v: Any) -> float | None:
     if isinstance(v, bool):
         return float(v)
@@ -512,7 +524,9 @@ class Archive:
     """The records of a finished kbtorch loop directory (RUN_DIR) as handoff replies labelled `archive`. Only the
     inputs of each step are read (the design, the blind prediction, the build's asm gate, the paired runner files,
     the full checks, the measured counters, the design_asm_check, the hypothesis of a gap, result.json's sources); the
-    archive's own comparisons, outcomes and stops are not, so the Studio gates decide."""
+    archive's own comparisons, outcomes and stops are not, so the Studio gates decide. Files are only read and hashed:
+    no code of the archive is imported or run. A record that fails a check is no reply (the run waits there) and the
+    reason is printed."""
 
     def __init__(self, run_dir: Path, public: Path | None = None):
         self.dir = run_dir.resolve()
@@ -521,6 +535,35 @@ class Archive:
         self.case_id = self.result["case"]
         self.target = self.result["target_workload"]
         self.public = (public / "cases" / self.case_id / "public") if public else None
+
+    @staticmethod
+    def refuse(why: str) -> None:
+        print(f"  archive: {why}")
+        return None
+
+    def device_problem(self) -> str | None:
+        """The run must be a B580 run: result.json's device and 00_device.json's (when present) name the B580."""
+        names = [("result.json", self.result.get("device"))]
+        if self.exists("00_device.json"):
+            dev = self.load("00_device.json")
+            if isinstance(dev, dict) and "mixes" not in dev and len(dev) == 1 and isinstance(next(iter(dev.values())), dict):
+                name, table = next(iter(dev.items()))  # kbtorch's device-bw cache layout {device name: table}
+                dev = {"device": table.get("device", name)}
+            names.append(("00_device.json", dev.get("device") if isinstance(dev, dict) else None))
+        bad = [f"{f} device {d!r}" for f, d in names if "B580" not in text(d)]
+        return f"not a B580 run ({', '.join(bad)})" if bad else None
+
+    def tree(self, root: Path) -> dict[str, str] | None:
+        """sha256 of every file under root by its relative path; None when root is missing or holds a symlink."""
+        if not root.is_dir() or root.is_symlink():
+            return None
+        out = {}
+        for f in sorted(root.rglob("*")):
+            if f.is_symlink():
+                return None
+            if f.is_file():
+                out[f.relative_to(root).as_posix()] = self.sha(f)
+        return out
 
     def load(self, name: str) -> Any:
         return json.loads((self.dir / name).read_text())
@@ -538,7 +581,9 @@ class Archive:
                 "budget": int(first.get("budget") or 3), "goalRatio": R_GOAL, "tolerancePct": 0.5,
                 "requireLive": False, "continueGaps": bool(first.get("continue_gaps"))}
 
-    def projection(self) -> dict[str, Any]:
+    def projection(self) -> dict[str, Any] | None:
+        if self.device_problem():
+            return self.refuse(self.device_problem())
         p = self.load("04_projection.json")
         return {"workload": p.get("target_workload") or p["workload"], "provenance": "archive",
                 "bound": "compute" if text(p["bound"]).startswith("compute") else "memory",
@@ -591,9 +636,15 @@ class Archive:
     def build(self, it: int, cite: dict[str, str]) -> dict[str, Any] | None:
         if not self.exists(f"iter{it}/kernel.h"):
             return None
-        gate = self.log.get(it, {}).get("asm_gate") or {}
+        gate = self.log.get(it, {}).get("asm_gate")
+        if not isinstance(gate, dict):
+            return self.refuse(f"iteration {it} has no asm_gate in the log")
+        asm = gate.get("final") if filled(gate.get("final")) else {
+            k: v for k, v in gate.items() if k not in ("build", "variants") and filled(v)}
+        if not filled(asm):
+            return self.refuse(f"iteration {it}'s asm_gate records no asm")
         variants = gate.get("variants") or []
-        return {**cite, "kernelSha": self.sha(self.dir / f"iter{it}" / "kernel.h"), "asm": text(gate.get("final") or {k: v for k, v in gate.items() if k not in ("build", "variants")}),
+        return {**cite, "kernelSha": self.sha(self.dir / f"iter{it}" / "kernel.h"), "asm": text(asm),
                 "evidence": f"{text(gate.get('build'))}; {len(variants)} asm-gate variants: "
                             + "; ".join(f"{v.get('variant')}: {v.get('result')}" for v in variants),
                 "designRevisions": [text(r) for r in self.log.get(it, {}).get("design_revisions") or []],
@@ -629,6 +680,8 @@ class Archive:
     def prediction(self, it: int) -> dict[str, Any] | None:
         if not self.exists(f"iter{it}/13_prediction.json"):
             return None
+        if self.log.get(it, {}).get("blind") is not True:
+            return self.refuse(f"iteration {it}'s prediction is not marked blind in the log")
         p = self.load(f"iter{it}/13_prediction.json")
         t = p["predicted"]["time_us"][self.target]
         return {"timeBasis": "compression-off" if "off" in text(t.get("basis")) else "compression-on",
@@ -681,20 +734,64 @@ class Archive:
         return {"decision": "stop", "hypothesis": hyp, "evidence": ev, "provenance": "archive"}
 
     def verify_line(self) -> str:
+        """The `steps verify` line the run recorded; the archive code is not run again."""
         for name in ("agent_report.md", "12_final_report.md"):
-            if self.exists(name) and "OK: run deliverables consistent" in (self.dir / name).read_text():
-                return f"OK: run deliverables consistent (`steps verify`, recorded in {name})"
+            if self.exists(name) and VERIFY_OK in (self.dir / name).read_text():
+                return f"{VERIFY_OK}\n(`steps verify`, recorded in {name}; the tree is re-hashed by the replay)"
         return ""
+
+    def delivered_iteration(self, sha: str) -> int | None:
+        """The iteration whose iterN/kernel.h is the cited kernel (0: the public baseline), else None."""
+        for it in sorted(self.log, reverse=True):  # the last version with these bytes
+            if self.exists(f"iter{it}/kernel.h") and self.sha(self.dir / f"iter{it}" / "kernel.h") == sha:
+                return it
+        base = self.public / "baseline" / "kernel.h" if self.public else None
+        return 0 if base and base.is_file() and self.sha(base) == sha else None
+
+    def final_problem(self, sha: str) -> str | None:
+        """Re-derives on disk what `steps verify` checked: best/ and candidate/ are the same tree, its kernel.h is the
+        cited (accepted) kernel and result.json's candidate, and a numbered scoring runner and full check belong to
+        that iteration."""
+        problem = self.device_problem()
+        if problem:
+            return problem
+        if (self.result.get("candidate") or {}).get("sha256") != sha:
+            return "result.json's candidate sha256 is not the kernel the Studio accepted"
+        it = self.delivered_iteration(sha)
+        if it is None:
+            return "no iterN/kernel.h (nor the baseline) is the accepted kernel"
+        best, cand = self.tree(self.dir / "best"), self.tree(self.dir / "candidate")
+        if not best or best.get("kernel.h") != sha:
+            return "best/kernel.h is missing or is not the accepted kernel"
+        if cand != best:
+            return "candidate/ and best/ are not the same source tree"
+        source = self.dir / f"iter{it}" if it else self.public / "baseline"
+        for rel, h in best.items():
+            if not (source / rel).is_file() or self.sha(source / rel) != h:
+                return f"best/{rel} is not {source.name}/{rel} of the accepted version"
+        src = self.result.get("sources") or {}
+        for key, pattern in (("runner", r"runner_iter(\d+)(?:_\w+)?\.json"), ("full_check", r"check_full_iter(\d+)\.json")):
+            if not text(src.get(key)):
+                return f"result.json names no sources.{key}"
+            m = re.fullmatch(pattern, src[key])
+            if m and int(m.group(1)) != it:
+                return f"sources.{key} {src[key]} is not of the accepted iteration {it}"
+        return None
 
     def final(self, cite: dict[str, str]) -> dict[str, Any] | None:
         verify = self.verify_line()
         if not verify:
-            return None
-        src = self.result.get("sources") or {}
-        sha = (self.result.get("candidate") or {}).get("sha256") or ""
-        if not sha:
+            return self.refuse(f"no recorded `steps verify` line {VERIFY_OK!r}")
+        sha = cite.get("kernelSha", "")
+        if not sha:  # nothing is delivered (a Triton baseline and no accepted version)
+            if (self.result.get("candidate") or {}).get("sha256") or self.tree(self.dir / "best"):
+                return self.refuse("the Studio delivers nothing but the archive has a delivered tree")
             return {"kernelSha": "", "delivered": False, "provenance": "archive", "runner": "", "fullCheck": "",
                     "baselineUs": None, "candidateUs": None, "spreadPct": 0, "checks": [], "verify": verify}
+        problem = self.final_problem(sha)
+        if problem:
+            return self.refuse(problem)
+        src = self.result["sources"]
         run = self.paired(src["runner"])
         return {"kernelSha": sha, "delivered": True, "provenance": "archive", "runner": src["runner"],
                 "fullCheck": src["full_check"], "baselineUs": run["baselineUs"], "candidateUs": run["candidateUs"],

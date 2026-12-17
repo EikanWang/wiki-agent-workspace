@@ -821,8 +821,14 @@ is stamped on every attempt:
   hypothesis of a continued gap, and for the final handoff the runner and full check named by `result.json`'s
   `sources` and the `steps verify` line recorded in `agent_report.md`). The baseline sha and `case.md` are read from
   `--public` (the kbtorch checkout, default `~/project/kernelbench-torch`). Only the inputs of each step are read,
-  never the archive's own comparisons, outcomes or stops: the Studio gates decide. A step the archive has no usable
-  record for leaves the run waiting at that handoff. Nothing of the archive is committed or shown to a model.
+  never the archive's own comparisons, outcomes or stops: the Studio gates decide. Files are read and hashed only;
+  no archive code is imported or run. The replay refuses a run that is not on a B580 (`result.json` and
+  `00_device.json`), a prediction the log does not mark `blind`, an iteration without a recorded asm gate, and a final
+  record whose tree on disk does not hold: `best/` and `candidate/` must be the same source tree, its `kernel.h` the
+  kernel the Studio accepted, result.json's candidate sha256 and the files of the accepted `iterN/`, and a numbered
+  scoring runner or full check (`runner_iterN.json`, `check_full_iterN.json`) must be of that iteration. A step the
+  archive has no usable record for leaves the run waiting at that handoff and prints why. Nothing of the archive is
+  committed or shown to a model.
 
 **The workflows.** *KernelBench B580 optimize* (launch it with a `case` input of type `KbCase`): Open case (budget
 1-5, goal in (0, 1], tolerance >= 0.5 %, the target among the workloads; else `failed invalid_case`) → **Projection**
@@ -836,7 +842,7 @@ most 5 iterations; the case's budget stops it earlier) runs per iteration:
 | Step | Kind | What it enforces |
 |---|---|---|
 | Design | Agent or handoff | One `KbDesign`: `verdict` lever / no-lever / unremovable / no-theory, the lever, its theory and derivation, the asm `properties` it relies on, the parameters it leaves `undetermined`. It sees the case, the projection, the baseline (runner time, diagnosis report, counters, case notes) and the state (every earlier attempt and reviewed hypothesis), never a timing of this version. |
-| Seal design | gate | Seals the design (digest of case, iteration, authors, design) before code; a lever needs a theory, a derivation and properties. No lever at the baseline goal → `goal`; unremovable below the goal → `unremovable-gap`; no theory → `theory-gap`; other no-lever → `knowledge-gap`. |
+| Seal design | gate | Seals the design (digest of case, iteration, authors, design) before code; a lever needs a theory, a derivation and properties. No lever at the goal in iteration 1 with a deliverable SYCL baseline → `goal` (the baseline delivered; at the goal otherwise → `knowledge-gap`); unremovable below the goal → `unremovable-gap`; no theory → `theory-gap`; other no-lever → `knowledge-gap`. |
 | Build | handoff | `KbBuild`: the final build after the asm gate: a real kernel sha256 (64 hex), the non-empty asm and evidence, the design revisions; must cite `designDigest`. |
 | Predict | Agent or handoff | The blind `KbPrediction` from the sealed design and the build's asm: the time basis, a time range, one tier per counter (hard, spill, traffic, instruction), the asm evidence and the rationale (all required). |
 | Seal prediction | gate | Seals the prediction against the design digest and the kernel sha, before timing. |
@@ -844,7 +850,7 @@ most 5 iterations; the case's budget stops it earlier) runs per iteration:
 | Re-diagnosis | handoff | `KbDiagnosis`: the measured counters (a per-kernel value as `name[kernel]`; every judged tier measured) and the `design_asm_check`; must cite both. |
 | Compare and accept | gate | R = t_proj / time on the judged basis; the time against the range ± max(spread, tolerance, 0.5 %); hard and spill tiers exact, traffic within 2 % (a direction under 10 % of the call's DRAM bytes recorded only), instruction recorded; the asm as kbtorch judges it (a property the compiler denies is `compiler-limited`). Accepted = correct on every workload and no run slower than its paired baseline. |
 | Stop rules | gate | In order: incorrect → `correctness`, a counter outside its tier with a missing property, or a missing property → `implementation-gap`, a counter outside its tier → `model-gap`, the time outside the range → `prediction-gap`, an accepted match at the goal → `goal` (never a slower version), an undetermined parameter → `knowledge-gap`, the budget used → `budget`, else the next iteration. An accepted version becomes the best (the last accepted kernel). |
-| Review | handoff | Only with the case's `continueGaps` and budget left, after a `model-gap` or `prediction-gap`: `KbReview` `continue` with a hypothesis and its evidence (the loop goes on, the hypothesis kept on the attempt) or `stop` (the gap is the stop). |
+| Review | handoff | Only with the case's `continueGaps` and budget left, after a `model-gap` or `prediction-gap`: `KbReview` `continue` with a hypothesis and its evidence (the loop goes on, the hypothesis kept on the attempt) or `stop` (the gap is the stop). A review not labelled `b580-run` makes the run not live. |
 
 Each handoff request (shown on the open Wait in the run view and in `GET …/runs/{run}`) says what to do and ends with
 the values the reply must cite (`designDigest=…`, `predictionDigest=…`, `kernelSha=…`). Answer in the run view (the
@@ -859,15 +865,16 @@ whatever the reply says.
 **The final verification.** Close asks for the delivered tree: the last accepted kernel, the SYCL baseline when no
 version was accepted, or nothing (a Triton baseline and no accepted version: `delivered: false`, no synthetic best).
 The `KbFinal` reply must cite that `kernelSha`, give the paired runner (baseline and candidate medians, spread) and
-the full check of every workload (all correct), a `steps verify` line starting with `OK`, and not be slower than its
-baseline; anything else is fenced.
+the full check of every workload (all correct), a `steps verify` output whose first line is exactly `OK: run
+deliverables consistent`, and not be slower than its baseline; anything else is fenced.
 
 **The report** (`KbReport`, the run's output; the fields of the kbtorch `result.json`): `stopCategory`, `stopWhy`,
 `delivered`, the delivered kernel and its iteration, `baselineUs` / `candidateUs` / `speedup` / `efficiency`
 (t_proj / candidate) from the final runner (null when nothing is delivered), `ratio` (R of the best version on the
 judged basis, e.g. compression off), the runner, full check and verify line, the reviewed hypotheses and every
-attempt with its digests, tiers, comparison and outcome. The status is completed for `goal`, partial for every other
-stop. `live` is true only when every record is labelled `b580-run` and no attempt was a dry run or an archive replay;
+attempt with its digests, tiers, comparison and outcome. The status is completed for `goal` with a delivered tree,
+partial otherwise. `live` is true only when every record (gap reviews included) is labelled `b580-run` and no design
+or attempt was by dry-run or archive authors;
 otherwise `notice` begins with **NOT LIVE** and says why. The `--demo` evidence
 (`tests/fixtures/studio/kbench-fixture.json`) is labelled `fixture` throughout and ends `goal` at iteration 2 with
 `live: false`: it checks the wiring, it is not a B580 result.

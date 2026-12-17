@@ -33,6 +33,7 @@ MAX_FIX_ATTEMPTS = 3
 SHA256 = re.compile(r"[0-9a-f]{64}")
 STOP_CATEGORY = {"goal_at_baseline": "goal", "budget_exhausted": "budget", "knowledge_gap_after": "knowledge_gap"}
 REVIEWABLE = ("model_gap", "prediction_gap")
+VERIFY_OK = "OK: run deliverables consistent"  # the line `kbtorch.steps verify` prints when every check passes
 
 
 def digest(*parts: Any) -> str:
@@ -217,16 +218,20 @@ def seal_design(desc: dict[str, Any]):
                               f"report the kernel.h sha256 and its asm; do not predict or time it yet", "KbBuild",
                        designDigest=sealed["digest"])
             return NativeResult("sealed", {"sealed": sealed, "ask": ask}, note=f"design {sealed['digest']}: {d['lever']}")
-        at_goal = st["bestRatio"] >= c["goalRatio"]
+        # the goal at the baseline delivers the baseline: only before any attempt, and only a SYCL baseline
+        at_baseline_goal = (st["bestRatio"] >= c["goalRatio"] and it == 1 and st["bestIteration"] == 0
+                            and not st["attempts"] and bool(st["bestKernel"]))
         if d["verdict"] == "no-theory":
             reason = "theory_gap"
-        elif at_goal and d["verdict"] in ("no-lever", "unremovable"):
-            reason = "goal_at_baseline" if st["bestIteration"] == 0 else "knowledge_gap"
+        elif at_baseline_goal and d["verdict"] in ("no-lever", "unremovable"):
+            reason = "goal_at_baseline"
+        elif st["bestRatio"] >= c["goalRatio"] and d["verdict"] in ("no-lever", "unremovable"):
+            reason = "knowledge_gap"
         elif d["verdict"] == "unremovable":
             reason = "unremovable_gap"
         else:
             reason = "knowledge_gap"
-        closed = {**st, "stop": reason, "stopWhy": d["theory"]}
+        closed = {**st, "stop": reason, "stopWhy": d["theory"], "live": st["live"] and authors in LIVE_AUTHORS}
         return NativeResult(reason, {"closed": closed}, note=f"{d['verdict']} at iteration {it}")
     return run
 
@@ -428,14 +433,15 @@ def review(desc: dict[str, Any]):
         if reply is None:
             return None
         last = dict(st["attempts"][-1])
+        live = st["live"] and reply["provenance"] == LIVE  # a fixture or archive review makes the run not live
         if reply["decision"] == "continue":
             if not _text(reply["hypothesis"]) or not [e for e in reply["evidence"] if _text(e)]:
                 return None  # a continuation rests on a hypothesis and its evidence
             last["hypothesis"] = reply["hypothesis"]
-            nxt = {**st, "attempts": [*st["attempts"][:-1], last], "stop": "", "stopWhy": ""}
+            nxt = {**st, "attempts": [*st["attempts"][:-1], last], "stop": "", "stopWhy": "", "live": live}
             return NativeResult("continue", {"state": nxt}, note=f"continue: {reply['hypothesis']}")
         last["hypothesis"] = reply["hypothesis"]
-        nxt = {**st, "attempts": [*st["attempts"][:-1], last]}
+        nxt = {**st, "attempts": [*st["attempts"][:-1], last], "live": live}
         return NativeResult("stopped", {"state": nxt}, note=f"stop {st['stop']}")
     return resolve
 
@@ -463,7 +469,7 @@ def close(desc: dict[str, Any]):
 def final(desc: dict[str, Any]):
     def resolve(ctx, values, payload):
         reply, c, st = _admitted(values, payload), values["case"], values["state"]
-        if reply is None or not reply["verify"].startswith("OK"):
+        if reply is None or verify_line(reply["verify"]) != VERIFY_OK:
             return None
         if not st["bestKernel"]:
             if reply["delivered"] or reply["kernelSha"]:
@@ -483,6 +489,12 @@ def final(desc: dict[str, Any]):
     return resolve
 
 
+def verify_line(text: str) -> str:
+    """The first line of a `steps verify` output."""
+    lines = (text or "").strip().splitlines()
+    return lines[0].strip() if lines else ""
+
+
 def not_live_reasons(projection: dict[str, Any], state: dict[str, Any], final: dict[str, Any]) -> list[str]:
     labels = {projection["provenance"], final["provenance"]}
     authors = {a["authors"] for a in state["attempts"]}
@@ -494,7 +506,8 @@ def not_live_reasons(projection: dict[str, Any], state: dict[str, Any], final: d
     if "dry-run" in authors:
         why.append("dry-run Design and Predict Agents (no model was called)")
     if not state["live"] and not why:
-        why.append("some evidence is not labelled b580-run")
+        why.append("some evidence, a closing design or a gap review is not live (not labelled b580-run, or by "
+                   "dry-run or archive authors)")
     return why
 
 
@@ -507,7 +520,7 @@ def report(desc: dict[str, Any]):
         category = STOP_CATEGORY.get(key, key).replace("_", "-")
         why = not_live_reasons(p, st, f)
         live = st["live"] and f["provenance"] == LIVE and not why
-        status = "completed" if category == "goal" else "partial"
+        status = "completed" if category == "goal" and f["delivered"] else "partial"  # a goal delivers a tree
         b, x = (f["baselineUs"], f["candidateUs"]) if f["delivered"] else (None, None)
         rep = {"caseId": c["caseId"], "workload": c["workload"], "live": live,
                "notice": "" if live else "NOT LIVE: " + "; ".join(why) + ". These numbers are not a B580 measurement "

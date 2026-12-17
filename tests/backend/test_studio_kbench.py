@@ -273,7 +273,8 @@ def test_the_final_verification_fences_a_tree_that_is_not_the_accepted_one(studi
     good = {**fx["final"], "kernelSha": "f2" * 32}
     bad_checks = [{**c, "correct": c["workload"] != "1x8192-bf16"} for c in good["checks"]]
     for bad in ({**good, "kernelSha": "f1" * 32}, {**good, "checks": bad_checks}, {**good, "checks": good["checks"][:2]},
-                {**good, "verify": "2 problems"}, {**good, "candidateUs": 530}, {**good, "baselineUs": None},
+                {**good, "verify": "2 problems"}, {**good, "verify": "OK"}, {**good, "verify": "OK: 3 checks skipped"},
+                {**good, "verify": "notes\nOK: run deliverables consistent"}, {**good, "candidateUs": 530}, {**good, "baselineUs": None},
                 {**good, "delivered": False}):
         assert api.reply(rid, w, bad) == "fenced"
     assert api.reply(rid, w, good) == "won"
@@ -370,16 +371,57 @@ DESIGN = {"verdict": "lever", "lever": "vector loads", "theory": "t", "derivatio
           "undetermined": []}
 
 
-@pytest.mark.parametrize("verdict, ratio, best_iteration, reason", [
-    ("no-lever", 0.9, 0, "goal_at_baseline"), ("no-lever", 0.5, 0, "knowledge_gap"),
-    ("unremovable", 0.5, 0, "unremovable_gap"), ("unremovable", 0.9, 0, "goal_at_baseline"),
-    ("no-theory", 0.9, 0, "theory_gap")])
-def test_the_design_gate_stop_rules(verdict, ratio, best_iteration, reason):
+SYCL = "b0" * 32
+
+
+@pytest.mark.parametrize("verdict, ratio, kernel, rnd, reason", [
+    ("no-lever", 0.9, SYCL, 1, "goal_at_baseline"), ("no-lever", 0.5, SYCL, 1, "knowledge_gap"),
+    ("unremovable", 0.5, SYCL, 1, "unremovable_gap"), ("unremovable", 0.9, SYCL, 1, "goal_at_baseline"),
+    ("no-theory", 0.9, SYCL, 1, "theory_gap"),
+    # the goal at the baseline delivers the baseline: never a Triton baseline (nothing to deliver), never later
+    ("no-lever", 0.9, "", 1, "knowledge_gap"), ("unremovable", 0.9, "", 1, "knowledge_gap"),
+    ("no-lever", 0.9, SYCL, 2, "knowledge_gap")])
+def test_the_design_gate_stop_rules(verdict, ratio, kernel, rnd, reason):
     run = gate("kbench.sealDesign", "kbench.seal-design@1")
-    res = run(None, {"case": CASE, "state": {**STATE, "bestRatio": ratio, "bestIteration": best_iteration},
-                     "design": {**DESIGN, "verdict": verdict, "lever": "", "properties": []}, "round": 1,
+    res = run(None, {"case": CASE, "state": {**STATE, "bestRatio": ratio, "bestKernel": kernel},
+                     "design": {**DESIGN, "verdict": verdict, "lever": "", "properties": []}, "round": rnd,
                      "authors": "handoff"})
     assert res.outcome == reason and res.outputs["closed"]["stop"] == reason
+
+
+@pytest.mark.parametrize("authors, live", [("handoff", True), ("live-agent", True), ("dry-run", False),
+                                           ("archive", False)])
+def test_a_closing_design_by_non_live_authors_makes_the_state_not_live(authors, live):
+    run = gate("kbench.sealDesign", "kbench.seal-design@1")
+    res = run(None, {"case": CASE, "state": {**STATE, "live": True, "bestKernel": SYCL},
+                     "design": {**DESIGN, "verdict": "no-lever", "lever": "", "properties": []}, "round": 1,
+                     "authors": authors})
+    assert res.outcome == "goal_at_baseline" and res.outputs["closed"]["live"] is live
+
+
+ATTEMPT = {"hypothesis": "", "iteration": 1}
+
+
+@pytest.mark.parametrize("decision, provenance, live", [
+    ("continue", "b580-run", True), ("continue", "fixture", False), ("continue", "archive", False),
+    ("stop", "b580-run", True), ("stop", "fixture", False), ("stop", "archive", False)])
+def test_a_gap_review_not_labelled_b580_run_makes_the_state_not_live(decision, provenance, live):
+    resolve = gate("kbench.review", "kbench.review@1")
+    st = {**STATE, "live": True, "stop": "model_gap", "attempts": [ATTEMPT]}
+    res = resolve(None, {"case": CASE, "state": st}, {"actor": "me", "value": {
+        "decision": decision, "hypothesis": "h", "evidence": ["e"], "provenance": provenance}})
+    assert res.outcome == ("continue" if decision == "continue" else "stopped")
+    assert res.outputs["state"]["live"] is live
+
+
+def test_a_goal_without_a_delivered_tree_is_never_completed():
+    run = gate("kbench.report", "kbench.report@1")
+    proj = {**fixture()["projection"], "provenance": "b580-run"}
+    final = {**fixture()["final"], "kernelSha": "", "delivered": False, "baselineUs": None, "candidateUs": None,
+             "provenance": "b580-run"}
+    res = run(None, {"case": CASE, "projection": proj, "state": {**STATE, "stop": "goal_at_baseline", "live": True},
+                     "reason": "goal_at_baseline", "final": final})
+    assert res.status == "partial" and res.outputs["report"]["delivered"] is False
 
 
 def test_the_design_digest_binds_case_iteration_authors_and_design():
@@ -477,6 +519,7 @@ def synthetic_archive(tmp_path: Path, verified: bool = True) -> tuple[Path, Path
     run, public = tmp_path / "run" / "loop", tmp_path / "kbtorch"
     write(public / "cases" / "syn-case-001" / "public" / "baseline" / "kernel.h", "// baseline\n")
     write(public / "cases" / "syn-case-001" / "public" / "case.md", "# synthetic case\n")
+    write(run / "00_device.json", {"device": "Intel(R) Arc(TM) B580 Graphics"})
     write(run / "04_projection.json", {"workload": "big", "target_workload": "big", "bound": "memory (DRAM read)",
                                        "min_read_bytes": 100e6, "min_write_bytes": 1e6, "flops": 0, "bw_gbps": 400,
                                        "latency_us": 0.7, "t_proj_us": 253.2, "bw_source": "synthetic"})
@@ -501,7 +544,7 @@ def synthetic_archive(tmp_path: Path, verified: bool = True) -> tuple[Path, Path
         write(run / f"runner_iter{it}_nocomp.json", runner(off, 500))
         write(run / f"check_full_iter{it}.json", {"checked_sets": 4, "correct": True, "checked": [
             {"name": "big", "correct": True}, {"name": "small", "correct": True}]})
-        log.append({"iter": it, "budget": 5, "continue_gaps": True, "attempts": [], "design_revisions": [],
+        log.append({"iter": it, "budget": 5, "continue_gaps": True, "blind": True, "attempts": [], "design_revisions": [],
                     "asm_gate": {"build": f"iter{it}/scratch/build.json", "final": {"simd": 16}, "variants": []},
                     "measured": {"hard": {"kernels_per_call": 2 if it == 1 else 1}, "spill": {"spills": False},
                                  "traffic": {"dram_read_bytes": 101e6, "dram_write_bytes": 1.01e6}},
@@ -511,7 +554,10 @@ def synthetic_archive(tmp_path: Path, verified: bool = True) -> tuple[Path, Path
     write(run / "13_optimization_log.json", log)
     write(run / "runner_full_final.json", runner(260, 520))  # not the scored runner
     sha = hashlib.sha256(b"// version 2\n").hexdigest()
+    write(run / "best" / "kernel.h", "// version 2\n")
+    write(run / "candidate" / "kernel.h", "// version 2\n")
     write(run / "result.json", {"case": "syn-case-001", "target_workload": "big",
+                                "device": "Intel(R) Arc(TM) B580 Graphics",
                                 "checked_workloads": [{"name": "big"}, {"name": "small"}],
                                 "candidate": {"sha256": sha},
                                 "sources": {"runner": "runner_iter2.json", "full_check": "check_full_iter2.json"}})
@@ -566,3 +612,64 @@ def test_the_script_replays_a_run_directory(tmp_path, capsys):
         hostmod.forget(path)
     out = capsys.readouterr().out
     assert '"stopCategory": "goal"' in out and '"live": false' in out and "archive replay" in out
+
+
+def edit_json(path: Path, change) -> None:
+    value = json.loads(path.read_text())
+    change(value)
+    path.write_text(json.dumps(value))
+
+
+def log_entry(it):
+    return lambda log: log[it - 1]
+
+
+@pytest.mark.parametrize("tamper, node, rnd", [
+    # the delivered tree on disk is re-hashed: result.json's sha and the recorded verify line are not trusted
+    (lambda run: write(run / "candidate" / "kernel.h", "// edited after the run\n"), "Final", 0),
+    (lambda run: write(run / "best" / "kernel.h", "// edited after the run\n"), "Final", 0),
+    (lambda run: write(run / "candidate" / "extra.h", "// not in best\n"), "Final", 0),
+    (lambda run: (write(run / "best" / "kernel.h", "// version 1\n"), write(run / "candidate" / "kernel.h",
+                                                                         "// version 1\n")), "Final", 0),
+    (lambda run: edit_json(run / "result.json", lambda r: r["candidate"].update(sha256="ab" * 32)), "Final", 0),
+    # the scoring runner and full check are those of the accepted iteration when numbered
+    (lambda run: edit_json(run / "result.json", lambda r: r["sources"].update(runner="runner_iter1.json")), "Final", 0),
+    (lambda run: edit_json(run / "result.json", lambda r: r["sources"].update(full_check="check_full_iter1.json")),
+     "Final", 0),
+    # a B580 run, blind predictions, a recorded asm gate
+    (lambda run: edit_json(run / "result.json", lambda r: r.update(device="Some Other GPU")), "Projection", 0),
+    (lambda run: write(run / "00_device.json", {"device": "Some Other GPU"}), "Projection", 0),
+    (lambda run: write(run / "00_device.json", {"Some Other GPU": {"mixes": []}}), "Projection", 0),
+    (lambda run: edit_json(run / "13_optimization_log.json", lambda log: log[1].update(blind=False)), "Predict", 2),
+    (lambda run: edit_json(run / "13_optimization_log.json", lambda log: log[0].pop("blind")), "Predict", 1),
+    (lambda run: edit_json(run / "13_optimization_log.json", lambda log: log[0].pop("asm_gate")), "Build", 1),
+    (lambda run: edit_json(run / "13_optimization_log.json", lambda log: log[0].update(asm_gate={})), "Build", 1),
+    (lambda run: edit_json(run / "13_optimization_log.json",
+                           lambda log: log[0].update(asm_gate={"build": "b.json", "final": {}, "variants": []})),
+     "Build", 1),
+])
+def test_a_tampered_or_incomplete_archive_leaves_the_run_waiting(handoff_studio, tmp_path, tamper, node, rnd):
+    api, made = handoff_studio
+    run, public = synthetic_archive(tmp_path)
+    tamper(run)
+    archive = kb.Archive(run, public)
+    rid = launch(api, made, archive.case())
+    r = kb.drive(api, rid, archive.answers(), **QUIET)
+    assert r["status"] not in kb.TERMINAL
+    w = open_wait(api, rid, node)
+    assert w["round"] == rnd
+
+
+def test_the_replay_final_reply_carries_the_exact_verify_line(tmp_path):
+    run, public = synthetic_archive(tmp_path)
+    archive = kb.Archive(run, public)
+    final = archive.final({"kernelSha": hashlib.sha256(b"// version 2\n").hexdigest()})
+    assert final["verify"].splitlines()[0] == kbench.VERIFY_OK == kb.VERIFY_OK
+    write(run / "agent_report.md", "`steps verify` prints `OK`.")
+    assert kb.Archive(run, public).final({"kernelSha": final["kernelSha"]}) is None
+
+
+def test_the_device_table_layout_of_00_device_names_the_b580(tmp_path):
+    run, public = synthetic_archive(tmp_path)
+    write(run / "00_device.json", {"Intel(R) Arc(TM) B580 Graphics": {"mixes": []}})
+    assert kb.Archive(run, public).device_problem() is None

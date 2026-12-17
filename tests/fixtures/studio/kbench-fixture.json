@@ -54,5 +54,5 @@
            "fullCheck": "fixture: check_full_final.json", "baselineUs": 520, "candidateUs": 336, "spreadPct": 0.6,
            "checks": [{"workload": "4096x8192-bf16", "correct": true}, {"workload": "1x8192-bf16", "correct": true},
                       {"workload": "4097x8191-bf16", "correct": true}],
-           "verify": "OK: run deliverables consistent (fixture)"}
+           "verify": "OK: run deliverables consistent\nfixture: steps verify"}
 }

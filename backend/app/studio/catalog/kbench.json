@@ -2135,7 +2135,7 @@
    "effect": "none",
    "trusted": true,
    "label": "Design gate",
-   "description": "Seals the iteration's design (its digest binds the case, the iteration, the authors and the design) before any code exists and writes the build request. A design needs a theory; a lever also a name and at least one property the asm must show. No lever with the baseline at the goal stops goal_at_baseline; unremovable below the goal stops unremovable_gap; no theory stops theory_gap; any other no-lever stops knowledge_gap.",
+   "description": "Seals the iteration's design (its digest binds the case, the iteration, the authors and the design) before any code exists and writes the build request. A design needs a theory; a lever also a name and at least one property the asm must show. No lever at the first iteration with a deliverable SYCL baseline at the goal stops goal_at_baseline (the baseline delivered); unremovable below the goal stops unremovable_gap; no theory stops theory_gap; any other no-lever stops knowledge_gap.",
    "inputs": {
     "case": "KbCase",
     "state": "KbState",
@@ -2418,7 +2418,7 @@
    "kind": "wait",
    "impl": "kbench.review",
    "label": "Gap review",
-   "description": "Waits for the reviewer's decision on a model or prediction gap: stop, or continue with the next iteration on a hypothesis and its evidence (both required to continue). A reply that does not satisfy this is not accepted (its admission is fenced) and the handoff stays open; with the case's requireLive a reply not labelled b580-run is fenced too. The answering principal is recorded as attestedBy, whatever the reply says.",
+   "description": "Waits for the reviewer's decision on a model or prediction gap: stop, or continue with the next iteration on a hypothesis and its evidence (both required to continue). A reply not labelled b580-run makes the run not live. A reply that does not satisfy this is not accepted (its admission is fenced) and the handoff stays open; with the case's requireLive a reply not labelled b580-run is fenced too. The answering principal is recorded as attestedBy, whatever the reply says.",
    "inputs": {
     "ask": "Text",
     "case": "KbCase",
@@ -2478,7 +2478,7 @@
    "kind": "wait",
    "impl": "kbench.final",
    "label": "Final verification handoff",
-   "description": "Waits for the verification of the delivered tree: its kernel sha (the last accepted kernel), the paired baseline and candidate times of the runner file the result is scored from, the full check of every workload and the `steps verify` output (OK). A tree that is incorrect, slower than its paired baseline or not verified is not accepted. A reply that does not satisfy this is not accepted (its admission is fenced) and the handoff stays open; with the case's requireLive a reply not labelled b580-run is fenced too. The answering principal is recorded as attestedBy, whatever the reply says.",
+   "description": "Waits for the verification of the delivered tree: its kernel sha (the last accepted kernel), the paired baseline and candidate times of the runner file the result is scored from, the full check of every workload and the `steps verify` output (its first line exactly `OK: run deliverables consistent`). A tree that is incorrect, slower than its paired baseline or not verified is not accepted. A reply that does not satisfy this is not accepted (its admission is fenced) and the handoff stays open; with the case's requireLive a reply not labelled b580-run is fenced too. The answering principal is recorded as attestedBy, whatever the reply says.",
    "inputs": {
     "ask": "Text",
     "case": "KbCase",
