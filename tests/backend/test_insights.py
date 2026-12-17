@@ -60,6 +60,8 @@ class FakeModel:
             return json.dumps({"score": score, "justification": f"scored {score}"})
         if task == "highlight":
             return "One sentence."
+        if task == "daily":
+            return "[daily] " + " ".join(re.findall(r"^URL: (\S+)", prompt, re.M))
         return f"[{task}] " + " ".join(sorted(set(__import__("re").findall(r"#(\d+)", prompt))))[:300]
 
     def count(self, task):
@@ -189,6 +191,39 @@ async def test_history_is_read_by_its_first_lines(running_app, tmp_path):
     f = (await h.api.get("/api/v1/insights/file", params={"path": ov["daily"][0]["path"]})).json()
     assert f["text"].startswith("Summary of acme/proj")
     assert (await h.api.get("/api/v1/insights/file", params={"path": "/etc/passwd"})).status_code == 400
+
+
+async def test_daily_retries_clipped_batches_and_keeps_coverage_on_lossy_combine(running_app, tmp_path):
+    from backend.app.errors import ApiError
+    from backend.app.insights import llm
+
+    nodes = [node(i, f"Change {i}", f"{DAY}T05:00:00Z", body="x" * 4000) for i in range(1, 37)]
+    h, gh, _ = await make(running_app, tmp_path, {"acme/proj": nodes})
+    asked = []
+
+    def clipped(task, prompt, as_json):
+        assert len(prompt) <= llm.DAILY_CHARS
+        urls = re.findall(r"^URL: (\S+)", prompt, re.M)
+        asked.append(urls)
+        if not urls:
+            return "Only two items were provided: " + nodes[0]["url"]
+        if len(urls) > 16:
+            return "The list was cut off: " + urls[0]
+        return "\n".join(f"- [Change]({url})" for url in urls)
+
+    h.ctx.extra["insights_llm"] = clipped
+    text = await pl.daily_summary(h.ctx, "acme/proj", DAY)
+    assert len(asked[0]) > 16 and asked[-1] == []
+    assert llm.item_links(text) == {it["url"] for it in nodes} and "cut off" not in text
+    # An incomplete regeneration must not overwrite the verified summary or poison the retry cache.
+    h.ctx.extra["insights_llm"] = lambda *args: "The list was cut off"
+    try:
+        await pl.daily_summary(h.ctx, "acme/proj", DAY, force=True)
+        raise AssertionError("incomplete daily accepted")
+    except ApiError as exc:
+        assert exc.code == "INCOMPLETE_SUMMARY"
+    assert store.body(store.daily(h.ctx, "acme/proj", DAY)["path"]) == text
+    assert not list((tmp_path / "insights" / "parts").glob("*.md")) and len(gh.queries) == 1
 
 
 async def test_daily_summary_from_github_active_rule_and_local_copies(running_app, tmp_path):
@@ -619,7 +654,7 @@ async def test_a_summary_keeps_its_parts_and_leaves_out_what_the_provider_refuse
             raise ApiError(502, "LLM_FAILED", "the model request failed: 500")
         if "part-f" in prompt or "Number: 11\n" in prompt:
             raise ApiError(502, "AGENT_FAILED", "Provider blocked the response (cyber): Cyber safeguards flagged this message.")
-        return "S:" + "".join(sorted(set(re.findall(r"part-(\w)", prompt)))) + " ".join(re.findall(r"Number: (\d+)", prompt))
+        return "S:" + "".join(sorted(set(re.findall(r"part-(\w)", prompt)))) + " ".join(re.findall(r"^URL: (\S+)", prompt, re.M))
     h.ctx.extra["insights_llm"] = model
     kept = tmp_path / "insights" / "parts"
     # a failure at the third part: the first two are not asked again when the summary is made anew

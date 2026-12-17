@@ -7373,6 +7373,11 @@ test("Repo Insights: “(extends …)” opens the daily summary where the thing
   await expect(page.locator(".insights-first-seen-at")).not.toContainText("Mesh slicing");
   await page.getByTestId("insights-first-seen-back").click();
   await expect(page.getByTestId("insights-first-seen")).toHaveCount(0);
+  // Regenerating the open day must not use the date range or change a shared fixture.
+  await page.route("**/api/v1/insights/run", (route) => route.fulfill({ status: 202, json: {} }));
+  const remake = page.waitForRequest("**/api/v1/insights/run");
+  await page.getByTestId("insights-remake-day").click();
+  expect((await remake).postDataJSON()).toEqual({ repo: "pytorch/pytorch", kind: "daily", since: "2026-11-10", until: "2026-11-10", force: true });
 });
 
 // e2e shard split: the tests from here on pass without the ones above (scripts/test.sh --e2e may run them on a server of their own)

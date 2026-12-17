@@ -71,7 +71,7 @@ async def complete(ctx: Any, task: str, prompt: str, *, as_json: bool = False, t
 def _groups(texts: list[str], instruction: str, max_chars: int, sep: str = "\n") -> list[list[tuple[int, str]]]:
     """The material in parts of ≤ max_chars (with the instruction), each text with its index; a single oversized text
     is cut, nothing is dropped."""
-    room = max(10_000, max_chars - len(instruction))
+    room = max(1, max_chars - len(instruction) - 2)
     parts: list[list[tuple[int, str]]] = []
     cur: list[tuple[int, str]] = []
     size = 0
@@ -80,7 +80,8 @@ def _groups(texts: list[str], instruction: str, max_chars: int, sep: str = "\n")
             if cur:
                 parts.append(cur)
                 cur, size = [], 0
-            parts.append([(i, t[:room] + "\n…(cut)")])
+            marker = "\n…(cut)"[:room]
+            parts.append([(i, t[:room - len(marker)] + marker)])
             continue
         if cur and size + len(t) + len(sep) > room:
             parts.append(cur)
@@ -144,24 +145,40 @@ def _drop_old(ctx: Any) -> None:
             pass
 
 
+# A daily needs room for an answer about *every* item, unlike a thematic report. Large agent
+# turns can silently lose the tail of the prompt even when the provider returns success.
+DAILY_CHARS = 120_000
+DAILY_ITEMS = 40
+ITEM_LINK = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/(?:pull|issues)/\d+", re.I)
+
+
+def item_links(text: str) -> set[str]:
+    return {url.lower() for url in ITEM_LINK.findall(text)}
+
+
 async def summarize(ctx: Any, task: str, texts: list[str], instruction: str, combine: str | None = None,
-                    skipped: list[int] | None = None, repo: str | None = None) -> str:
+                    skipped: list[int] | None = None, repo: str | None = None, *, item_urls: list[str] | None = None) -> str:
     """One answer for the material: each part summarized, then (more than one part) combined. With `skipped` (a list
     to fill), a part the provider refuses is halved until the texts it refuses are found: their indexes are added to
     `skipped` and the summary is made without them (at most BLOCK_MAX refused requests; then what is still refused
     is skipped together)."""
     max_chars = request_chars(ctx, task, repo)
+    if item_urls is not None:
+        max_chars = min(max_chars, DAILY_CHARS)
     groups = _groups(texts, instruction, max_chars)
+    if item_urls is not None:
+        groups = [g[i:i + DAILY_ITEMS] for g in groups for i in range(0, len(g), DAILY_ITEMS)]
     if not groups:
         return ""
     _drop_old(ctx)
     used: list[Path] = []
     refused = 0
 
-    async def part(g: list[tuple[int, str]]) -> list[str]:
+    async def part(g: list[tuple[int, str]], retry: int = 0) -> list[str]:
         nonlocal refused
+        prompt = f"{instruction}\n\n" + "\n".join(t for _, t in g)
         try:
-            return [await _kept(ctx, task, f"{instruction}\n\n" + "\n".join(t for _, t in g), used, repo)]
+            answer = await _kept(ctx, task, prompt, used, repo)
         except ApiError as exc:
             if skipped is None or not blocked(exc):
                 raise
@@ -170,11 +187,42 @@ async def summarize(ctx: Any, task: str, texts: list[str], instruction: str, com
                 log.warning("%s: the provider refused %d text(s): %s", task, len(g), exc.message[:200])
                 skipped.extend(i for i, _ in g)
                 return []
-            return await part(g[:len(g) // 2]) + await part(g[len(g) // 2:])
+            return await part(g[:len(g) // 2], retry) + await part(g[len(g) // 2:], retry)
+        if item_urls is None:
+            return [answer]
+        linked = item_links(answer)
+        missing = [(i, t) for i, t in g if item_urls[i].lower() not in linked]
+        if not missing:
+            return [answer]
+        # Never reuse a clipped response on the next scheduled attempt. If most of the batch
+        # vanished, discard the entire reply (often an explanation that the list was cut off).
+        used[-1].unlink(missing_ok=True)
+        if retry >= 2:
+            raise ApiError(502, "INCOMPLETE_SUMMARY", f"Daily summary incomplete: the model omitted {len(missing)} of "
+                           f"{len(g)} issue/PR links after retries. Try a smaller request limit or another model.")
+        if len(missing) * 2 < len(g):
+            return [answer, *await part(missing, retry + 1)]
+        mid = (len(g) + 1) // 2
+        halves = await part(g[:mid], retry + 1)
+        return halves + (await part(g[mid:], retry + 1) if g[mid:] else [])
 
     outs: list[str] = []
     for g in groups:
         outs += await part(g)
+    if item_urls is not None and len(outs) > 1 and combine:
+        # Combining hundreds of entries into one model answer loses items even if the input
+        # fits. Keep the verified sections verbatim when too large or the rewrite loses links.
+        expected = {url.lower() for i, url in enumerate(item_urls) if i not in (skipped or [])}
+        prompt = combine + "\n\n" + "\n\n".join(outs)
+        if len(expected) <= DAILY_ITEMS and len(prompt) <= max_chars:
+            try:
+                merged = await _kept(ctx, task, prompt, used, repo)
+                if expected <= item_links(merged):
+                    outs = [merged]
+            except ApiError as exc:
+                if skipped is None or not blocked(exc):
+                    raise
+        combine = None
     while len(outs) > 1 and combine:
         packed = pack(outs, combine, max_chars, sep="\n\n")
         if len(packed) >= len(outs):  # cannot shrink any more

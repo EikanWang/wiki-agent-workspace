@@ -23,7 +23,7 @@ Please generate a summary of the following list of GitHub issues and pull reques
 
 - Be concise.
 
-- Describe each issue or PR within two sentences.
+- Describe every item in this batch in one or two sentences, with its exact URL in the main summary, even if also listed under What's new.
 
 - Mention the "URL" when referring to any issue or PR for easy reference, as a Markdown link, e.g. [PR #123](https://github.com/...).
 
