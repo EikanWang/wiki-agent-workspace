@@ -266,12 +266,13 @@ def import_run(ctx: Any, ref: dict[str, Any], token: str | None, run_id: str) ->
                                             "worker": t.get("worker"), "dependsOn": t.get("dependsOn") or [],
                                             "criteria": t.get("criteria") or ""}.items() if v is not None}
                          for t in m["tasks"]]
-        changes = plan_changes(m, launch["tasks"])
+        activity = plan_activity(m, launch["tasks"])
         observed["plan"] = {"source": "latest", "launchedTasks": launch["tasks"], "tasks": len(m["tasks"]),
-                            "changes": changes}
+                            "activity": activity}
         notes = (f"Imported from a mission launched with a hand-made plan. The case's tasks are the mission's latest "
-                 f"task graph at import ({len(m['tasks'])} task(s)), not necessarily the plan it was launched with"
-                 + (f": {'; '.join(changes)}." if changes else "; it had not changed since launch.")
+                 f"task graph at import ({len(m['tasks'])} task(s)), not necessarily the plan it was launched with. "
+                 + (f"Recorded since launch: {'; '.join(activity)}." if activity
+                    else "No activity on its tasks is recorded since launch.")
                  + " The case checks this plan against the force, with no manager call.")
     return it.case_draft(title, case, run_id, observed, notes)
 
@@ -289,8 +290,10 @@ def launched_with(m: dict[str, Any]) -> dict[str, Any]:
     return {"handMade": hand_made(m), "tasks": None}
 
 
-def plan_changes(m: dict[str, Any], launched: int | None) -> list[str]:
-    """What changed in the task graph since launch, as far as the mission shows it."""
+def plan_activity(m: dict[str, Any], launched: int | None) -> list[str]:
+    """What the mission records about its task graph since launch, stated as recorded: a decision or a manager
+    turn is listed as activity, not as a change of the plan (an acceptance is a decision too; a manager turn may
+    leave the plan as it was)."""
     tasks = m.get("tasks") or []
     out = []
     if launched is not None and len(tasks) > launched:
@@ -298,14 +301,18 @@ def plan_changes(m: dict[str, Any], launched: int | None) -> list[str]:
         out.append(f"{len(added)} task(s) added after launch ({', '.join(map(str, added[:10]))})")
     elif launched is None:
         out.append("the number of tasks it was launched with is no longer recorded")
-    assigned = [t.get("id") for t in tasks if t.get("worker")]
-    if assigned:
-        out.append(f"pinned to a worker: {', '.join(map(str, assigned[:10]))}")
-    revised = [t.get("id") for t in tasks if t.get("revision")]
-    if revised:
-        out.append(f"retried, revised or cancelled: {', '.join(map(str, revised[:10]))}")
-    if any(a.get("phase") in ("update", "plan") for a in m.get("manager") or []):
-        out.append("the manager also changed the plan")
+    pinned = [t.get("id") for t in tasks if t.get("worker")]
+    if pinned:
+        out.append(f"task(s) pinned to a worker: {', '.join(map(str, pinned[:10]))}")
+    cancelled = [t.get("id") for t in tasks if t.get("status") == "cancelled"]
+    if cancelled:
+        out.append(f"task(s) cancelled: {', '.join(map(str, cancelled[:10]))}")
+    decided = [f"{t.get('id')} ({t['revision']})" for t in tasks if t.get("revision")]
+    if decided:
+        out.append("decisions recorded (retry, revise, accept or cancel) on " + ", ".join(decided[:10]))
+    turns = [a for a in m.get("manager") or [] if a.get("phase") in ("update", "plan")]
+    if turns:
+        out.append(f"{len(turns)} manager planning or review turn(s) recorded")
     return out
 
 
@@ -449,4 +456,3 @@ async def execute(ctx: Any, ref: dict[str, Any], token: str | None, definition: 
                               calls=calls, tokens=tokens, exit="planned", errors=errors)
     finally:
         await st.close_scratch(s)
-

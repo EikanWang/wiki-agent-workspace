@@ -466,9 +466,13 @@ async def test_force_import_of_a_modified_hand_made_mission_is_its_latest_graph(
     assert list(got) == ["probe", "fix", "verify"]  # the latest graph, with the task added after launch
     assert got["verify"]["worker"] == f"{pool}:1" and got["verify"]["dependsOn"] == ["probe"]
     assert "latest task graph" in case["notes"] and "not necessarily the plan it was launched with" in case["notes"]
-    assert "1 task(s) added after launch (verify)" in case["notes"] and "fix" in case["notes"]
     plan = case["source"]["observed"]["plan"]
     assert plan["source"] == "latest" and plan["launchedTasks"] == 2 and plan["tasks"] == 3
+    assert plan["activity"][:4] == [
+        "1 task(s) added after launch (verify)", "task(s) pinned to a worker: verify", "task(s) cancelled: probe, fix, verify",
+        "decisions recorded (retry, revise, accept or cancel) on fix (1)"], plan
+    assert "Recorded since launch: 1 task(s) added after launch (verify);" in case["notes"]
+    assert "changed" not in case["notes"]
     res = await it.execute(app, ref, None, snap["definition"], case["input"])
     assert res["execution"]["error"] is None, res
     assert res["output"]["handMade"] and [t["id"] for t in res["output"]["tasks"]] == ["probe", "fix", "verify"]
@@ -479,6 +483,22 @@ async def test_force_import_of_a_modified_hand_made_mission_is_its_latest_graph(
     await api.post(f"{base}/{mid2}", json={"requestId": "stop2", "action": "cancel"})
     case2 = await asyncio.to_thread(it.import_run, app, ref, None, mid2)
     assert case2["source"]["observed"]["plan"]["launchedTasks"] == 1 and "added after launch" not in case2["notes"]
+    assert "task(s) cancelled: probe" in case2["notes"]  # cancelling the mission cancels its open tasks
+
+
+def test_force_plan_activity_is_stated_as_recorded():
+    from backend.app import improve_targets_force as itf
+
+    m = {"tasks": [{"id": "a", "status": "accepted", "revision": 1}, {"id": "b", "status": "ready"}],
+         "manager": [{"phase": "update", "status": "completed"}]}
+    got = itf.plan_activity(m, 2)
+    # an acceptance counts as a decision and a manager review turn may leave the plan alone: neither is a change
+    assert got == ["decisions recorded (retry, revise, accept or cancel) on a (1)",
+                   "1 manager planning or review turn(s) recorded"]
+    assert not any("changed" in x or "revised or cancelled" in x for x in got)
+    assert itf.plan_activity({"tasks": [{"id": "a", "status": "ready"}], "manager": []}, 1) == []
+    assert itf.plan_activity({"tasks": [], "manager": []}, None) == [
+        "the number of tasks it was launched with is no longer recorded"]
 
 
 async def test_force_with_manager_on_a_machine_runs_only_hand_made_cases(running_app):
