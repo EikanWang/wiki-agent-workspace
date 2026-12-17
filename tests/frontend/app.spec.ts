@@ -6412,6 +6412,10 @@ test("Machines: add a bastion and a machine behind it, check hop by hop, trust h
   await preview.click();
   await expect(env.getByRole("button", { name: "Copy proxy…" })).toBeEnabled();
   await expect(copyConfig).toHaveCount(0);
+  await env.getByRole("button", { name: "Copy proxy…" }).click();
+  await page.getByTestId("confirm-ok").click();
+  await expect(env).toContainText(`Applied to box-${tag}: Enable proxy`);
+  await expect(preview).toBeEnabled();
   await page.unroute(copyUrl);
   for (const provider of ["codex", "antigravity"]) {
     await agent.selectOption(provider);
@@ -6425,16 +6429,30 @@ test("Machines: add a bastion and a machine behind it, check hop by hop, trust h
   const listUrl = "**/api/v1/machines";
   let releaseList!: () => void;
   const heldList = new Promise<void>(resolve => { releaseList = resolve; });
-  await page.route(listUrl, async route => { await heldList; await route.continue(); });
+  await page.route(listUrl, async route => {
+    await heldList;
+    await route.fulfill({ status: 503, json: { error: { code: "OFFLINE", message: "List unavailable" } } });
+  });
+  const revisitTarget = async () => {
+    await page.locator('[data-testid="machines-item"][data-name="local"]').click();
+    await expect(env).toHaveCount(0);
+    await page.locator(`[data-testid="machines-item"][data-name="box-${tag}"]`).click();
+    await expect(page.getByTestId("machine-env-edit")).toBeDisabled();
+  };
   const refreshing = page.waitForRequest(listUrl);
   try {
     await page.getByRole("button", { name: `Apply to box-${tag}` }).click();
     await refreshing;
     await expect(page.getByTestId("machine-env-edit")).toBeDisabled();
     await expect(env).not.toContainText(`Applied to box-${tag}`);
+    await revisitTarget();
   } finally { releaseList(); }
-  await expect(page.getByTestId("machine-env-summary")).toContainText(`Applied to box-${tag}`);
+  await expect(env).toContainText("Refresh failed");
+  await revisitTarget();
   await page.unroute(listUrl);
+  await env.getByRole("button", { name: "Refresh machines" }).click();
+  await expect(env).toContainText("this server's proxy");
+  await expect(page.getByTestId("machine-env-edit")).toBeEnabled();
   await page.getByTestId("machine-env-edit").click();
   await expect(page.getByTestId("machine-env-proxy")).toBeChecked();
   await page.getByTestId("machine-env-vars").fill("AWS_BEARER_TOKEN_BEDROCK");

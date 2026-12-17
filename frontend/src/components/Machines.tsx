@@ -28,7 +28,9 @@ export function useMachines(enabled: boolean) {
   const [allowed, setAllowed] = useState<string[]>([]);
   const requested = useRef(0);
   const displayed = useRef(0);
-  const reload = useCallback(async (requireFresh = false) => {
+  // The list outlives MachineView. Keep its edit locks here too, including across navigation.
+  const [copies, setCopies] = useState(new Map<string, { refreshAfter: number; failed: boolean }>());
+  const reload = useCallback(async () => {
     const id = ++requested.current;
     try {
       const r = await get<{ machines: MachineInfo[]; allowed_options: string[] }>("/machines");
@@ -36,16 +38,39 @@ export function useMachines(enabled: boolean) {
       displayed.current = id;
       setMachines(r.machines);
       setAllowed(r.allowed_options);
+      setCopies(previous => {
+        if (!previous.size) return previous;
+        return new Map([...previous].filter(([, copy]) => id <= copy.refreshAfter));
+      });
     } catch {
-      if (requireFresh && id > displayed.current) throw new Error("Settings copied. Refresh the machine list before editing.");
+      /* keep the last list and any edit locks */
     }
   }, []);
+  const applyForwarding = useCallback(async (name: string, write: () => Promise<unknown>) => {
+    const lock = (refreshAfter: number, failed = false) =>
+      setCopies(previous => new Map(previous).set(name, { refreshAfter, failed }));
+    lock(Infinity);
+    try {
+      await write();
+    } catch (e) {
+      setCopies(previous => { const next = new Map(previous); next.delete(name); return next; });
+      throw e;
+    }
+    // A request already in flight when the write completed may still contain the old environment.
+    const refreshAfter = requested.current;
+    lock(refreshAfter);
+    await reload();
+    if (displayed.current <= refreshAfter) {
+      lock(refreshAfter, true);
+      throw new Error("Settings copied. Refresh the machine list before editing.");
+    }
+  }, [reload]);
   useEffect(() => {
     if (!enabled) return;
     void reload();
     return subscribeGlobal((ev) => { if (ev.type === "machine_changed") void reload(); });
   }, [enabled, reload]);
-  return { machines, allowed, reload };
+  return { machines, allowed, reload, copies, applyForwarding };
 }
 
 function statusClass(s: string): string {
@@ -168,16 +193,18 @@ function CapsView({ caps }: { caps: MachineCaps }) {
 const NO_ENV: MachineEnv = { forward_env: false, env_vars: [], forward_proxy: false, ca_bundle: null };
 
 type CopyPreview = { choices: Record<string, string>; notes: string[]; revision: string };
-type EnvProps = { machine: MachineInfo; machines: MachineInfo[]; onChanged: (requireFresh?: boolean) => Promise<void> | void;
+type EnvProps = Pick<ReturnType<typeof useMachines>, "copies" | "applyForwarding"> & {
+  machine: MachineInfo; machines: MachineInfo[]; onChanged: () => Promise<void> | void;
   providers: Bootstrap["providers"]; defaultProvider: Bootstrap["default_provider"] };
 
-function AgentCopy({ machine, machines, onChanged, providers, defaultProvider, setApplying }: EnvProps & { setApplying: (v: boolean) => void }) {
+function AgentCopy({ machine, machines, providers, defaultProvider, copies, applyForwarding }: EnvProps) {
   const agents = Object.keys(providers);
   const [provider, setProvider] = useState(defaultProvider ?? agents.find(p => providers[p].available) ?? agents[0] ?? "");
   const tool = machine.capabilities?.tools?.[provider];
   const [source, setSource] = useState("local");
   const [preview, setPreview] = useState<CopyPreview | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [running, setBusy] = useState(false);
+  const busy = running || copies.has(machine.name);
   const [message, setMessage] = useState("");
   const [configStatus, setConfigStatus] = useState("");
   const [error, setError] = useState("");
@@ -200,21 +227,21 @@ function AgentCopy({ machine, machines, onChanged, providers, defaultProvider, s
     if (!eligible) return;
     const current = generation.current;
     setBusy(true);
-    if (action) setApplying(true);
     setError("");
     try {
       if (action && preview) {
         if (!await confirmAction({ title: `Copy ${provider} environment from ${from} to ${machine.name}?`, message: preview.choices[action] +
           (action === "config" ? ". Existing files are protected." : ". All commands on this machine may receive sensitive values from this server."), confirmLabel: "Apply to " + machine.name })) return;
         if (current !== generation.current) return;
-        await post(url, { provider, source, action, revision: preview.revision });
+        const write = () => post(url, { provider, source, action, revision: preview.revision });
         if (action === "config") {
           // File creation does not change the forwarding plan or registry revision.
+          await write();
           setConfigStatus(`Created opencode.json on ${machine.name}.`);
           return;
         }
         setPreview(null);
-        await onChanged();
+        await applyForwarding(machine.name, write);
         if (current !== generation.current) return;
         setMessage(`Applied to ${machine.name}: ${preview.choices[action]}`);
       }
@@ -231,7 +258,6 @@ function AgentCopy({ machine, machines, onChanged, providers, defaultProvider, s
       }
     } finally {
       setBusy(false);
-      if (action) setApplying(false);
     }
   };
   return <details className="small">
@@ -269,17 +295,7 @@ function AgentCopy({ machine, machines, onChanged, providers, defaultProvider, s
 
 function EnvSection(props: EnvProps) {
   const { machine, onChanged } = props;
-  const [applying, setApplying] = useState(false);
-  const [stale, setStale] = useState(false);
-  const refreshCopy = async () => {
-    try {
-      await onChanged(true);
-      setStale(false);
-    } catch (e) {
-      setStale(true);
-      throw e;
-    }
-  };
+  const copy = props.copies.get(machine.name);
   const env = machine.env ?? NO_ENV;
   const [edit, setEdit] = useState(false);
   const [fwd, setFwd] = useState(env.forward_env);
@@ -310,14 +326,14 @@ function EnvSection(props: EnvProps) {
       <h4>Environment
         <span className="muted small">what commands, terminals, the editor and agents there get from this server</span>
         <span className="spacer" />
-        {machine.editable && !edit && <button className="link-btn small" disabled={applying || stale || busy} onClick={() => { reset(); setEdit(true); }} data-testid="machine-env-edit">Edit</button>}
+        {machine.editable && !edit && <button className="link-btn small" disabled={!!copy || busy} onClick={() => { reset(); setEdit(true); }} data-testid="machine-env-edit">Edit</button>}
       </h4>
       {!edit && (
         <div className="small" data-testid="machine-env-summary">
           {summary.length ? summary.join(" · ") : <span className="muted">Nothing: the machine uses only its own environment.</span>}
           {machine.source === "config" && <div className="muted small">Set in the config file (forward_env, env_vars, forward_proxy, ca_bundle).</div>}
-          {stale ? <div role="alert">Settings copied. Refresh failed. <button className="btn small" onClick={() => void refreshCopy().catch(() => {})}>Refresh machines</button></div>
-            : <AgentCopy {...props} setApplying={setApplying} onChanged={refreshCopy} />}
+          {copy?.failed ? <div role="alert">Settings copied. Refresh failed. <button className="btn small" onClick={() => void onChanged()}>Refresh machines</button></div>
+            : <AgentCopy {...props} />}
         </div>
       )}
       {edit && (
@@ -769,7 +785,7 @@ function InstallKey({ machine, onDone }: { machine: MachineInfo; onDone: () => v
   );
 }
 
-export default function MachineView({ machine, machines, allowed, onOpenTerminal, onDeleted, onChanged, providers, defaultProvider }: EnvProps & {
+export default function MachineView({ machine, machines, allowed, onOpenTerminal, onDeleted, onChanged, providers, defaultProvider, copies, applyForwarding }: EnvProps & {
   allowed: string[];
   onOpenTerminal: (t: TerminalInfo) => void;
   onDeleted: () => void;
@@ -859,7 +875,7 @@ export default function MachineView({ machine, machines, allowed, onOpenTerminal
       {panel === "hostkeys" && <HostKeys name={machine.name} onDone={() => void doCheck()} />}
       {panel === "install" && <InstallKey machine={machine} onDone={() => { setPanel(null); void doCheck(); }} />}
       {panel === "setup" && <SetupPanel machine={machine} onChanged={onChanged} />}
-      {!isLocal && !isBastion && <EnvSection key={`${machine.name}:${machine.ssh}:${machine.work_dir}`} machine={machine} machines={machines} providers={providers} defaultProvider={defaultProvider} onChanged={onChanged} />}
+      {!isLocal && !isBastion && <EnvSection key={`${machine.name}:${machine.ssh}:${machine.work_dir}`} machine={machine} machines={machines} providers={providers} defaultProvider={defaultProvider} onChanged={onChanged} copies={copies} applyForwarding={applyForwarding} />}
       {machine.capabilities ? <CapsView caps={machine.capabilities} /> : !isBastion && <div className="muted small">Not probed yet: <b>Probe</b> shows its OS, CPU, GPUs and tools.</div>}
       {!isBastion && <MachineBench machine={machine.name} />}
       {edit && <MachineDialog existing={machine} machines={machines} allowed={allowed} onClose={() => setEdit(false)} onSaved={async () => { setEdit(false); await onChanged(); }} />}

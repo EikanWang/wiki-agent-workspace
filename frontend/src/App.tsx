@@ -1745,6 +1745,7 @@ export default function App() {
                 {mainFolded && <FoldStrip label="Machine" onShow={() => setMachineMainFolded(false)} testId="machine-main-unfold" />}
                 {!mainFolded && <div className="machine-main">
                   <MachineView machine={currentMachine} machines={machinesState.machines} allowed={machinesState.allowed} onChanged={machinesState.reload}
+                    copies={machinesState.copies} applyForwarding={machinesState.applyForwarding}
                     providers={boot.providers} defaultProvider={boot.default_provider}
                     onDeleted={() => { setMachineName("local"); void machinesState.reload(); }}
                     onOpenTerminal={(t) => { void refreshTerminals(); setActiveTerminal(t.id); updatePrefs({ sidebarView: "terminal", listOpen: true }); setView("terminal"); }} />
