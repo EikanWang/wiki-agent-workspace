@@ -445,16 +445,25 @@ async def _run(t: SshTarget, h: DevHost, params: dict[str, Any], jl: JobLog, *, 
         if not files:
             jl.line("this server has no opencode config (~/.config/opencode/opencode.json); nothing to copy")
         else:
+            from .agent_copy import create_config
+            from ..errors import ApiError
+
             cfg, refs = sanitized_opencode_config(files)
             w = await t.expand(h.work_dir)
-            await t.write_text(f"{w}/opencode/opencode.json", json.dumps(cfg, indent=2) + "\n", 0o600)
-            jl.line(f"copied the settings of {', '.join(str(f) for f in files)} without keys and tokens "
-                    f"to {w}/opencode/opencode.json ({', '.join(sorted(cfg)) or 'empty'})")
-            fwd = envfwd.collect(h).env
-            for r in refs:
-                jl.line(f"  uses {{env:{r}}}: " + ("forwarded" if r in fwd else
-                        "not forwarded — turn on forwarding in the machine's Environment (or set it there)"))
-            result["agent_settings"] = {"path": f"{w}/opencode/opencode.json", "keys": sorted(cfg), "env_refs": refs}
+            try:
+                await create_config(t, h, cfg)
+            except ApiError as exc:
+                if exc.code != "CONFIG_EXISTS":
+                    raise JobFailed(exc.message) from exc
+                jl.line("kept existing opencode.json")
+            else:
+                jl.line(f"copied the settings of {', '.join(str(f) for f in files)} without keys and tokens "
+                        f"to {w}/opencode/opencode.json ({', '.join(sorted(cfg)) or 'empty'})")
+                fwd = envfwd.collect(h).env
+                for r in refs:
+                    jl.line(f"  uses {{env:{r}}}: " + ("forwarded" if r in fwd else
+                            "not forwarded — turn on forwarding in the machine's Environment (or set it there)"))
+                result["agent_settings"] = {"path": f"{w}/opencode/opencode.json", "keys": sorted(cfg), "env_refs": refs}
 
     jl.step("Checking again")
     caps = await probe.probe(t, h)

@@ -8701,7 +8701,7 @@ test("Studio Teams: an agent's reference folders list their skills for that agen
   await login(page);
   page.on("dialog", (d) => void d.accept());
   const tag = Date.now().toString(36);
-  const ref = fs.mkdtempSync("/tmp/waw-e2e-ref-");
+  const ref = fs.mkdtempSync(path.join(path.dirname(workspaceDir()), "ref-"));
   for (const [dir, name] of [[path.join(ref, ".claude", "skills", "bench"), `refbench-${tag}`], [path.join(ref, "loose"), `refloose-${tag}`]]) {
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, "SKILL.md"), `---\nname: ${name}\ndescription: the ${name} skill\n---\nbody\n`);

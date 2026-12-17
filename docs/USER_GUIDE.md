@@ -1102,7 +1102,7 @@ Bastions have only ✎.
   downloads them itself (through the forwarded proxy, if any); when it cannot reach the internet this server
   downloads them and sends them over SSH. Missing system packages (tmux, git, tar, curl) are installed with the
   machine's package manager when sudo works without a password; otherwise setup shows the command to give an
-  administrator. It also copies this server's OpenCode settings (providers, models) **without** keys or tokens;
+  administrator. If the target has no `opencode.json`, it also copies this server's OpenCode settings (providers, models) **without** keys or tokens;
   references such as `{env:AWS_BEARER_TOKEN_BEDROCK}` stay, so forward that variable in **Environment**. The log
   shows each step; setup can be cancelled, and running it again skips what it already installed (**Install the
   latest release again** updates them). Agent turns on a machine run its own opencode / Codex, so this server needs
@@ -1143,8 +1143,8 @@ Bastions have only ✎.
   it uses the shared script, including future additions, but misses variables set only in the server process.
   Preview lists references without explicit named forwarding; check them in **Edit** or set them on the target.
   No values are checked. Invalid changes (such as a missing CA file or more than 200 merged names) are
-  skipped with an explanation. Forwarding applies to every
-  command on the target and can supply credentials at runtime. Config-file machines manage forwarding there.
+  skipped with an explanation. Forwarding can supply credentials at runtime to agents and commands on the
+  target. Server-side machine chat SSH helpers are excluded. Config-file machines manage forwarding there.
   **This server** offers proxy and configured agent script forwarding. These rules are shared by all agents.
   `codex` and `antigravity` support forwarding only; copying their configuration files is unsupported.
   Only `opencode` with **This server** as source can also create a new 0600
@@ -1153,6 +1153,7 @@ Bastions have only ✎.
   default models and provider lists. Preview checks layered provider settings and skips an entire provider
   list if any entry is unsupported. It flags these omissions; configure custom models separately on the
   target. Forwarding referenced names is a separate choice. Preview works offline; creation requires SSH.
+  Both **Copy config** and **Set up** keep an existing `opencode.json`, including local edits.
   Once the file is created or found to exist, the panel shows that result in place of the copy button and keeps
   forwarding available. No SSH settings, installs, remote shell environment, login files or keys are cloned.
 

@@ -552,7 +552,10 @@ async def test_setup_installs_tools_and_opencode_settings(running_app, tmp_path,
     oc = next(t for t in plan["tools"] if t["name"] == "opencode")
     assert oc["installed"] and oc["managed"] and not oc["default"]
     # again: nothing to do for what setup installed; history lists both runs
-    log = await wait_job(api, (await api.post("/api/v1/machines/m1/bootstrap", json={"tools": ["opencode"], "agent_settings": False})).json()["id"])
+    config = work / "opencode" / "opencode.json"
+    config.write_text('{"model":"custom"}')
+    log = await wait_job(api, (await api.post("/api/v1/machines/m1/bootstrap", json={"tools": ["opencode"]})).json()["id"])
+    assert config.read_text() == '{"model":"custom"}' and "kept existing opencode.json" in log["text"]
     assert log["job"]["status"] == "passed" and log["job"]["result"]["skipped"] == {"opencode": "9.1.0"}, log["text"]
     jobs = (await api.get("/api/v1/machines/m1/jobs")).json()["jobs"]
     assert len(jobs) == 2 and jobs[0]["id"] == log["job"]["id"]

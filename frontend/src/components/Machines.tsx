@@ -229,7 +229,7 @@ function AgentCopy({ machine, machines, providers, defaultProvider, copies, appl
     try {
       if (action && preview) {
         if (!await confirmAction({ title: `Copy ${provider} environment from ${from} to ${machine.name}?`, message: preview.choices[action] +
-          (action === "config" ? ". Existing files are protected." : ". All commands on this machine may receive sensitive values from this server."), confirmLabel: "Apply to " + machine.name })) return;
+          (action === "config" ? ". Existing files are protected." : ". Commands on this machine may receive sensitive values from this server."), confirmLabel: "Apply to " + machine.name })) return;
         if (current !== generation.current) return;
         const write = () => post(url, { provider, source, action, revision: preview.revision });
         if (action === "config") {
@@ -275,7 +275,7 @@ function AgentCopy({ machine, machines, providers, defaultProvider, copies, appl
             <option key={m.name} value={m.name}>{m.name === "local" ? "This server" : m.name}</option>)}
         </select>
       </label>
-      <div className="muted">{source === "local" ? "Server forwarding options." : "Saved machine forwarding rules only."} {provider === "opencode" ? (source === "local" ? "Also supports sanitized OpenCode defaults (models, provider lists, regions and variable references)." : "Choose This server for sanitized OpenCode defaults.") : "Provider config copying is unsupported."} No remote environment, logins or keys are copied. Forwarding affects all agents and commands on the target.</div>
+      <div className="muted">{source === "local" ? "Server forwarding options." : "Saved machine forwarding rules only."} {provider === "opencode" ? (source === "local" ? "Also supports sanitized OpenCode defaults (models, provider lists, regions and variable references)." : "Choose This server for sanitized OpenCode defaults.") : "Provider config copying is unsupported."} No remote environment, logins or keys are copied. Forwarding is shared by agents on the target. Server-side chat SSH helpers are excluded.</div>
       <div><button className="btn small" disabled={busy || !eligible || !providers[provider]} onClick={() => void run()}>Preview changes</button></div>
       {message && <div role="status">{message}</div>}
       {showStatus && <div role="status">{configStatus}</div>}
@@ -640,7 +640,7 @@ function SetupPanel({ machine, onChanged }: { machine: MachineInfo; onChanged: (
               <button className="link-btn small" onClick={() => void writeClipboard((sp.command ?? "").replace(/sudo -n /g, "sudo "))}>copy</button></div>
           )}
           <label className="small"><input type="checkbox" checked={agentSettings} disabled={off} onChange={(e) => setAgentSettings(e.target.checked)} data-testid="setup-agent-settings" /> OpenCode settings
-            {plan.agent_settings.source ? <> from <span className="mono">{plan.agent_settings.source}</span>, without keys and tokens</> : <span className="muted"> (this server has none)</span>}
+            {plan.agent_settings.source ? <> from <span className="mono">{plan.agent_settings.source}</span>, without keys and tokens. Keeps any existing opencode.json.</> : <span className="muted"> (this server has none)</span>}
           </label>
           <RecipesSection machine={machine.name} running={running} refresh={job?.status} onJob={onJob} />
           <div className="row">
