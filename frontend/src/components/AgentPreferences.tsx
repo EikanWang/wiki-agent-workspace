@@ -465,7 +465,17 @@ function systemIdLabel(sid?: string) {
 // the receipt: a compact, read-only line of what ran (or will run)
 
 /** One agent of a team run, when the dispatcher reports them. */
-export interface AgentReceiptMember { id?: string; name?: string; role?: string; provider?: string | null; model?: string | null; variant?: string | null }
+export interface AgentReceiptMember { id?: string; name?: string; role?: string; provider?: string | null; model?: string | null; variant?: string | null; path?: string; read_only?: boolean }
+/** What a job keeps of the team that did it (dispatch `team_receipt`): the run's snapshot, never changed by later
+ * edits of the team (its name, the overrides applied, every agent as it ran). */
+export interface AgentTeamRun {
+  system_id?: string | null;
+  system_name?: string | null;
+  overrides?: { provider?: string | null; model?: string | null; variant?: string | null } | null;
+  read_only?: boolean;
+  team_agents?: AgentReceiptMember[] | null;
+  checked?: boolean;
+}
 /** What a job ran with (its `agent_config`): an AgentConfig and, for a team, the overrides applied to every agent of
  * it (`team_provider` / `team_model` / `team_variant`, or `team`) and optionally each agent as it ran. */
 export type AgentReceiptConfig = AgentConfig & {
@@ -478,6 +488,8 @@ export type AgentReceiptConfig = AgentConfig & {
   dispatch?: string | null;
   /** the team's name when the job ran (wins over today's list: it may be renamed or deleted) */
   system_name?: string | null;
+  /** the team run's snapshot (wins over everything above: it is what ran) */
+  team_run?: AgentTeamRun | null;
 };
 
 /** The team overrides of a receipt (dispatch `team_overrides`): undefined = each agent's own, null = cleared. */
@@ -499,17 +511,21 @@ function teamOverrides(c: AgentReceiptConfig): Partial<Record<TeamField, string 
  * only what was applied to its agents (each agent otherwise keeps its own), with each agent as it ran when reported.
  * No request unless an agent system is named (its name is read once for every receipt). */
 export function AgentReceipt({ config }: { config?: AgentReceiptConfig | null }) {
-  const { item: team, studio, name } = useSystemName(config?.system_id || undefined, config?.system_name);
+  const run = config?.team_run && typeof config.team_run === "object" ? config.team_run : null;
+  const sid = run?.system_id || config?.system_id || undefined;
+  // a run's snapshot names the team as it ran: today's list (renamed, deleted) is never read for it
+  const known = run ? run.system_name || systemIdLabel(sid) : config?.system_name;
+  const { item: team, studio, name } = useSystemName(sid, known);
   if (!config) return null;
   const c = config;
-  if (c.system_id) {
+  if (sid) {
     // a Studio workflow runs the agents pinned in its design: no override reaches them
-    const ov: Partial<Record<TeamField, string | null>> = studio ? {} : teamOverrides(c);
-    const members = (c.team_agents ?? c.agents ?? []).filter((m) => m && typeof m === "object");
+    const ov: Partial<Record<TeamField, string | null>> = studio ? {} : run ? teamOverrides({ team: run.overrides ?? {} }) : teamOverrides(c);
+    const members = ((run ? run.team_agents : c.team_agents ?? c.agents) ?? []).filter((m) => m && typeof m === "object");
     const any = TEAM_FIELDS.some((f) => f in ov);
     return (
-      <span className="agp-receipt" data-testid="agent-receipt" data-team="on" data-studio={studio ? "1" : undefined}>
-        <span className="agp-chip system" title={team?.description || `${studio ? "Agent Studio workflow" : "Agent system"} ${c.system_id}`} data-testid="agent-receipt-system">
+      <span className="agp-receipt" data-testid="agent-receipt" data-team="on" data-studio={studio ? "1" : undefined} data-snapshot={run ? "1" : undefined}>
+        <span className="agp-chip system" title={(!run && team?.description) || `${studio ? "Agent Studio workflow" : "Agent system"} ${sid}${run ? " (as it ran)" : ""}`} data-testid="agent-receipt-system">
           {studio ? "◇" : "▣"} {name}</span>
         {studio && !members.length && <span className="agp-chip muted" title="The workflow's agents ran with the agent, model and level pinned in its design" data-testid="agent-receipt-pinned">pinned agents</span>}
         {ov.provider && <span className="agp-chip" title="Agent applied to every agent of the system" data-testid="agent-receipt-team-provider">all: {ov.provider}</span>}
@@ -518,10 +534,13 @@ export function AgentReceipt({ config }: { config?: AgentReceiptConfig | null })
         {"variant" in ov && <span className="agp-chip" title="Reasoning level applied to every agent" data-testid="agent-receipt-team-variant">{ov.variant ?? "default level"}</span>}
         {!any && !members.length && !studio && <span className="agp-chip muted" title="Each agent of the system used its own agent, model and reasoning level" data-testid="agent-receipt-team-own">each agent's own</span>}
         {members.length > 0 && (
-          <span className="agp-chip" data-testid="agent-receipt-members" title={members.map((m) => `${m.name ?? m.role ?? m.id ?? "agent"}: ${[m.provider, m.model, m.variant].filter(Boolean).join(" · ") || "default"}`).join("\n")}>
-            {members.length} agent{members.length === 1 ? "" : "s"}: {Array.from(new Set(members.map((m) => [m.provider, m.model && shortModel(m.model)].filter(Boolean).join(" ") || "default"))).join(", ")}
+          <span className="agp-chip" data-testid="agent-receipt-members" title={members.map((m) => `${m.path ? `${m.path} › ` : ""}${m.name ?? m.role ?? m.id ?? "agent"}: ${[m.provider, m.model, m.variant].filter(Boolean).join(" · ") || "default"}${m.read_only ? " (read only)" : ""}`).join("\n")}>
+            {members.length} agent{members.length === 1 ? "" : "s"}: {members.length <= 3 && members.every((m) => m.name)
+              ? members.map((m) => `${m.name} (${[m.provider, m.model && shortModel(m.model)].filter(Boolean).join(" ") || "default"})`).join(", ")
+              : Array.from(new Set(members.map((m) => [m.provider, m.model && shortModel(m.model)].filter(Boolean).join(" ") || "default"))).join(", ")}
           </span>
         )}
+        {run?.read_only && <span className="agp-chip muted" title="The team's agents could not change files" data-testid="agent-receipt-read-only">read only</span>}
         {c.instructions && <span className="agp-chip note" title={c.instructions} data-testid="agent-receipt-instructions">+ instructions</span>}
       </span>
     );

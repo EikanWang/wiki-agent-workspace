@@ -204,3 +204,37 @@ async def test_a_partial_choice_keeps_a_cleared_model_and_the_same_agent_keeps_t
     _, a4 = await _send(h, t, "Same agent.", start, agent_config={"provider": "opencode"})
     assert a4["status"] == "done" and (a4["choice"]["model"], a4["choice"]["variant"]) == ("fake/B", "medium"), a4["choice"]
     assert a4["session_id"] == a3["session_id"] and _model(_turns()[-1]) == ("fake/B", "medium")
+
+
+async def test_the_sessions_own_model_named_again_keeps_its_level_another_model_does_not(api, settings):
+    h, _, root = await _blank(api, settings, live=False)
+    t = await _thread(h, root)
+    start = await _working_copy(h, root)
+    _queue({"reply": "Hi."})
+    _, a = await _send(h, t, "Hello.", start, model_choice={"provider": "opencode", "model": "fake/B", "variant": "medium"})
+    assert (a["choice"]["model"], a["choice"]["variant"]) == ("fake/B", "medium")
+    await _prefs(api, "feature", {"provider": "opencode", "model": "fake/B", "variant": "high"})
+    # the same model again (alone, or with its agent), no level: B / medium in the same session, not the preferred high
+    for i, action in enumerate(({"model": "fake/B"}, {"provider": "opencode", "model": "fake/B"})):
+        _queue({"reply": "Ok."})
+        _, b = await _send(h, t, f"Same {i}.", start, agent_config=action)
+        assert (b["choice"]["model"], b["choice"]["variant"]) == ("fake/B", "medium"), b["choice"]
+        assert b["session_id"] == a["session_id"] and _model(_turns()[-1]) == ("fake/B", "medium")
+    # another model, no level: not the old medium (chosen for B)
+    _queue({"reply": "Ok."})
+    _, c = await _send(h, t, "Other.", start, agent_config={"model": "fake/C"})
+    assert c["choice"]["model"] == "fake/C" and c["choice"]["variant"] != "medium", c["choice"]
+
+    # a session on the agent's default model with level low: clearing the model again keeps low; clearing a model it
+    # runs (another model) does not keep C's level
+    _queue({"reply": "Ok."})
+    _, d = await _send(h, t, "Default.", start, agent_config={"model": "", "variant": "low"})
+    assert not d["choice"]["model"] and d["choice"]["variant"] == "low", d["choice"]
+    _queue({"reply": "Ok."})
+    _, e = await _send(h, t, "Cleared again.", start, agent_config={"model": ""})
+    assert not e["choice"]["model"] and e["choice"]["variant"] == "low" and e["session_id"] == d["session_id"], e["choice"]
+    _queue({"reply": "Ok."})
+    _, f = await _send(h, t, "To B.", start, model_choice={"provider": "opencode", "model": "fake/B", "variant": "medium"})
+    _queue({"reply": "Ok."})
+    _, g = await _send(h, t, "Clear B.", start, agent_config={"model": ""})
+    assert not g["choice"]["model"] and g["choice"]["variant"] != "medium", g["choice"]

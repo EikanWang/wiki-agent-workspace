@@ -511,7 +511,6 @@ class ThreadService:
         # the agent: an explicit model / team / session choice, else this message's action (agent_config), else the
         # side question's chat's team, else the preferences (agent_prefs) — an existing session keeps its own model
         feature = feature or self._agent_feature(doc, pr_review=body.pr_review)
-        explicit_sess = body.session_id not in (None, "new")
         base = self._base_session(doc, body.session_id)
         action, eff = self._agent_resolve(feature, body.agent_config, base)
         self._one_choice(body.model_choice, action)
@@ -521,11 +520,12 @@ class ThreadService:
             sys_id = action["system_id"]
         elif body.model_choice is None and "system_id" not in action:
             # (an inherited team stays unless the action clears it: the action's agent / model are then the team's
-            # overrides, agent_prefs team_provider / team_model / team_variant)
+            # overrides, agent_prefs team_provider / team_model / team_variant). A session chosen for it is no choice of
+            # a single agent: the team resolved with it (its own session preference included) still answers.
             if target is not None and target["kind"] == "side" and body.side_of and not self._picks_model(action):
                 main_sys = agent_systems.thread_system(self.ctx, body.side_of)  # a side question of a chat a system answers
                 sys_id = main_sys["system_id"] if main_sys else None
-            if not sys_id and not explicit_sess and eff.get("system_id") and (feature == "review" or self._system_fits(doc, body.pr_review)):
+            if not sys_id and eff.get("system_id") and (feature == "review" or self._system_fits(doc, body.pr_review)):
                 sys_id, soft = eff["system_id"], True
         # a PR review's team runs as the review job itself (JobManager's shared team dispatch, agent_dispatch): the
         # job, its registration and its completion (the suggestions) are those of a single agent's review
@@ -723,18 +723,20 @@ class ThreadService:
         action, eff = self._agent_resolve(feature, body.agent_config, sess)
         self._one_choice(body.model_choice, action)
         # the team: chosen now (model picker or this message's action; an empty action team clears it), else the one
-        # that answered this discussion, else the preferences' (feature, project or this session's) — not when a
-        # session, a model (model picker) or a distill / update is chosen for this message
+        # that answered this discussion (not when a session is chosen for this message), else the preferences'
+        # (feature, project or this session's, the chosen one's included) — not when a single agent (the model
+        # picker, the action clearing the team) or a distill / update is chosen for this message
         shared = feature in ("review", "diff")  # tasks whose team runs as the job itself (agent_dispatch.TEAM_FEATURES)
         mapped = None if shared else agent_systems.thread_system(self.ctx, thread_id)
         sys_id = body.model_choice.agent_system if body.model_choice is not None else None
         soft = False
-        inherit = body.model_choice is None and not body.session_id and body.chat_action is None and "system_id" not in action
+        inherit = body.model_choice is None and body.chat_action is None and "system_id" not in action
+        same_conv = inherit and not body.session_id
         if not sys_id and body.model_choice is None and body.chat_action is None and action.get("system_id"):
             sys_id = action["system_id"]  # a team chosen for this message
-        elif inherit and mapped:  # (the action's agent / model: overrides for the team's agents)
+        elif same_conv and mapped:  # (the action's agent / model: overrides for the team's agents)
             sys_id = mapped["system_id"]
-        elif inherit and shared and shared_prev:
+        elif same_conv and shared and shared_prev:
             sys_id = shared_prev[0]
         elif inherit and eff.get("system_id") and (shared or self._system_fits(doc, False)):
             sys_id, soft = eff["system_id"], not shared
@@ -1101,13 +1103,14 @@ class ThreadService:
             extra["agent_config"] = final  # (a team's run does not go through the turn dispatch: its receipt is set here)
 
         prompt = agent_dispatch.with_instructions(prompt, final)
-        kw: dict[str, Any] = {}
-        if agent_dispatch.team_overrides(final) and not sys_id.startswith("studio:"):  # this run's model overrides for the team's agents
-            kw["tree"] = agent_dispatch.team_spec(self.ctx, {**final, "system_id": sys_id})["tree"]
+        # the checked snapshot the run works on (with this run's overrides, if any): the job records it as its receipt
+        # (team_run: the team's name and members as they ran, whatever later edits of the team change)
+        spec = None if sys_id.startswith("studio:") else agent_dispatch.team_spec(self.ctx, {**final, "system_id": sys_id})
+        job_ctx = agent_dispatch.with_team_spec({**{k: context.get(k) for k in keep}, **extra}, spec)
         return agent_systems.answer(self.ctx, sys_id, prompt, title=title, session_id=sess.id, thread_id=thread_id,
                                     agent_message_id=agent_msg_id, document_path=str(context.get("document_path") or ""),
-                                    attachments=list(context.get("attachments") or []), context={**{k: context.get(k) for k in keep}, **extra},
-                                    resume=resume, workdir=workdir, side=side, **kw)
+                                    attachments=list(context.get("attachments") or []), context=job_ctx,
+                                    resume=resume, workdir=workdir, side=side, tree=spec["tree"] if spec else None)
 
     def _chat_scope(self, doc: Document) -> str:
         from .chats import chat_scope

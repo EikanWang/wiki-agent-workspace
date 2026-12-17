@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type React from "react";
-import { AgentSession, ApiError, OpenDocument, Thread, get, getIn, newIdempotencyKey, post } from "../api";
+import { AgentSession, ApiError, OpenDocument, Thread, WorkspaceInfo, get, getIn, newIdempotencyKey, post } from "../api";
 import { wholeDocument } from "../textmodel";
 import ChatView from "./ChatView";
 import { useJobStream } from "./DiscussionPanel";
@@ -44,6 +44,13 @@ export default function TrendChat({ repo, tabs, sessions, base, intro }: { repo:
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
+  // the wiki folder a new chat's document is made in (the primary one): the project of its agent preferences
+  const [primary, setPrimary] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    let alive = true;
+    get<{ workspaces: WorkspaceInfo[] }>("/workspaces").then((r) => { if (alive) setPrimary(r.workspaces.find((w) => w.primary)?.id); }).catch(() => undefined);
+    return () => { alive = false; };
+  }, []);
 
   const loadList = useCallback(async () => {
     try {
@@ -159,7 +166,7 @@ export default function TrendChat({ repo, tabs, sessions, base, intro }: { repo:
                 {...firstPics.handlers} onKeyDown={(e) => composerKeyDown(e, () => void startNew(), setFirst)} data-testid="trend-chat-first" />
               <div className="chat-composer-bar">
                 <ModelChoice value={firstModel} onChange={setFirstModel} />
-                <AgentPicker feature="chat" value={firstAgent} onChange={setFirstAgent} disabled={busy} />
+                <AgentPicker feature="chat" project={primary} value={firstAgent} onChange={setFirstAgent} disabled={busy || !primary} />
                 <AnswerFormatSwitch value={firstFormat} onChange={setFirstFormat} />
                 <span className="spacer" />
                 <button className="btn primary" disabled={busy || (!first.trim() && !firstPics.pictures.length)} onClick={() => void startNew()} data-testid="trend-chat-send">{busy ? "Starting…" : "Send"}</button>
@@ -184,16 +191,16 @@ export default function TrendChat({ repo, tabs, sessions, base, intro }: { repo:
               await after(r.job_id);
             }}
             onSend={async (tid, text, mc, images, agent) => {
-              const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text, model_choice: mc ?? undefined, images, agent_config: agent }, { idempotencyKey: newIdempotencyKey() });
+              const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text, model_choice: mc ?? undefined, images, agent_config: agent }, { idempotencyKey: newIdempotencyKey(), workspace: ws });
               await after(r.job_id);
             }}
             onAction={async () => undefined}
             onRetry={async (tid, mid, sid) => {
-              const r = await post<{ job_id: string }>(`/threads/${tid}/retry`, { message_id: mid, session_id: sid ?? undefined });
+              const r = await post<{ job_id: string }>(`/threads/${tid}/retry`, { message_id: mid, session_id: sid ?? undefined }, { workspace: ws });
               await after(r.job_id);
             }}
-            onCancel={async (j) => { await post(`/jobs/${j}/cancel`); }}
-            onPermission={async (j, rid, decision) => { await post(`/jobs/${j}/permission-decisions`, { request_id: rid, decision }); }}
+            onCancel={async (j) => { await post(`/jobs/${j}/cancel`, undefined, { workspace: ws }); }}
+            onPermission={async (j, rid, decision) => { await post(`/jobs/${j}/permission-decisions`, { request_id: rid, decision }, { workspace: ws }); }}
             onReviewChanges={() => undefined}
             onArchived={() => {
               setOpenPath(null);
@@ -209,7 +216,7 @@ export default function TrendChat({ repo, tabs, sessions, base, intro }: { repo:
               return r.thread_id;
             }}
             onSideReply={async (tid, text, sc, images, agent) => {
-              const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text, session_id: sc ?? undefined, images, agent_config: agent }, { idempotencyKey: newIdempotencyKey() });
+              const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text, session_id: sc ?? undefined, images, agent_config: agent }, { idempotencyKey: newIdempotencyKey(), workspace: ws });
               await loadThreads(doc, ws);
               setSideJobId(r.job_id);
             }}

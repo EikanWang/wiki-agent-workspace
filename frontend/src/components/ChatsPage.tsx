@@ -204,19 +204,19 @@ export default function ChatsPage({ workspaces, target, onTarget, sessions, onRe
               await after(r.job_id);
             }}
             onSend={async (tid, text, mc, images, agent) => {
-              const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text, model_choice: mc ?? undefined, images, agent_config: agent }, { idempotencyKey: newIdempotencyKey() });
+              const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text, model_choice: mc ?? undefined, images, agent_config: agent }, { idempotencyKey: newIdempotencyKey(), workspace: ws });
               await after(r.job_id);
             }}
             onAction={async (tid, action, tgt, note, tws) => {
-              const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text: note, chat_action: action, target_path: tgt ?? undefined, target_workspace: tws ?? undefined }, { idempotencyKey: newIdempotencyKey() });
+              const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text: note, chat_action: action, target_path: tgt ?? undefined, target_workspace: tws ?? undefined }, { idempotencyKey: newIdempotencyKey(), workspace: ws });
               await after(r.job_id);
             }}
             onRetry={async (tid, mid, sid) => {
-              const r = await post<{ job_id: string }>(`/threads/${tid}/retry`, { message_id: mid, session_id: sid ?? undefined });
+              const r = await post<{ job_id: string }>(`/threads/${tid}/retry`, { message_id: mid, session_id: sid ?? undefined }, { workspace: ws });
               await after(r.job_id);
             }}
-            onCancel={async (j) => { await post(`/jobs/${j}/cancel`); }}
-            onPermission={async (j, rid, decision) => { await post(`/jobs/${j}/permission-decisions`, { request_id: rid, decision }); }}
+            onCancel={async (j) => { await post(`/jobs/${j}/cancel`, undefined, { workspace: ws }); }}
+            onPermission={async (j, rid, decision) => { await post(`/jobs/${j}/permission-decisions`, { request_id: rid, decision }, { workspace: ws }); }}
             onReviewChanges={(w) => onReviewChanges(w ?? ws)}
             onArchived={() => {
               onNotify("Chat archived.");
@@ -239,7 +239,7 @@ export default function ChatsPage({ workspaces, target, onTarget, sessions, onRe
               return r.thread_id;
             }}
             onSideReply={async (tid, text, sc, images, agent) => {
-              const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text, session_id: sc ?? undefined, images, agent_config: agent }, { idempotencyKey: newIdempotencyKey() });
+              const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text, session_id: sc ?? undefined, images, agent_config: agent }, { idempotencyKey: newIdempotencyKey(), workspace: ws });
               await loadThreads(doc, ws);
               setSideJobId(r.job_id);
             }}

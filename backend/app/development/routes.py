@@ -119,14 +119,16 @@ def _picks_model(action: dict[str, str]) -> bool:
 
 def _kept_choice(start: dict[str, Any], action: dict[str, str]) -> dict[str, str]:
     """What of a session's agent / model / level a partial action keeps: the agent unless the action names another one;
-    the model too unless the action names a model; the level too unless the action names a model or a level. A model or
-    level the session runs without stays cleared (""), never the preferences' (they are for new sessions)."""
+    the model too unless the action names a model; the level too unless the action names another model or a level. A
+    model or level the session runs without stays cleared (""), never the preferences' (they are for new sessions)."""
     p = start.get("provider")
     if not p or action.get("provider", p) != p:
         return {}
-    if "model" in action:
-        return {"provider": p}
-    # kept as the session has them, "" for none (cleared: the preferences' model / level are not filled in again)
+    same_model = (action.get("model") or None) == (start.get("model") or None)
+    if "model" in action and not same_model:
+        return {"provider": p}  # another model: its level is the preferences' / its default (the old one was for the old)
+    # kept as the session has them, "" for none (cleared: the preferences' model / level are not filled in again); the
+    # model the session already runs, named again (also cleared again), changes nothing either
     kept = {"provider": p, "model": start.get("model") or ""}
     return kept | ({} if "variant" in action else {"variant": start.get("variant") or ""})
 

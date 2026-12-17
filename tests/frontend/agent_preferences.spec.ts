@@ -525,3 +525,91 @@ test("Agent preferences: a save without a project answers the next read of the w
   await page.waitForTimeout(500);
   expect(gets.filter(mine).length).toBe(before);
 });
+
+async function selectInside(el: import("@playwright/test").Locator, needle: string) {
+  await el.evaluate((root, needle) => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode() as Text | null; n; n = walker.nextNode() as Text | null) {
+      const i = n.data.indexOf(needle);
+      if (i < 0) continue;
+      const r = document.createRange();
+      r.setStart(n, i);
+      r.setEnd(n, i + needle.length);
+      const sel = window.getSelection()!;
+      sel.removeAllRanges();
+      sel.addRange(r);
+      n.parentElement!.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      return;
+    }
+    throw new Error("text not found: " + needle);
+  }, needle);
+}
+
+/** Asks about a selected part of the last answer; returns the reply request's body. */
+async function quotedAsk(page: Page, question: string, pick?: (box: import("@playwright/test").Locator) => Promise<void>) {
+  const answers = page.getByTestId("message-agent");
+  const before = await answers.count();
+  await selectInside(page.locator('[data-testid="message-agent"] .msg-body').last(), "echo");
+  await page.getByTestId("thread-sel-ask-open").click();
+  const box = page.getByTestId("thread-sel-ask");
+  await expect(box.getByTestId("agent-picker-button")).toBeVisible();
+  if (pick) await pick(box);
+  await box.getByTestId("thread-sel-ask-input").fill(question);
+  const sent = page.waitForRequest((r) => r.method() === "POST" && /\/threads\/[^/]+\/messages$/.test(r.url()));
+  await box.getByTestId("thread-sel-ask-send").click();
+  const body = (await sent).postDataJSON();
+  await expect(answers).toHaveCount(before + 1);
+  await expect(answers.last()).toHaveAttribute("data-status", "completed", { timeout: 30000 });
+  return body;
+}
+
+for (const mode of ["individual", "flat"] as const) {
+  test(`Agent preferences: a quoted follow-up (${mode}) runs with the agent chosen for it, once`, async ({ page }) => {
+    await replyPicker(page);
+    if (mode === "flat") await page.getByTestId("mode-flat").click();
+    const first = await quotedAsk(page, "Quoted with codex", async (box) => {
+      await box.getByTestId("agent-picker-button").click();
+      await page.getByTestId("agent-picker-popover").getByTestId("agent-picker-edit-provider").selectOption("codex");
+      await expect(box.getByTestId("agent-picker-button")).toContainText("codex");
+      await box.getByTestId("agent-picker-button").click(); // (closes the popover)
+    });
+    expect(first.agent_config?.provider).toBe("codex");
+    // a one-shot choice: the next quoted question uses the preferences again
+    const second = await quotedAsk(page, "Quoted with the preferences", async (box) => {
+      await expect(box.getByTestId("agent-picker-button")).not.toHaveClass(/overridden/);
+    });
+    expect(second.agent_config ?? null).toBeNull();
+  });
+}
+
+test("Agent preferences: a receipt shows the team run's snapshot, never today's team", async ({ page }) => {
+  const sysReads = { n: 0 };
+  page.on("request", (r) => { if (r.method() === "GET" && /\/agent-systems(\?|$)/.test(new URL(r.url()).pathname + new URL(r.url()).search)) sysReads.n++; });
+  await page.route("**/api/v1/documents/*/threads*", async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    const res = await route.fetch();
+    const body = await res.json();
+    for (const t of body.threads ?? []) for (const m of t.messages ?? []) {
+      if (m.role !== "agent") continue;
+      m.agent_config = {
+        system_id: "sys-gone", provider: "opencode",
+        team_run: {
+          system_id: "sys-gone", system_name: "Editors as they ran", overrides: { provider: "codex", model: null }, read_only: true, checked: true,
+          team_agents: [{ id: "lead", name: "Lead", provider: "codex", model: null, variant: null, path: "" },
+            { id: "check", name: "Checker", provider: "codex", model: "gpt-5", variant: "high", path: "" }],
+        },
+      };
+    }
+    await route.fulfill({ response: res, json: body });
+  });
+  await replyPicker(page);
+  const receipt = page.getByTestId("msg-agent-config").last().getByTestId("agent-receipt");
+  await expect(receipt).toHaveAttribute("data-snapshot", "1");
+  await expect(receipt.getByTestId("agent-receipt-system")).toContainText("Editors as they ran");
+  await expect(receipt.getByTestId("agent-receipt-team-provider")).toContainText("codex");
+  await expect(receipt.getByTestId("agent-receipt-team-model")).toContainText("default model");
+  await expect(receipt.getByTestId("agent-receipt-members")).toContainText("Lead (codex)");
+  await expect(receipt.getByTestId("agent-receipt-members")).toContainText("Checker (codex gpt-5)");
+  await expect(receipt.getByTestId("agent-receipt-read-only")).toBeVisible();
+  expect(sysReads.n).toBe(0);
+});

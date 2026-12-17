@@ -69,8 +69,8 @@ export default function SelectionAsk({ container, onAsk, hint, testId = "sel-ask
   pictures?: boolean;
   /** the question may be left empty (a default one is asked) */
   optional?: boolean;
-  /** more inside the open box, above its buttons (e.g. reference folders) */
-  extra?: React.ReactNode;
+  /** more inside the open box, above its buttons (e.g. reference folders, the agent); a function: for the selected part */
+  extra?: React.ReactNode | ((part: PickedPart) => React.ReactNode);
   /** a second choice, first in the bar: the selected part goes, quoted, into the conversation's own reply box */
   quote?: { label: string; onQuote: (part: PickedPart) => void };
   /** the question goes into an existing conversation: the box's MD | HTML switch is that conversation's form */
@@ -182,7 +182,7 @@ export default function SelectionAsk({ container, onAsk, hint, testId = "sel-ask
           <textarea autoFocus rows={3} value={q} onChange={(e) => setQ(e.target.value)} disabled={busy}
             placeholder={`Your question about this part${optional ? ", or leave it empty to have it explained" : ""} (${COMPOSER_HINT})`}
             {...(pictures ? pics.handlers : {})} onKeyDown={(e) => composerKeyDown(e, send, setQ, close)} data-testid={`${testId}-input`} />
-          {extra}
+          {typeof extra === "function" ? extra(pick) : extra}
           <div className="sel-ask-bar">
             <span className="muted small">{hint}</span>
             <span className="spacer" />

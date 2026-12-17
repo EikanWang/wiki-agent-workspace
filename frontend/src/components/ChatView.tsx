@@ -160,12 +160,20 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
   const [modelChoice, setModelChoice] = usePersistentState<ModelChoiceValue | null>(`chat.model.${doc.document_id}`, null);
   const [answerFormat, setAnswerFormat] = useConversationFormat(thread);
   const chatSession = thread?.last_session_id ? sessions.find((x) => x.id === thread.last_session_id) ?? null : null;
-  // the team answering this chat (its last answer's): the picker shows it until another agent is chosen
-  const team = [...(thread?.messages ?? [])].reverse().find((m) => m.role === "agent")?.agent_system?.system_id ?? null;
+  // the team answering this chat (its last answer's): the picker shows it until another agent is chosen. Only a team
+  // put there for that reason (`autoTeam`, not one chosen in the menu) follows the answers: replaced when another
+  // team answers, dropped when a single agent does
+  const lastAgent = [...(thread?.messages ?? [])].reverse().find((m) => m.role === "agent") ?? null;
+  const team = lastAgent?.agent_system?.system_id ?? null;
+  const autoTeam = useRef<string | null>(null);
+  const shownTeam = (c: ModelChoiceValue | null) => !!c && Object.keys(c).length === 1 && !!c.agent_system && (c.agent_system === team || c.agent_system === autoTeam.current);
   useEffect(() => {
-    if (team) setModelChoice((c) => c ?? { agent_system: team });
+    if (modelChoice && !shownTeam(modelChoice)) return; // (chosen in the menu: kept)
+    autoTeam.current = team;
+    const next = team ? { agent_system: team } : null;
+    if ((modelChoice?.agent_system ?? null) !== team) setModelChoice(next);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [team]);
+  }, [team, lastAgent?.id]);
   const [agentCfg, setAgentCfg] = useState<AgentConfig>({}); // this message's agent action (agent picker)
   const [sideAgent, setSideAgent] = useState<AgentConfig>({}); // a new side question's (its own new session)
   useEffect(() => { setAgentCfg({}); setSideAgent({}); }, [doc.document_id, workspaceId]); // (an action is for one chat)
@@ -177,13 +185,20 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
     const picks = !!agent && (["provider", "model", "variant", "system_id"] as const).some((k) => k in agent);
     // the team kept in the model picker only because it answers this chat gives way to the agent picker's choice
     // (which goes on with that team, its agents taking the chosen model, unless it clears the team)
-    const sticky = !!team && !!modelChoice && Object.keys(modelChoice).length === 1 && modelChoice.agent_system === team;
+    const sticky = shownTeam(modelChoice);
+    // a session chosen for this message (Continue a session…): it answers, so neither the team shown only because it
+    // answered here nor "default" (which would move to another session) is sent; the server then leaves out the
+    // chat's team, and the preferences the picker shows (this session's included, a team of theirs too) apply
+    const native = !!pendingSessionId && (sticky || !modelChoice);
     // "default" chosen in a chat a team answers: the default agent answers (no choice at all would keep the team)
-    const choice = picks && (sticky || !modelChoice) ? null : modelChoice ?? (team ? {} : null);
+    const choice = native || (picks && (sticky || !modelChoice)) ? null : modelChoice ?? (team ? {} : null);
     void run(async () => {
       if (thread) await onSend(thread.id, q, choice, pics.urls, agent);
       else await onStart(q, choice, pics.urls, answerFormat, agent);
       if (!machine && !modelChoice?.agent_system) setModelChoice(null);
+      // the agent picker's choice took the place of the team shown only because it answered: not sent again with the
+      // next message (the menu shows the team of the answer to this one when it comes)
+      if ((picks || native) && sticky) { autoTeam.current = null; setModelChoice(null); }
       setAgentCfg({});
       setText("");
       pics.clear();
@@ -337,7 +352,8 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
           placeholder={`${thread ? "Continue the conversation" : machine ? `Ask the agent to do something on ${machine}` : `Ask about ${radar ? "AI news" : trend ?? (local ? local.split("/").pop() || local : folderName)}`} (${COMPOSER_HINT}; ${PASTE_HINT})`}
           {...pics.handlers} onKeyDown={(e) => composerKeyDown(e, send, setText, () => setText(""))} data-testid="chat-input" autoFocus />
         <div className="chat-composer-bar">
-          <ModelChoice value={modelChoice} onChange={setModelChoice} session={chatSession} systems={!trend && !radar} projects={!offWiki && !control} />
+          <ModelChoice value={pendingSessionId && shownTeam(modelChoice) ? null : modelChoice} onChange={setModelChoice}
+            session={(pendingSessionId ? sessions.find((x) => x.id === pendingSessionId) : null) ?? chatSession} systems={!trend && !radar} projects={!offWiki && !control} />
           <AgentPicker feature={agentFeature} project={workspaceId} sessionId={pendingSessionId ?? thread?.last_session_id ?? doc.default_session_id ?? null} value={agentCfg} onChange={setAgentCfg} disabled={busy} />
           <AnswerFormatSwitch value={answerFormat} onChange={setAnswerFormat} />
           <span className="spacer" />

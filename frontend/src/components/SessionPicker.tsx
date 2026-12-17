@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AgentSession, ApiError, ProviderSession, SessionList, get, post, put } from "../api";
+import { AgentSession, ApiError, ProviderSession, SessionList, api } from "../api";
 import { SessionChip, statusLabel } from "./DiscussionPanel";
 import ModelPicker from "./ModelPicker";
 
@@ -18,6 +18,7 @@ export default function SessionPicker({
   feature = "discussion",
   title = "Document session",
   hint = "New discussions default to the session selected here; existing discussions and their history are unchanged.",
+  workspace,
 }: {
   docId?: string;
   defaultSessionId: string | null;
@@ -30,7 +31,10 @@ export default function SessionPicker({
   feature?: string;
   title?: string;
   hint?: string;
+  /** the wiki folder the sessions are for (the chat's or document's, when not the window's active one) */
+  workspace?: string;
 }) {
+  const scope = workspace ? { workspace } : {};
   const [list, setList] = useState<SessionList | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -39,7 +43,7 @@ export default function SessionPicker({
 
   const load = async () => {
     try {
-      setList(await get<SessionList>("/agent-sessions"));
+      setList(await api<SessionList>("GET", "/agent-sessions", undefined, scope));
     } catch (e) {
       setError((e as ApiError).message);
     }
@@ -63,7 +67,7 @@ export default function SessionPicker({
     setBusy(true);
     setError(null);
     try {
-      await put(`/documents/${docId}/default-session`, { session_id: sid });
+      await api("PUT", `/documents/${docId}/default-session`, { session_id: sid }, scope);
       await onChanged();
       onClose();
     } catch (e) {
@@ -78,9 +82,9 @@ export default function SessionPicker({
     setError(null);
     try {
       // start on the model of the current session (the backend copies it only when the provider matches)
-      const s = await post<AgentSession>("/agent-sessions", { provider, display_name: `Wiki session ${new Date().toLocaleString()}`, inherit_from: defaultSessionId ?? undefined, feature });
+      const s = await api<AgentSession>("POST", "/agent-sessions", { provider, display_name: `Wiki session ${new Date().toLocaleString()}`, inherit_from: defaultSessionId ?? undefined, feature }, scope);
       if (onPick) return await choose(s);
-      await put(`/documents/${docId}/default-session`, { session_id: s.id });
+      await api("PUT", `/documents/${docId}/default-session`, { session_id: s.id }, scope);
       await onChanged();
       onClose();
     } catch (e) {
@@ -95,9 +99,9 @@ export default function SessionPicker({
     setBusy(true);
     setError(null);
     try {
-      const s = await post<AgentSession>("/agent-sessions", { provider, native_id: nativeId, display_name: title ?? undefined });
+      const s = await api<AgentSession>("POST", "/agent-sessions", { provider, native_id: nativeId, display_name: title ?? undefined }, scope);
       if (onPick) return await choose(s);
-      await put(`/documents/${docId}/default-session`, { session_id: s.id });
+      await api("PUT", `/documents/${docId}/default-session`, { session_id: s.id }, scope);
       await onChanged();
       onClose();
     } catch (e) {

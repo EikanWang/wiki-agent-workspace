@@ -188,3 +188,42 @@ async def test_a_drafts_partial_choice_keeps_a_cleared_model_and_the_level(runni
     await ask({"provider": "opencode", "model": "prov/B", "variant": "medium"})
     ran, turn = await draft({"provider": "opencode"})
     assert _model(turn) == ("prov/B", "medium") and (ran["model"], ran["variant"]) == ("prov/B", "medium")
+
+
+async def test_a_drafts_own_model_named_again_keeps_the_level_another_model_does_not(running_app, dev_settings, tmp_path, fake_env):  # noqa: F811
+    h = await running_app(dev_settings)
+    api = h.api
+    src, _ = make_source(tmp_path)
+    d = await new_branch_ws(api, src, None)
+    base = f"/api/v1/dev/workspaces/{d['id']}"
+
+    async def ask(cfg):
+        r = await api.post(f"{base}/ask", json={"text": "Hi", "kind": "ask", "agent_config": cfg})
+        assert r.status_code == 201, r.text
+        await api.wait_job(r.json()["job_id"])
+
+    async def draft(cfg):
+        r = await api.post(f"{base}/draft?what=pr", json={"agent_config": cfg})
+        assert r.status_code == 202, r.text
+        await api.wait_job(r.json()["job_id"])
+        return r.json(), _model(_turn(fake_env))
+
+    await ask({"provider": "opencode", "model": "prov/B", "variant": "medium"})
+    await _save(api, "development", {"provider": "opencode", "model": "prov/B", "variant": "high"})
+    first = None
+    for action in ({"model": "prov/B"}, {"provider": "opencode", "model": "prov/B"}):  # unchanged model: medium stays
+        out, ran = await draft(action)
+        assert ran == ("prov/B", "medium") and out["agent_config"]["variant"] == "medium", out
+        first = first or out["session_id"]
+        assert out["session_id"] == first
+    out, ran = await draft({"model": "prov/C"})  # another model: not B's medium
+    assert ran[0] == "prov/C" and ran[1] != "medium"
+
+    # the agent's default model with level low: cleared again keeps low; clearing a model it runs does not
+    # (the app then passes no model: the CLI runs its own default one, fake/alpha for the fake opencode)
+    await ask({"provider": "opencode", "model": "", "variant": "low"})
+    out, ran = await draft({"model": ""})
+    assert "model" not in out["agent_config"] and ran[0] != "prov/B" and ran[1] == "low", (out, ran)
+    await ask({"provider": "opencode", "model": "prov/B", "variant": "medium"})
+    out, ran = await draft({"model": ""})
+    assert "model" not in out["agent_config"] and ran[0] != "prov/B" and ran[1] != "medium", (out, ran)

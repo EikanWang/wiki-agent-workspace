@@ -90,6 +90,7 @@ export default function LocalChat({ target, drive, sessions, workspaces, onClose
   // on a machine the agent runs there (its own CLI, over ssh): sessions of this server cannot be continued
   const machine = drive ? (mode === "machine" ? drive.name : null) : splitLocal(target.path).machine;
   const wikis = workspaces.filter((w) => w.available);
+  const primary = workspaces.find((w) => w.primary)?.id; // (a new chat's document, so its preferences' project, is there)
   const [lastWiki, setLastWiki] = usePersistentState("local.chat.wiki", ""); // a new chat starts with the last choice
   const wiki = open ? open.about?.wiki ?? "" : wikis.some((w) => w.id === lastWiki) ? lastWiki : "";
   const wikiInfo = wikis.find((w) => w.id === wiki) ?? null;
@@ -268,7 +269,7 @@ export default function LocalChat({ target, drive, sessions, workspaces, onClose
               {...firstPics.handlers} onKeyDown={(e) => composerKeyDown(e, () => void startNew(), setFirst)} data-testid="local-chat-first" />
             <div className="chat-composer-bar">
               <ModelChoice value={firstModel} onChange={setFirstModel} session={session} systems />
-              <AgentPicker feature={drive || machine ? "machine" : "local"} sessionId={session?.id ?? null} value={firstAgent} onChange={setFirstAgent} disabled={busy} />
+              <AgentPicker feature={drive || machine ? "machine" : "local"} project={primary} sessionId={session?.id ?? null} value={firstAgent} onChange={setFirstAgent} disabled={busy} />
               <AnswerFormatSwitch value={firstFormat} onChange={setFirstFormat} />
               {session ? (
                 <span className="chip" title="This chat continues that agent session (it keeps what was discussed there)" data-testid="local-chat-session-chosen">
@@ -303,18 +304,18 @@ export default function LocalChat({ target, drive, sessions, workspaces, onClose
             await after(r.job_id);
           }}
           onSend={async (tid, text, mc, images, agent) => {
-            const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text: withQuote(quote, text), model_choice: mc ?? undefined, images, session_id: session?.id, agent_config: agent }, { idempotencyKey: newIdempotencyKey() });
+            const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text: withQuote(quote, text), model_choice: mc ?? undefined, images, session_id: session?.id, agent_config: agent }, { idempotencyKey: newIdempotencyKey(), workspace: ws });
             setSession(null);
             setQuote(null);
             await after(r.job_id);
           }}
           onAction={async () => undefined}
           onRetry={async (tid, mid, sid) => {
-            const r = await post<{ job_id: string }>(`/threads/${tid}/retry`, { message_id: mid, session_id: sid ?? undefined });
+            const r = await post<{ job_id: string }>(`/threads/${tid}/retry`, { message_id: mid, session_id: sid ?? undefined }, { workspace: ws });
             await after(r.job_id);
           }}
-          onCancel={async (j) => { await post(`/jobs/${j}/cancel`); }}
-          onPermission={async (j, rid, decision) => { await post(`/jobs/${j}/permission-decisions`, { request_id: rid, decision }); }}
+          onCancel={async (j) => { await post(`/jobs/${j}/cancel`, undefined, { workspace: ws }); }}
+          onPermission={async (j, rid, decision) => { await post(`/jobs/${j}/permission-decisions`, { request_id: rid, decision }, { workspace: ws }); }}
           onReviewChanges={() => undefined}
           onArchived={() => {
             setOpenPath(null);
@@ -330,7 +331,7 @@ export default function LocalChat({ target, drive, sessions, workspaces, onClose
             return r.thread_id;
           }}
           onSideReply={async (tid, text, sc, images, agent) => {
-            const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text, session_id: sc ?? undefined, images, agent_config: agent }, { idempotencyKey: newIdempotencyKey() });
+            const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text, session_id: sc ?? undefined, images, agent_config: agent }, { idempotencyKey: newIdempotencyKey(), workspace: ws });
             await loadThreads(doc, ws);
             setSideJobId(r.job_id);
           }}
@@ -338,7 +339,7 @@ export default function LocalChat({ target, drive, sessions, workspaces, onClose
         />
       )}
       {picking && (
-        <SessionPicker title="Continue an agent session" defaultSessionId={session?.id ?? mainThread?.last_session_id ?? null} sessions={sessions} defaultProvider={null} feature={drive || machine ? "machine" : "local"}
+        <SessionPicker workspace={open?.workspace_id ?? primary} title="Continue an agent session" defaultSessionId={session?.id ?? mainThread?.last_session_id ?? null} sessions={sessions} defaultProvider={null} feature={drive || machine ? "machine" : "local"}
           hint={`Pick the session to continue: ${open ? "the next message of this chat" : "this chat"} goes to it, so the agent keeps what was discussed there — and works on ${name}.`}
           onChanged={async () => { await onSessionsChanged?.(); }} onPick={(s) => { setSession(s); setErr(null); }} onClose={() => setPicking(false)} />
       )}

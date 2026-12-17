@@ -193,6 +193,8 @@ export default function DiscussionPanel({
   const [sessionChoice, setSessionChoice] = useState<string>("__last__");
   const [agentCfg, setAgentCfg] = useState<AgentConfig>({}); // this reply's agent action, over the preferences
   useEffect(() => setAgentCfg({}), [thread?.id, agentFeature, agentProject]); // (an action is for one discussion)
+  const [quoteAgent, setQuoteAgent] = useState<AgentConfig>({}); // a quoted follow-up's agent action (one question)
+  useEffect(() => setQuoteAgent({}), [thread?.id, agentFeature, agentProject]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [diff, setDiff] = useState<{ unified: string; identical: boolean; from: string } | null>(null);
@@ -386,7 +388,12 @@ export default function DiscussionPanel({
         </section>
         <SelectionAsk container={messagesRef} hint={side ? "Added to this side question" : "Added to this discussion"} testId="thread-sel-ask" conversation={() => thread}
           quote={{ label: "Quote in reply", onQuote: (p) => { setText((t) => withQuote(t, p.quote)); focusAtEnd(replyRef); } }}
-          onAsk={(p, q, images) => onReply(thread.id, quotedQuestion(p.quote, q), sessionChoice === "__last__" ? null : sessionChoice, images)} />
+          extra={<AgentPicker feature={thread.diff ? "diff" : agentFeature} project={agentProject}
+            sessionId={sessionChoice === "new" ? null : sessionChoice === "__last__" ? thread.last_session_id : sessionChoice} value={quoteAgent} onChange={setQuoteAgent} />}
+          onAsk={async (p, q, images) => {
+            await onReply(thread.id, quotedQuestion(p.quote, q), sessionChoice === "__last__" ? null : sessionChoice, images, quoteAgent);
+            setQuoteAgent({});
+          }} />
         {diff && (
           <section className="diff-box">
             <div className="label">
@@ -733,6 +740,8 @@ function FlatPanel({ threads, sessions, sessionsById, defaultSessionId, liveJob,
   const [sessionChoice, setSessionChoice] = useState<string>("__last__");
   const [agentCfg, setAgentCfg] = useState<AgentConfig>({});
   useEffect(() => setAgentCfg({}), [targetId, agentFeature, agentProject]); // (an action is for one discussion)
+  const [quoteAgent, setQuoteAgent] = useState<{ threadId: string | null; config: AgentConfig }>({ threadId: null, config: {} }); // a quoted follow-up's (one question, one discussion)
+  useEffect(() => setQuoteAgent({ threadId: null, config: {} }), [agentFeature, agentProject]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -801,7 +810,18 @@ function FlatPanel({ threads, sessions, sessionsById, defaultSessionId, liveJob,
       </div>
       <SelectionAsk container={streamRef} hint={side ? "Added to that side question" : "Added to that discussion"} testId="thread-sel-ask"
         conversation={(p) => ordered.find((t) => t.id === p.threadId) ?? null}
-        onAsk={async (p, q, images) => { if (p.threadId) await onReply(p.threadId, quotedQuestion(p.quote, q), null, images); }} />
+        extra={(p) => {
+          const t = ordered.find((x) => x.id === p.threadId);
+          if (!t) return null;
+          // the follow-up goes to that discussion's last session: its agent is chosen over that session's preferences
+          return <AgentPicker feature={t.diff ? "diff" : agentFeature} project={agentProject} sessionId={t.last_session_id ?? null}
+            value={quoteAgent.threadId === t.id ? quoteAgent.config : {}} onChange={(config) => setQuoteAgent({ threadId: t.id, config })} />;
+        }}
+        onAsk={async (p, q, images) => {
+          if (!p.threadId) return;
+          await onReply(p.threadId, quotedQuestion(p.quote, q), null, images, quoteAgent.threadId === p.threadId ? quoteAgent.config : {});
+          setQuoteAgent({ threadId: null, config: {} });
+        }} />
       <div className="composer">
         {target ? (
           <div className="muted small flat-target" data-testid="flat-target">
