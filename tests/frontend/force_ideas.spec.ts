@@ -1,5 +1,10 @@
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { blankProject, login, openStudio, rename, selectNode } from "./agentstudio_helpers";
+import { blankProject, login, openStudio, rename, selectNode, type Call } from "./agentstudio_helpers";
 
 test.use({ viewport: { width: 1440, height: 950 } });
 test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
@@ -260,4 +265,136 @@ test("conversations keep separate messages and drafts, even when the same team i
   await ideas.getByTestId("fi-idea-new").click();
   await expect(ideas.getByTestId("fi-idea-start-form")).toBeVisible();
   expect(errs).toEqual([]);
+});
+
+/** A Git checkout with one commit, made for this test only (`dirs` collects it for removal). */
+function gitRepo(dirs: string[], name: string) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), `fi-target-${name}-`)));
+  dirs.push(dir);
+  const git = (...args: string[]) => execFileSync("git", ["-C", dir, "-c", "user.name=e2e", "-c", "user.email=e2e@example.com", ...args]);
+  git("init", "-q");
+  writeFileSync(join(dir, "README.md"), `${name}\n`);
+  git("add", ".");
+  git("commit", "-q", "-m", "init");
+  return dir;
+}
+
+/** Saves the engineers pool of the project's task force with these Git targets, as another tab would. */
+async function saveTargets(call: Call, base: string, targets: { id: string; repo: string }[]) {
+  const cat = (await call("GET", base)).body;
+  const forces = cat.forces.map((f: { pools: { id: string }[] }, i: number) => i ? f : { ...f, pools: f.pools.map((p) => p.id === "engineers" ? { ...p, targets } : p) });
+  const saved = await call("POST", base, { generation: cat.generation, templates: cat.templates, forces, roleResources: cat.roleResources ?? {}, requestId: randomUUID() });
+  expect(saved.status).toBe(200);
+  return saved.body as { generation: number };
+}
+
+const targetDrafts = [{ objective: "Export from the app checkout", tasks: [
+  { id: "export", title: "Implement CSV export", pool: "engineers", target: "app", dependsOn: [], criteria: "Keep the headers" },
+  { id: "check", title: "Verify the downloaded rows", pool: "qa", dependsOn: ["export"], criteria: "Every visible row is included" },
+] }];
+
+/** A conversation of a team whose engineers pool lists two Git checkouts, read fresh by the page. */
+async function startWithTargets(page: Page, dirs: string[]) {
+  const ctx = await setup(page);
+  const app = gitRepo(dirs, "app"), docs = gitRepo(dirs, "docs");
+  await saveTargets(ctx.call, ctx.base, [{ id: "app", repo: app }, { id: "docs", repo: docs }]);
+  await page.reload();
+  await openStudio(page, "projects");
+  await ctx.view.getByTestId("as-tab-forces").click();
+  await ctx.view.getByTestId("tf-tab-ideas").click();
+  await ctx.ideas.getByTestId("fi-idea-cli-provider").selectOption("opencode");
+  await ctx.ideas.getByTestId("fi-idea-start").click();
+  await expect(ctx.ideas.getByTestId("fi-idea-text")).toBeVisible();
+  await plan(ctx.ideas, targetDrafts);
+  return { ...ctx, app, docs, url: `${ctx.base}/ideas/${await ctx.ideas.getAttribute("data-thread")}` };
+}
+
+/** Check the task's actual assignment against the selected checkout before removing it. */
+async function settled(call: Call, base: string, id: string, repo: string) {
+  await expect.poll(async () => (await call("GET", `${base}/missions/${id}`)).body.status, { timeout: 60000 }).toMatch(/^(completed|failed|cancelled)$/);
+  const run = (await call("GET", `${base}/missions/${id}`)).body;
+  expect(run.status).toBe("completed");
+  const pool = run.snapshot.force.pools.find((p: { id: string }) => p.id === run.tasks[0].pool);
+  expect(pool.targets.find((t: { id: string }) => t.id === run.tasks[0].target)).toMatchObject({
+    repo, commit: execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
+  });
+  return run;
+}
+
+const targetsOf = (tasks: { id: string; target?: string }[]) => tasks.map((t) => [t.id, t.target ?? null]);
+
+test("a draft for a pool with Git targets: its checkout is changed, saved and launched as saved", async ({ page }) => {
+  const dirs: string[] = [];
+  try {
+    const { ideas, call, base, url, app, docs, errs } = await startWithTargets(page, dirs);
+    const draft = ideas.getByTestId("fi-idea-draft").first();
+    const target = draft.getByTestId("tf-plan-target").first();
+    await expect(target).toHaveValue("app");
+    await expect(target.locator("option:checked")).toContainText(app);
+    await target.selectOption("docs");
+    await expect(target.locator("option:checked")).toContainText(docs);
+    await expect(draft).toHaveAttribute("data-state", "edited");
+    await expect(draft.getByTestId("fi-idea-launch")).toBeDisabled();
+    await draft.getByTestId("fi-idea-save").click();
+    await expect(draft).toHaveAttribute("data-state", "saved");
+    expect(targetsOf((await call("GET", url)).body.drafts[0].tasks)).toEqual([["export", "docs"], ["check", null]]);
+    const id = await launch(draft);
+    const run = await settled(call, base, id, docs);
+    expect(targetsOf(run.tasks)).toEqual([["export", "docs"], ["check", null]]);
+    expect(errs).toEqual([]);
+  } finally { for (const d of dirs) rmSync(d, { recursive: true, force: true }); }
+});
+
+test("drafts redrafted elsewhere for a moved checkout stay read-only until this tab reads the task forces again", async ({ page }) => {
+  const dirs: string[] = [];
+  try {
+    const { view, ideas, call, base, url, app, docs, errs } = await startWithTargets(page, dirs);
+    const draft = ideas.getByTestId("fi-idea-draft").first();
+    await expect(draft.getByTestId("tf-plan-target").first().locator("option:checked")).toContainText(app);
+    // another tab moves the app checkout and drafts again for the team as it is now
+    const moved = gitRepo(dirs, "moved");
+    const saved = await saveTargets(call, base, [{ id: "app", repo: moved }, { id: "docs", repo: docs }]);
+    const { version } = (await call("GET", url)).body;
+    await page.request.post("/e2e/agent-replies", { data: [JSON.stringify({ text: "Redrafted.", drafts: [{ ...targetDrafts[0], objective: "Export from the moved checkout" }] })] });
+    const replanned = await call("POST", url, { version, action: "plan", generation: saved.generation, text: "Use the moved checkout.", requestId: `replan-${Date.now().toString(36)}` });
+    expect(replanned.status).toBe(200);
+    // this tab reads the conversation again, but its task forces are held back
+    const catalogUrl = new RegExp(`/api/v1${base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\?.*)?$`);
+    let release!: () => void, held = 0;
+    const hold = new Promise<void>((resolve) => { release = resolve; });
+    await page.route(catalogUrl, async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      held++;
+      await hold;
+      await route.continue();
+    });
+    try {
+      await view.getByTestId("tf-tab-launch").click();
+      await view.getByTestId("tf-tab-ideas").click();
+      await expect(ideas.getByTestId("fi-idea-catalog-behind")).toBeVisible();
+      await expect(draft).toHaveAttribute("data-state", "behind");
+      await expect(draft.getByTestId("fi-idea-objective-view")).toHaveText("Export from the moved checkout");
+      await expect(ideas.getByTestId("tf-plan-target")).toHaveCount(0);
+      await expect(ideas.getByTestId("fi-idea-save")).toHaveCount(0);
+      await expect(ideas.getByTestId("fi-idea-launch")).toHaveCount(0);
+      await expect(ideas.getByTestId("fi-idea-plan")).toBeDisabled();
+      await expect.poll(() => held).toBeGreaterThan(0);
+    } finally {
+      release();
+      await page.unrouteAll({ behavior: "wait" });
+    }
+    await expect(ideas.getByTestId("fi-idea-catalog-behind")).toHaveCount(0);
+    await expect(draft).toHaveAttribute("data-state", "saved");
+    const target = draft.getByTestId("tf-plan-target").first();
+    await expect(target).toHaveValue("app");
+    await expect(target.locator("option:checked")).toContainText(moved);
+    await draft.getByTestId("tf-plan-criteria").first().fill("Keep the headers of the moved checkout");
+    await draft.getByTestId("fi-idea-save").click();
+    await expect(draft).toHaveAttribute("data-state", "saved");
+    const id = await launch(draft);
+    const run = await settled(call, base, id, moved);
+    expect(targetsOf(run.tasks)).toEqual([["export", "app"], ["check", null]]);
+    expect(run.tasks[0].criteria).toBe("Keep the headers of the moved checkout");
+    expect(errs).toEqual([]);
+  } finally { for (const d of dirs) rmSync(d, { recursive: true, force: true }); }
 });

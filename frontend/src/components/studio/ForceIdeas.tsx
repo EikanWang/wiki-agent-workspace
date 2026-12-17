@@ -4,7 +4,8 @@
    launched by you, once, as it was saved; no agent launches anything. Conversations and drafts are kept in the
    project. Unsaved draft edits and unsent words stay while the panel is open: a conflict reads the conversation again
    and keeps them, and edits of a draft replaced or launched elsewhere stay as a read-only copy until discarded. A read
-   answered after a newer read or a change of the same conversation (or list) is dropped. */
+   answered after a newer read or a change of the same conversation (or list) is dropped. A conversation read against
+   other task forces than the ones shown (saved elsewhere) is read-only until both are read again. */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError } from "../../api";
 import { writeClipboard } from "../../clipboard";
@@ -278,6 +279,19 @@ export function ForceIdeas({ base, catalog, active, openMission, refreshMissions
   const force = thread ? forceOf(thread.forceId) : null;
   // the server says whether the team changed since the drafts were made (it is read again when the catalog changes)
   const stale = thread?.stale === true;
+  // the conversation was read against task forces saved after the ones read here (or before them): its drafts may
+  // name pools or checkouts this tab shows differently, so they are neither edited nor launched until both agree
+  const behind = !!thread && thread.generation !== catalog.generation && !(stale && thread.generation < catalog.generation);
+  const caught = useRef("");
+  useEffect(() => {
+    if (!behind || !thread) return;
+    const k = `${thread.id}:${thread.generation}:${catalog.generation}`;
+    if (caught.current === k) return;
+    caught.current = k;
+    if (thread.generation > catalog.generation) reloadCatalog(); else void reread(thread.id, "The task forces changed.");
+  }, [behind, thread?.id, thread?.generation, catalog.generation]); // eslint-disable-line react-hooks/exhaustive-deps
+  const latest = useRef({ thread, behind });
+  latest.current = { thread, behind };
   const myEdits = edits[tid] ?? {};
   const myOrphans = orphans[tid] ?? [];
   const unlaunched = thread?.drafts.filter((d) => !d.mission) ?? [];
@@ -360,7 +374,7 @@ export function ForceIdeas({ base, catalog, active, openMission, refreshMissions
   };
   const save = (d: IdeaDraft) => {
     const e = myEdits[d.id];
-    if (!thread || !e) return;
+    if (!thread || !e || behind) return;
     const id = thread.id;
     return run("save", id, () => post<Thread>(`${path}/${cap(id)}`, { version: thread.version, action: "save", draft: d.id, objective: e.objective.trim(), tasks: cleanTasks(e.tasks) }),
       (t) => {
@@ -370,11 +384,17 @@ export function ForceIdeas({ base, catalog, active, openMission, refreshMissions
       }, "The draft could not be saved");
   };
   const launch = async (d: IdeaDraft) => {
-    if (!thread || !force || busy) return;
+    if (!thread || !force || busy || behind) return;
     if (!await confirmAction({ title: "Launch this mission?", confirmLabel: "Launch mission", danger: false,
       message: `${force.name} starts working on “${d.objective.slice(0, 200)}${d.objective.length > 200 ? "…" : ""}” with the ${plural(d.tasks.length, "saved task")}. A draft is launched once.` })) return;
-    const id = thread.id;
-    return run("launch", id, () => post<Thread & { mission?: string }>(`${path}/${cap(id)}`, { version: thread.version, action: "launch", draft: d.id }),
+    const id = thread.id, version = thread.version;
+    // the conversation or the task forces changed while you were confirming: what you confirmed is not what is shown
+    const now = latest.current;
+    if (!alive.current || now.thread?.id !== id || now.thread.version !== version || now.thread.stale || now.behind) {
+      if (alive.current) setNotice("The conversation or its task force changed while you were confirming. Check the draft and launch it again.");
+      return;
+    }
+    return run("launch", id, () => post<Thread & { mission?: string }>(`${path}/${cap(id)}`, { version, action: "launch", draft: d.id }),
       (t) => { show(t, true); refreshMissions(); setNotice("Mission launched. Open it from its draft to follow it."); }, "The mission could not be launched");
   };
 
@@ -461,16 +481,22 @@ export function ForceIdeas({ base, catalog, active, openMission, refreshMissions
   } else {
     const t = thread;
     const answering = !!t.busy && !busy;
-    const planBlock = teamDirty ? "Save or discard the task force edits first." : !force ? "The team of this conversation is gone." : null;
+    const planBlock = teamDirty ? "Save or discard the task force edits first." : behind ? "The task forces are being read again." : !force ? "The team of this conversation is gone." : null;
     main = <div className="fidea-view">
-      <div className="fidea-who small" data-testid="fi-idea-who" data-generation={t.generation}>
+      <div className="fidea-who small" data-testid="fi-idea-who" data-generation={t.generation} data-catalog={catalog.generation}>
         <span><b>{t.title || "Untitled conversation"}</b> · team <b>{force?.name ?? "gone"}</b> · answered by {answeringWith(t)}</span>
         <span className="spacer" />
         <button type="button" className="btn small danger" onClick={() => void remove()} disabled={!!busy || answering} data-testid="fi-idea-delete"
           title="Delete this conversation and its unlaunched drafts (launched missions are kept)">Delete conversation…</button>
       </div>
-      {!force && <div className="banner warn small fidea-banner" role="alert" data-testid="fi-idea-team-gone">The task force of this conversation is no longer in the project. The conversation and its drafts stay readable; nothing can be drafted or launched for it.</div>}
-      {force && stale && unlaunched.length > 0 && <div className="banner warn small fidea-banner" role="alert" data-testid="fi-idea-stale">
+      {behind && <div className="banner warn small fidea-banner" role="status" data-testid="fi-idea-catalog-behind">
+        <span>The task forces were saved elsewhere (another tab or window) since this tab read them. They are read again; until then the drafts are shown read-only and cannot be saved or launched (your edits are kept).</span>
+        <span className="spacer" />
+        <button type="button" className="btn small" onClick={() => { caught.current = ""; if (t.generation > catalog.generation) reloadCatalog(); else void reread(t.id, "The task forces changed."); }}
+          data-testid="fi-idea-catalog-reload">Read again</button>
+      </div>}
+      {!force && !behind && <div className="banner warn small fidea-banner" role="alert" data-testid="fi-idea-team-gone">The task force of this conversation is no longer in the project. The conversation and its drafts stay readable; nothing can be drafted or launched for it.</div>}
+      {force && !behind && stale && unlaunched.length > 0 && <div className="banner warn small fidea-banner" role="alert" data-testid="fi-idea-stale">
         <span>The team changed since these drafts were made, so they cannot be launched. Draft them again for the team as it is now (launched missions are kept).</span>
         <span className="spacer" />
         <button type="button" className="btn small" onClick={() => void plan()} disabled={!!busy || !!planBlock || answering || textLong} data-testid="fi-idea-replan">Draft again</button>
@@ -508,7 +534,7 @@ export function ForceIdeas({ base, catalog, active, openMission, refreshMissions
       <section className="fidea-drafts" aria-label="Mission drafts" data-testid="fi-idea-drafts">
         <strong>Mission drafts</strong>
         {!t.drafts.length && !myOrphans.length && <p className="small muted" data-testid="fi-idea-drafts-empty">No drafts yet. When the idea is clear, choose Draft missions.</p>}
-        {t.drafts.map((d, n) => <DraftCard key={d.id} n={n + 1} draft={d} edit={myEdits[d.id]} force={force} stale={stale} teamDirty={teamDirty} busy={!!busy || answering}
+        {t.drafts.map((d, n) => <DraftCard key={d.id} n={n + 1} draft={d} edit={myEdits[d.id]} force={force} stale={stale} behind={behind} teamDirty={teamDirty} busy={!!busy || answering}
           onEdit={(e) => editDraft(d, e)} onRevert={() => revert(d)} onKeepMine={() => keepMine(d)} onDiscardStale={() => void discardStale(d)} onSave={() => void save(d)} onLaunch={() => void launch(d)} openMission={openMission} />)}
         {myOrphans.map((o) => <OrphanCard key={o.key} o={o} force={force} openMission={openMission} onDiscard={() => void dropOrphan(o)} />)}
       </section>
@@ -530,26 +556,27 @@ function combineRows(mine: Row[], read: Row[]): Row[] {
   return [...by.values()].sort((a, b) => b.updated - a.updated);
 }
 
-function DraftCard({ n, draft, edit, force, stale, teamDirty, busy, onEdit, onRevert, onKeepMine, onDiscardStale, onSave, onLaunch, openMission }: {
-  n: number; draft: IdeaDraft; edit?: Edit; force: Force | null; stale: boolean; teamDirty: boolean; busy: boolean;
+function DraftCard({ n, draft, edit, force, stale, behind, teamDirty, busy, onEdit, onRevert, onKeepMine, onDiscardStale, onSave, onLaunch, openMission }: {
+  n: number; draft: IdeaDraft; edit?: Edit; force: Force | null; stale: boolean; behind: boolean; teamDirty: boolean; busy: boolean;
   onEdit: (e: Snap) => void; onRevert: () => void; onKeepMine: () => void; onDiscardStale: () => void; onSave: () => void; onLaunch: () => void;
   openMission: (id: string) => void;
 }) {
   const launched = !!draft.mission;
   const cur: Snap = edit ?? snapOf(draft);
   // a stale draft cannot be saved or launched: it is shown read-only (your edits too, to copy) until drafted again
-  const editable = !launched && !!force && !stale;
+  // while the task forces here are older or newer than the conversation's, it is read-only too (see `behind`)
+  const editable = !launched && !!force && !stale && !behind;
   // the saved draft changed elsewhere since you started editing: choose before saving
   const remote = !!edit && !sameAs(edit.base, draft);
   const issues = force && editable ? validatePlan(cur.tasks, force) : [];
   const objectiveIssue = !editable ? null : !cur.objective.trim() ? "Write the objective."
     : chars(cur.objective) > IDEA_LIMITS.objective ? `The objective is text of at most ${n16} characters (now ${chars(cur.objective).toLocaleString("en")}).` : null;
   const problems = issues.length + (objectiveIssue ? 1 : 0);
-  const savedBad = !!force && !launched && (validatePlan(draft.tasks, force).length > 0 || !draft.objective.trim() || chars(draft.objective) > IDEA_LIMITS.objective);
-  const why = launched ? null : !force ? "Its team is gone." : stale ? "The team changed since this draft was made: draft again."
+  const savedBad = !!force && !launched && !behind && (validatePlan(draft.tasks, force).length > 0 || !draft.objective.trim() || chars(draft.objective) > IDEA_LIMITS.objective);
+  const why = launched ? null : behind ? "The task forces are being read again (they were saved elsewhere)." : !force ? "Its team is gone." : stale ? "The team changed since this draft was made: draft again."
     : teamDirty ? "Save or discard the task force edits first." : edit ? "Save your edits first (the saved draft is what launches)."
       : savedBad ? "The saved draft has problems: fix and save it." : null;
-  const state = launched ? "launched" : !force ? "blocked" : stale ? "stale" : remote ? "remote-changed" : edit ? "edited" : teamDirty ? "blocked" : "saved";
+  const state = launched ? "launched" : behind ? "behind" : !force ? "blocked" : stale ? "stale" : remote ? "remote-changed" : edit ? "edited" : teamDirty ? "blocked" : "saved";
   const [copied, setCopied] = useState<null | boolean>(null);
   const copy = async () => setCopied(await writeClipboard(JSON.stringify({ objective: cur.objective, tasks: cleanTasks(cur.tasks) }, null, 2)));
   return (
@@ -557,7 +584,7 @@ function DraftCard({ n, draft, edit, force, stale, teamDirty, busy, onEdit, onRe
       <div className="fidea-row fidea-draft-head">
         <b>Draft {n}</b>
         {launched && <span className="small fidea-launched" data-testid="fi-idea-launched">launched</span>}
-        {stale && !launched && <span className="small warn" data-testid="fi-idea-draft-stale">made for an earlier team</span>}
+        {stale && !launched && !behind && <span className="small warn" data-testid="fi-idea-draft-stale">made for an earlier team</span>}
         {edit && <span className="small warn" data-testid="fi-idea-unsaved">unsaved edits</span>}
         <span className="small muted">{plural(cur.tasks.length, "task")}</span>
       </div>
@@ -597,7 +624,7 @@ function DraftCard({ n, draft, edit, force, stale, teamDirty, busy, onEdit, onRe
         </div> : <div className="fidea-row small">
           {why && <span className="muted" data-testid="fi-idea-launch-hint">{why}</span>}
           <button type="button" className="btn small" onClick={() => void copy()} data-testid="fi-idea-copy">Copy as JSON</button>
-          {edit && <button type="button" className="btn small danger" onClick={onDiscardStale} disabled={busy} data-testid="fi-idea-revert">Discard edits…</button>}
+          {edit && !behind && <button type="button" className="btn small danger" onClick={onDiscardStale} disabled={busy} data-testid="fi-idea-revert">Discard edits…</button>}
           {copied !== null && <span className={copied ? "muted" : "error-text"} role="status">{copied ? "Copied." : "Couldn’t copy."}</span>}
         </div>}
       </>}
