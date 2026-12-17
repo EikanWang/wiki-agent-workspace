@@ -9,25 +9,27 @@ import MarkdownView from "../MarkdownView";
 import { COMPOSER_HINT, composerKeyDown } from "../keys";
 import { answeringWith } from "../studio/AgentCliChoice";
 import type { Message } from "./validateApi";
-import { Gaps, criterionText, sessionTab, useVi } from "./ValidateParts";
+import { Gaps, criterionText, useVi } from "./ValidateParts";
 
 const POLL_MS = 1500;
 const FIND_GAPS = "Find the gaps in the latest results and suggest cases that would catch them.";
 
 export function ValidateDiscuss({ active }: { active: boolean }) {
-  const { c, target, readOnly, act, ticks, reload, go, focus, caseTitle, test, busy, key, agentReady, sessions } = useVi();
-  const [latest, setMessages] = useState<Message[] | null>(null);
-  // older pages read on demand (the server sends the latest 500): kept while the latest are read again
-  const [older, setOlder] = useState<Message[]>([]);
-  const [moreLatest, setMoreLatest] = useState(false);
-  const [moreOlder, setMoreOlder] = useState<boolean | null>(null);
+  const { c, target, readOnly, act, ticks, reload, focus, caseTitle, test, busy, key, agentReady, openSession } = useVi();
+  // every message read so far, by ID: a read of the latest 500 updates those it has and adds the new ones, and the
+  // ones it no longer reaches (pushed out by new arrivals) or an older page read stay
+  const [known, setKnown] = useState<Map<string, Message> | null>(null);
+  const merge = useCallback((list: Message[]) => setKnown((m) => {
+    const n = new Map(m ?? []);
+    for (const x of list) n.set(x.id, x);
+    return n;
+  }), []);
+  const messages = useMemo(() => known && [...known.values()].sort((a, b) => a.seq - b.seq), [known]);
+  // whether messages older than the earliest one read exist
+  const [more, setMore] = useState(false);
+  const earliest = useRef(Infinity);
   const [paging, setPaging] = useState(false);
-  const messages = useMemo(() => {
-    if (!latest) return null;
-    const first = latest[0]?.seq ?? Infinity;
-    return [...older.filter((m) => m.seq < first), ...latest];
-  }, [latest, older]);
-  const more = older.length ? !!moreOlder : moreLatest;
+  const [pageError, setPageError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const [text, setText] = usePersistentState<string>(`validate.text.${key}`, "");
@@ -37,36 +39,46 @@ export function ValidateDiscuss({ active }: { active: boolean }) {
 
   useEffect(() => {
     let on = true;
-    c.messages(target.id).then((r) => { if (on) { setMessages(r.messages); setMoreLatest(!!r.more); setPending(r.pending); setFailed(null); } })
+    c.messages(target.id).then((r) => {
+      if (!on) return;
+      const first = r.messages[0]?.seq ?? Infinity;
+      // older than everything read before: its `more` tells whether still older ones exist
+      if (first <= earliest.current) { earliest.current = first; setMore(!!r.more); }
+      merge(r.messages);
+      setPending(r.pending);
+      setFailed(null);
+    })
       .catch((e) => { if (on) setFailed(String((e as Error).message ?? e)); });
     return () => { on = false; };
-  }, [c, target.id, ticks.message, poll]);
+  }, [c, target.id, ticks.message, poll, merge]);
   // a reply under way: read again until it is done (the event bus announces it too)
   useEffect(() => {
     if (!active || !pending) return;
     const t = window.setTimeout(() => setPoll((n) => n + 1), POLL_MS);
     return () => window.clearTimeout(t);
   }, [active, pending, messages]);
-  const loadOlder = useCallback(async (): Promise<boolean> => {
-    const first = messages?.[0]?.seq;
-    if (first === undefined) return false;
+  const loadOlder = useCallback(async () => {
+    const first = earliest.current;
+    if (first === Infinity) return;
     setPaging(true);
+    setPageError(null);
     try {
       const r = await c.messages(target.id, first);
-      setOlder((l) => [...r.messages, ...l.filter((m) => m.seq >= first)]);
-      setMoreOlder(!!r.more);
-      return !!r.more;
+      earliest.current = Math.min(first, r.messages[0]?.seq ?? first);
+      merge(r.messages);
+      setMore(!!r.more && r.messages.length > 0);
     } catch (e) {
-      setFailed(String((e as Error).message ?? e));
-      return false;
+      // not tried again by itself: the user retries
+      setPageError(String((e as Error).message ?? e));
     } finally { setPaging(false); }
-  }, [c, target.id, messages]);
+  }, [c, target.id, merge]);
   // a message asked for (a session's analysis) older than the loaded ones: read back page by page until it is in
   const wanted = focus?.message ?? null;
+  useEffect(() => { setPageError(null); }, [wanted, focus?.at]);
   useEffect(() => {
-    if (!wanted || !messages || paging || !more || messages.some((m) => m.id === wanted)) return;
+    if (!wanted || !messages || paging || pageError || !more || messages.some((m) => m.id === wanted)) return;
     void loadOlder();
-  }, [wanted, messages, paging, more, loadOlder]);
+  }, [wanted, messages, paging, pageError, more, loadOlder]);
   // a new last message: scroll to the end; a message asked for: scroll to it (older pages keep the place)
   const lastId = messages?.[messages.length - 1]?.id ?? "";
   const shownWanted = !!wanted && !!messages?.some((m) => m.id === wanted);
@@ -87,7 +99,7 @@ export function ValidateDiscuss({ active }: { active: boolean }) {
     const r = await act("Send", (rid) => c.send(target.id, body, mode, rid), ["message"], { text: body, mode });
     if (!r) return;
     setText("");
-    setMessages((l) => [...(l ?? []).filter((m) => m.id !== r.user.id && m.id !== r.reply.id), r.user, r.reply]);
+    merge([r.user, r.reply]);
     setPending(true);
   };
   const adopt = (m: Message, index: number, holdout: boolean) =>
@@ -97,7 +109,9 @@ export function ValidateDiscuss({ active }: { active: boolean }) {
     <div className="vi-log" role="log" aria-label="Discussion" ref={log} data-testid={`${test}-log`} data-pending={pending ? "true" : "false"}>
       {failed && <div className="small error-text" role="alert">The discussion could not be read — {failed}</div>}
       {messages === null && !failed && <div className="small muted">Reading the discussion…</div>}
-      {more && <div className="as-row small"><button className="link-btn small" disabled={paging} onClick={() => void loadOlder()} data-testid={`${test}-older`}>{paging ? "Reading earlier messages…" : "Show earlier messages"}</button></div>}
+      {pageError && <div className="small error-text" role="alert" data-testid={`${test}-older-error`}>Earlier messages could not be read — {pageError}{" "}
+        <button className="link-btn small" disabled={paging} onClick={() => void loadOlder()} data-testid={`${test}-older-retry`}>Try again</button></div>}
+      {more && !pageError && <div className="as-row small"><button className="link-btn small" disabled={paging} onClick={() => void loadOlder()} data-testid={`${test}-older`}>{paging ? "Reading earlier messages…" : "Show earlier messages"}</button></div>}
       {wanted && messages && !more && !shownWanted && <div className="small muted" data-testid={`${test}-message-missing`}>The message asked for is no longer in the discussion.</div>}
       {messages?.length === 0 && <div className="agentsys-empty small muted">Describe a real case that went wrong, or ask the agent to find the gaps in the latest evaluation. The discussion is kept with this target. Holdout cases are never shown to the agent you discuss with or that fixes the design; a judged criterion is scored by a separate judge turn that sees that one case alone.</div>}
       {messages?.map((m) => <div key={m.id} className={`vi-msg vi-msg-${m.role}`} data-testid={`${test}-message`} data-message={m.id} data-role={m.role} data-status={m.status} data-mode={m.mode}>
@@ -105,7 +119,7 @@ export function ValidateDiscuss({ active }: { active: boolean }) {
           <b>{m.role === "user" ? "You" : m.role === "system" || m.mode === "session" ? "Session" : "Agent"}</b>
           {m.agent && m.role === "agent" && <span className="muted"> · {answeringWith(m.agent) || "default agent"}</span>}
           {m.mode === "find-gaps" && <span className="muted"> · find gaps</span>}
-          {m.sessionId && <button className="link-btn small" onClick={() => go(sessionTab(sessions, m.sessionId!), { session: m.sessionId! })} data-testid={`${test}-message-session`}>open session</button>}
+          {m.sessionId && <button className="link-btn small" onClick={() => void openSession(m.sessionId!)} data-testid={`${test}-message-session`}>open session</button>}
         </div>
         {m.status === "pending" ? <div className="small muted" role="status">Thinking…</div>
           : m.text ? <MarkdownView text={m.text} /> : null}
@@ -152,4 +166,3 @@ export function ValidateDiscuss({ active }: { active: boolean }) {
     </form>
   </div>;
 }
-

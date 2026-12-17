@@ -13,6 +13,9 @@ export interface Ctx {
   sessions: SessionSummary[] | null;
   /** resolves once the agent chosen in the header is saved (false: it could not be, the action is not sent) */
   agentReady: () => Promise<boolean>;
+  /** shows a session where it belongs (an evaluation on Evaluate, the others on Improve), read by its ID when it is
+      older than the listed ones */
+  openSession: (sid: string) => Promise<void>;
   /** nothing can be changed (the workflow or force was deleted) */
   readOnly: string | null;
   /** a change of this kind is being sent */
@@ -99,9 +102,7 @@ const isJson = (t: string): boolean => { try { JSON.parse(t); return true; } cat
 export const parseValue = (t: string): unknown => { try { return JSON.parse(t); } catch { return t; } };
 /** The text that parses back to `v`: a string that would read as another JSON value is shown quoted. */
 export const valueText = (v: unknown): string => v === undefined ? "" : typeof v === "string" ? (isJson(v) ? JSON.stringify(v) : v) : JSON.stringify(v);
-/** Where two sessions or tabs show a session: evaluations on Evaluate, the others on Improve. */
-export const sessionTab = (sessions: SessionSummary[] | null, sid: string): "evaluate" | "improve" =>
-  sessions?.find((x) => x.id === sid)?.mode === "evaluate" ? "evaluate" : "improve";
+
 
 export const criterionText = (c: Criterion): string => {
   switch (c.kind) {

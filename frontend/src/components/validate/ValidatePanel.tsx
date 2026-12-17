@@ -66,7 +66,12 @@ export default function ValidatePanel({ target: subject, shown, test = "vi", bef
   const [attempt, setAttempt] = useState(0);
   const [cases, setCases] = useState<Case[]>([]);
   const [candidates, setCandidates] = useState<CandidateSummary[]>([]);
-  const [sessions, setSessions] = useState<SessionSummary[] | null>(null);
+  const [listed, setSessions] = useState<SessionSummary[] | null>(null);
+  // sessions older than the listed ones (the server lists the latest 100), read by ID when a link asks for one
+  const [older, setOlder] = useState<SessionSummary[]>([]);
+  const sessions = useMemo(() => listed && [...listed, ...older.filter((x) => !listed.some((y) => y.id === x.id))], [listed, older]);
+  const sessionsNow = useRef(sessions);
+  sessionsNow.current = sessions;
   const [ticks, setTicks] = useState<Record<What, number>>(ZERO);
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ text: string; error?: boolean } | null>(null);
@@ -244,6 +249,19 @@ export default function ValidatePanel({ target: subject, shown, test = "vi", bef
 
   const caseTitle = useCallback((id: string) => cases.find((x) => x.id === id)?.title ?? "a removed case", [cases]);
   const go = useCallback((v: View, f?: Omit<NonNullable<Ctx["focus"]>, "at">) => { setView(v); setFocus(f ? { ...f, at: Date.now() } : null); }, [setView]);
+  const openSession = useCallback(async (sid: string) => {
+    const known = sessionsNow.current?.find((x) => x.id === sid);
+    if (known) { go(known.mode === "evaluate" ? "evaluate" : "improve", { session: sid }); return; }
+    try {
+      const s = await c.session(sid);
+      if (!live.current) return;
+      if (s.targetId !== tid) { setMsg({ text: "That session belongs to another target.", error: true }); return; }
+      const sum: SessionSummary = { id: s.id, mode: s.mode, trigger: s.trigger, status: s.status, iteration: s.iteration, maxIterations: s.maxIterations,
+        outcome: s.outcome, bestCandidateId: s.bestCandidateId, created: s.created, finished: s.finished };
+      setOlder((l) => [...l.filter((x) => x.id !== sid), sum]);
+      go(s.mode === "evaluate" ? "evaluate" : "improve", { session: sid });
+    } catch (e) { if (live.current) setMsg({ text: `The session could not be read — ${errText(e)}`, error: true }); }
+  }, [c, tid, go]);
 
   const apply = useCallback(async (k: CandidateSummary) => {
     if (!target || !tid || k.state === "applying") return;
@@ -353,7 +371,7 @@ export default function ValidatePanel({ target: subject, shown, test = "vi", bef
 
   const readOnly = target.exists ? null : `${target.title} no longer exists: its cases and history are read-only.`;
   const best = bestOf(candidates, target.lastSession?.bestCandidateId);
-  const ctx: Ctx = { c, target, cases, candidates, sessions, agentReady, readOnly, busy, act, ids, reload, ticks, shown, go, focus, apply, caseTitle, setMsg, test, key };
+  const ctx: Ctx = { c, target, cases, candidates, sessions, agentReady, openSession, readOnly, busy, act, ids, reload, ticks, shown, go, focus, apply, caseTitle, setMsg, test, key };
   const pane = (id: View) => ({ id: `${test}-pane-${id}`, role: "tabpanel", "aria-labelledby": `${test}-tab-${id}`, className: "vi-pane", hidden: view !== id, "data-testid": `${test}-pane-${id}` });
   return (
     <ViContext.Provider value={ctx}>

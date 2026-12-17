@@ -4,14 +4,12 @@
 import { useEffect, useState } from "react";
 import { errText } from "../studio/common";
 import { type HistoryEntry, MAX_ITERATIONS, type Schedule, when } from "./validateApi";
-import { sessionTab, useVi } from "./ValidateParts";
+import { useVi } from "./ValidateParts";
 
 const KIND_LABEL: Record<HistoryEntry["kind"], string> = { session: "Session", applied: "Applied", case: "Case", schedule: "Schedule", stale: "Out of date" };
 
 export function ValidateHistory({ active }: { active: boolean }) {
-  const { c, target, ticks, go, test, sessions } = useVi();
-  // an evaluation (of the current version or of a candidate) is shown on Evaluate, a fix session on Improve
-  const openSession = (sid: string) => go(sessionTab(sessions, sid), { session: sid });
+  const { c, target, ticks, go, test, openSession } = useVi();
   const [entries, setEntries] = useState<HistoryEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -27,7 +25,7 @@ export function ValidateHistory({ active }: { active: boolean }) {
     <ul className="vi-history-list" data-testid={`${test}-history`}>{entries?.map((h, i) => <li key={i} className="small" data-testid={`${test}-history-entry`} data-kind={h.kind}>
       <span className="muted">{when(h.at)}</span> <span className={`vi-badge vi-h-${h.kind}`}>{KIND_LABEL[h.kind] ?? h.kind}</span> {h.summary}
       {h.version && <span className="muted"> · <code>{h.version}</code></span>}
-      {h.sessionId && <button className="link-btn small" onClick={() => openSession(h.sessionId!)} data-testid={`${test}-history-session`}>session</button>}
+      {h.sessionId && <button className="link-btn small" onClick={() => void openSession(h.sessionId!)} data-testid={`${test}-history-session`}>session</button>}
       {h.candidateId && <button className="link-btn small" onClick={() => go("improve", { candidate: h.candidateId })} data-testid={`${test}-history-candidate`}>candidate</button>}
       {h.caseId && <button className="link-btn small" onClick={() => go("cases", { case: h.caseId })} data-testid={`${test}-history-case`}>case</button>}
     </li>)}</ul>
