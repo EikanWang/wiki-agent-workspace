@@ -1,6 +1,6 @@
 import sqlite3
 
-from backend.app.studio.evidence import collect
+from backend.app.discussion_evidence import collect, with_sources
 
 
 def test_summary_routes_to_source_and_followup_keeps_platform(tmp_path):
@@ -20,10 +20,12 @@ def test_summary_routes_to_source_and_followup_keeps_platform(tmp_path):
         db.execute('INSERT INTO chunks_fts VALUES (?, ?, ?)', (key, path, text))
         db.commit()
         db.close()
-    got = collect(tmp_path, 'chat', 'What about sectors?', '', [{'role': 'user', 'content': 'ABC L2?'}], None)
+    got, chunks = collect(tmp_path, 'chat', 'What about sectors?', '', [{'role': 'user', 'content': 'ABC L2?'}], None)
     assert 'raw/xe-has/has-share/bank.docx#aaaa000000000000:1\nFour lines' in got
     assert 'Bspec: raw/BSpec/branches/Releases/spec.htm#bbbb000000000000:2' in got
     assert 'incorrect summary' not in got
+    reply = with_sources('Four lines (#aaaa000000000000:1)', chunks)
+    assert 'raw/xe-has/has-share/bank.docx#aaaa000000000000:1' in reply and 'Bspec:' not in reply
 
 
 def test_scoped_chat_does_not_add_other_folders_or_symlink_targets(tmp_path):
@@ -32,5 +34,5 @@ def test_scoped_chat_does_not_add_other_folders_or_symlink_targets(tmp_path):
     (folder / 'intro.md').write_text('Project Alpha reference')
     (tmp_path / 'other.md').write_text('Alpha outside the guide')
     (folder / 'link.md').symlink_to(tmp_path / 'other.md')
-    got = collect(tmp_path, 'chat', 'Alpha?', '', [], {'kind': 'folder', 'path': 'guide'})
+    got, _ = collect(tmp_path, 'chat', 'Alpha?', '', [], {'kind': 'folder', 'path': 'guide'})
     assert 'Project Alpha reference' in got and 'outside' not in got

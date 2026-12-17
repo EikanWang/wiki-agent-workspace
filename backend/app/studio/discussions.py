@@ -43,7 +43,7 @@ def choices(db, workspace):
             if not ends or set(ends) != {"core.text-end@1"}:
                 continue
             candidates.append(Choice(workspace, pid, item["definition"], rev, item["name"], "evidence" in ports))
-        # A workflow named for its project is its entry point, not its Research / Writing subflows.
+        # Prefer the project-named entry point over its subflows.
         out.extend([c for c in candidates if c.name.casefold() == project["name"].casefold()] or candidates)
     return out
 
@@ -54,7 +54,7 @@ def resolve(ctx, sid):
     host = _host(ctx, sid.split(":")[1])
     for choice in host.session.read(choices, host.path.stem):
         if choice.id == sid:
-            # Report an unavailable model before saving the question or collecting wiki text.
+            # Report an unavailable model before saving the question or collecting context.
             release, _ = runs._release(host, choice.revision)
             problems = runs.live_problems(host.engine.releases[release])
             if problems:
@@ -64,7 +64,7 @@ def resolve(ctx, sid):
     raise bad_request("This Studio workflow is no longer available. Choose another answerer.", "WORKFLOW_UNAVAILABLE")
 
 
-def answer(ctx, selected, *, question, evidence, session_id, thread_id, message_id, context):
+def answer(ctx, selected, *, question, evidence, format_answer, session_id, thread_id, message_id, context):
     host, choice = selected
     stopped = False
     rid = None
@@ -83,8 +83,8 @@ def answer(ctx, selected, *, question, evidence, session_id, thread_id, message_
         if stopped:
             return cancelled
         try:
-            emit("notice", {"message": "Looking up wiki evidence…"})
-            excerpts = await asyncio.to_thread(evidence)
+            emit("notice", {"message": "Looking up supporting sources…"})
+            excerpts, sources = await asyncio.to_thread(evidence)
             if stopped:
                 return cancelled
             inputs = await asyncio.to_thread(host.session.write, freeze, excerpts)
@@ -112,7 +112,7 @@ def answer(ctx, selected, *, question, evidence, session_id, thread_id, message_
             if result["status"] == "completed":
                 text = ((result.get("outputs") or {}).get("outputs") or {}).get("text")
                 if isinstance(text, str) and text.strip():
-                    return "completed", text, None, None
+                    return "completed", format_answer(text, sources), None, None
             reason = result.get("error") or result.get("exitReason") or "no text answer"
             return "failed", "", "WORKFLOW_FAILED", f"{choice.name}: {reason}. See Runs & history in Agent Studio."
         except ApiError as exc:

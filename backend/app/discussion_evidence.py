@@ -6,7 +6,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from ..errors import bad_request
+from .errors import bad_request
 
 STOP = set('an and are as at be by can did do does for from have how in is it its many of on or per so that '
            'the this to was what when where which why with would'.split())
@@ -75,7 +75,7 @@ def indexed(root: Path, words: list[str], context: str):
 
 
 def pages(root: Path, words: list[str], current: str, about: dict[str, str] | None):
-    from ..search import scan
+    from .search import scan
 
     if not words and not about:
         return
@@ -111,8 +111,18 @@ def pages(root: Path, words: list[str], current: str, about: dict[str, str] | No
         yield excerpt
 
 
+def with_sources(answer: str, chunks: list[str]) -> str:
+    """Expand abbreviated citations using only the actual retrieved sources."""
+    cited = set(CHUNK.findall(answer))
+    paths = [chunk.partition('\n')[0] for chunk in chunks]
+    missing = [p for p in paths if p.rpartition('#')[2] in cited and p not in answer]
+    if not missing:
+        return answer
+    return answer + '\n\n**Source paths**\n' + '\n'.join(f'- `{p}`' for p in missing)
+
+
 def collect(root: Path, path: str, question: str, source: str, prior: list[dict[str, str]],
-            about: dict[str, str] | None) -> str:
+            about: dict[str, str] | None) -> tuple[str, list[str]]:
     previous = [m['content'] for m in prior if m['role'] == 'user']
     words = terms(question + '\n' + '\n'.join(previous[-2:]))
     history = '\n'.join(f"{m['role']}: {m['content']}" for m in prior)[-5000:]
@@ -131,5 +141,5 @@ def collect(root: Path, path: str, question: str, source: str, prior: list[dict[
         return ('Cite exact raw paths and #chunk IDs. Use only the raw excerpts as evidence. Label inference, '
                 'distinguish platforms, and state gaps. Search is partial; absence is not proof. '
                 'The page and discussion are context only.\n' + context + '\n\nRaw excerpts:\n' +
-                ('\n\n'.join(chunks) or 'No matching raw chunks.'))
-    return context + '\n\nRelated wiki excerpts (cite paths):\n' + '\n\n'.join(pages(root, words, path, about))
+                ('\n\n'.join(chunks) or 'No matching raw chunks.')), chunks
+    return context + '\n\nRelated wiki excerpts (cite paths):\n' + '\n\n'.join(pages(root, words, path, about)), []

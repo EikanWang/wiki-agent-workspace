@@ -835,13 +835,14 @@ class ThreadService:
 
     def _workflow_answer(self, workflow, question, context, sess, thread_id, message_id, text, prior):
         from .chats import chat_about
-        from .studio.evidence import collect
+        from .discussion_evidence import collect, with_sources
 
         path = context["document_path"]
         source = context.get("quote") or (text if not is_chat_path(path) else "")
         about = chat_about(self.ctx, self.docs.workspace_id, path) if is_chat_path(path) else None
         return studio_discussions.answer(self.ctx, workflow, question=question,
                                          evidence=lambda: collect(self.docs.root, path, question, source, prior, about),
+                                         format_answer=with_sources,
                                          session_id=sess.id, thread_id=thread_id, message_id=message_id,
                                          context={k: context.get(k) for k in ("document_id", "document_path", "sha256", "answer_format")})
 
