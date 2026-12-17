@@ -112,10 +112,14 @@ export function studioCanvasApi(store: string, project: string): CanvasApi {
   const view = (id: string, revision?: number) => sget<DefView>(`${base}/definitions/${cap(id)}${revision ? `?revision=${revision}` : ""}`);
   const info = (v: DefView, d: Draft, valid?: boolean, errors?: Problem[]): DraftInfo =>
     ({ definition: asDef(v, d.body), layout: d.layout, baseRevision: v.revisions.find((r) => r.revision === d.baseRevision)?.number ?? null, token: `${d.draft}:${d.generation}`, valid, errors });
+  const conflict = (message: string) => new ApiError(409, "DRAFT_CONFLICT", message);
+  /** `token` null: a new draft (refused when a draft was saved elsewhere since this copy was read without one). */
   const save = async (id: string, def: WDef, layout: NLayout, token: string | null, baseNumber = 0) => {
     const v = await view(id);
     const baseRevision = v.revisions.find((r) => r.number === baseNumber)?.revision;
-    const [did, gen] = token ? token.split(":") : [v.draft?.draft, String(v.draft?.generation ?? "")];
+    // a draft saved elsewhere since this copy was opened (without one) is not overwritten
+    if (!token && v.draft) throw conflict(`a draft of ${v.name} was saved elsewhere since it was opened`);
+    const [did, gen] = token ? token.split(":") : [undefined, ""];
     try {
       const d = did
         ? await sput<Draft>(`${base}/drafts/${cap(did)}`, { generation: Number(gen), body: asBody(def), layout })
@@ -141,14 +145,25 @@ export function studioCanvasApi(store: string, project: string): CanvasApi {
       const c = await spost<{ valid: boolean; diagnostics: Diag[] }>(`${base}/drafts/${cap(d.draft)}/validate`);
       return info(v, d, c.valid, split(c.diagnostics).errors);
     },
+    // (the canvas stores the layout of a draft it edits with saveDraft, from its token)
     saveLayout: async (id, layout) => {
       const v = await view(id);
-      if (v.draft) await sput(`${base}/drafts/${cap(v.draft.draft)}`, { generation: v.draft.generation, layout });
+      // a draft saved elsewhere since this revision was opened: its layout is not replaced by this one
+      if (v.draft) throw conflict(`a draft of ${v.name} was saved elsewhere since it was opened`);
       // a frozen revision is immutable: a layout-only change to it is the author's own view of it (this browser)
-      else if (v.revision) keepLayout(store, v.revision, layout);
+      if (v.revision) keepLayout(store, v.revision, layout);
+    },
+    draft: async (id, token) => {
+      const v = await view(id);
+      const d = v.draft;
+      if (!d || (token && token.split(":")[0] !== d.draft)) return null;
+      const c = await spost<{ valid: boolean; diagnostics: Diag[] }>(`${base}/drafts/${cap(d.draft)}/validate`);
+      return info(v, d, c.valid, split(c.diagnostics).errors);
     },
     publish: async (id, b) => {
-      const { v, d } = await save(id, b.definition, b.layout, null, b.baseRevision);
+      // from the draft this copy was saved as (a draft saved elsewhere since, or one it never read, is not frozen over)
+      const { v, d } = await save(id, b.definition, b.layout, b.token ?? null, b.baseRevision);
+      b.onDraft?.(info(v, d));
       const r = await spost<{ revision: string; number: number; created: boolean }>(`${base}/drafts/${cap(d.draft)}/freeze`, { generation: d.generation, requestId: requestId("freeze") });
       // like a published workflow, a frozen one has no draft left (the revision is its content)
       await sdel(`${base}/drafts/${cap(d.draft)}`);

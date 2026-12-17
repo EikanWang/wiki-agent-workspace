@@ -3,7 +3,7 @@
    provides its own source through `CanvasApiContext`. A source with `library: false` has none of the component
    library's actions (implementations, extraction, exposing a row, forks of a child), which are routes of /library. */
 import { createContext } from "react";
-import { del, get, post, put } from "../api";
+import { ApiError, del, get, post, put } from "../api";
 import type { NativeDef, NLayout, NRegistry, Problem } from "./DataEditor";
 import type { DraftInfo, Replay, WDef } from "./NativeCanvas";
 
@@ -16,7 +16,14 @@ export interface CanvasApi {
   validate: (definition: WDef & { revision: number }, id: string) => Promise<{ valid: boolean; errors: Problem[]; warnings: Problem[] }>;
   saveDraft: (id: string, body: { definition: WDef; layout: NLayout; baseRevision: number; token: string | null }) => Promise<DraftInfo>;
   saveLayout: (id: string, layout: NLayout) => Promise<unknown>;
-  publish: (id: string, body: { definition: WDef; layout: NLayout; baseRevision: number }) => Promise<{ definition: NativeDef; created: boolean }>;
+  /** The stored draft as it is now, when it is still the one `token` named (null: none, or another one): a save
+      refused with DRAFT_CONFLICT reads it to tell a save elsewhere that changed nothing of this copy's graph and
+      layout from one that did (absent: every DRAFT_CONFLICT stands). */
+  draft?: (id: string, token: string | null) => Promise<DraftInfo | null>;
+  /** `token`: the stored draft this copy was last saved as (a source that checks it refuses a draft saved since with
+      DRAFT_CONFLICT; the workflow engine checks `baseRevision` only). `onDraft`: told the draft it stored first, as
+      soon as it is stored (a source that freezes a stored draft; the freeze after it may still fail). */
+  publish: (id: string, body: { definition: WDef; layout: NLayout; baseRevision: number; token?: string | null; onDraft?: (r: DraftInfo) => void }) => Promise<{ definition: NativeDef; created: boolean }>;
   discardDraft: (id: string) => Promise<unknown>;
   runDefinition: (run: string) => Promise<{ definition: WDef }>;
   replay: (run: string, q: { iteration: number | null; loop: string | null; viewer: string }) => Promise<Replay>;
@@ -79,7 +86,11 @@ export const workflowsCanvasApi: CanvasApi = {
   validate: (definition) => post("/workflows/validate", { definition }),
   saveDraft: (id, body) => put(`/workflows/${cap(id)}/draft`, body),
   saveLayout: (id, layout) => put(`/workflows/${cap(id)}/layout`, { layout }),
-  publish: (id, body) => put(`/workflows/${cap(id)}`, body),
+  draft: (id) => get<DraftInfo>(`/workflows/${cap(id)}/draft`).catch((e) => {
+    if (e instanceof ApiError && e.code === "NO_DRAFT") return null;
+    throw e;
+  }),
+  publish: (id, { token: _token, onDraft: _onDraft, ...body }) => { void _token; void _onDraft; return put(`/workflows/${cap(id)}`, body); },
   discardDraft: (id) => del(`/workflows/${cap(id)}/draft`),
   runDefinition: (run) => get(`/workflows/runs/${run}`),
   replay: (run, q) => get(`/workflows/runs/${run}/replay${qs({ iteration: q.iteration, loop: q.loop, as: q.viewer })}`),

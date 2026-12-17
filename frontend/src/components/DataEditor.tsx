@@ -13,8 +13,9 @@ import type React from "react";
 import { ApiError, del, get, post } from "../api";
 import { chooseAction, confirmAction } from "./Confirm";
 import MoreMenu from "./MoreMenu";
-import { EditorBar, NativeCanvas, execOf, useCanvasEditor, withAgents } from "./NativeCanvas";
+import { EditorBar, NativeCanvas, execOf, savesSettled, useCanvasEditor, withAgents } from "./NativeCanvas";
 import type { DraftInfo, Source } from "./NativeCanvas";
+import { CanvasApiContext } from "./canvasApi";
 import { InvocationTree } from "./Composition";
 import { documentFormats, DocumentSource } from "./DocumentSource";
 
@@ -725,11 +726,13 @@ export default function NativeWorkflowView({ id, onChanged, onDeleted, leaveRef,
   }, [guard, id, leaveRef]);
   const seq = useSeq();
   const runSeq = useSeq();
+  const capi = useContext(CanvasApiContext);
   const base = `/workflows/${encodeURIComponent(id)}`;
 
   const load = useCallback(async (revision?: number) => {
     const n = seq.next();
     try {
+      await savesSettled(capi, id); // with the saves of a canvas of it closed a moment ago
       const r = await get<{ definition: NativeDef | null; layout: NLayout | null; revisions: Loaded["revs"]; errors: Problem[]; draft?: DraftInfo | null }>(`${base}${query({ revision })}`);
       // a workflow that was never published is only its draft
       const registry = r.definition?.registry ?? r.draft?.definition.registry;
@@ -749,7 +752,7 @@ export default function NativeWorkflowView({ id, onChanged, onDeleted, leaveRef,
     } catch (e) {
       if (seq.current(n)) setMsg({ text: `The workflow could not be loaded — ${errText(e)}`, error: true });
     }
-  }, [id, base, seq, runSeq]);
+  }, [id, base, seq, runSeq, capi]);
   useEffect(() => {
     setSt(null); setSel(null); setRun(null); setRuns([]); setMsg(null); setTab("design"); setRunDraft(null);
     void load();
