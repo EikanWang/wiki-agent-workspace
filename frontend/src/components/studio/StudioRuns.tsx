@@ -9,6 +9,7 @@ import {
 } from "../agentStudioApi";
 import { type Base, baseOf, cap, errText, j, type Msg, runName, short, Status, TechDetails, ValueInput } from "./common";
 import { RunPins } from "./StudioCatalog";
+import { type Assignment, LaunchMachinePick, launchMachine, MachineAssignment, RunMachineTrace } from "./StudioMachine";
 import { setHostLive, useLive } from "./useLive";
 import type { ValueVersion } from "./StudioData";
 
@@ -46,6 +47,8 @@ export function RunsPanel({ store, project, view, runs, run, ready, setRun, mode
   // the run this form launched: its line reads the run's status from the run list as it is followed
   const [launched, setLaunched] = useState<{ run: string; status: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [assigned, setAssigned] = useState<Assignment | null>(null);
+  const [onMachine, setOnMachine] = useState("");
   const host = useLive(base);
   const [savingLive, setSavingLive] = useState(false);
   const changeLive = async (live: boolean) => {
@@ -94,7 +97,7 @@ export function RunsPanel({ store, project, view, runs, run, ready, setRun, mode
       }
       let plan: string | undefined;
       if (mode === "debug" && rules.length) plan = (await spost<{ plan: string }>(`${base}/plans`, { project, rules })).plan;
-      const body: Record<string, unknown> = { project, revision: rev.revision, inputs, mode, requestId: requestId("run"), ...(plan ? { plan } : {}), ...(budget.trim() ? { budget: Number(budget) } : {}) };
+      const body: Record<string, unknown> = { project, revision: rev.revision, inputs, mode, requestId: requestId("run"), ...(plan ? { plan } : {}), ...(budget.trim() ? { budget: Number(budget) } : {}), ...launchMachine(onMachine, assigned) };
       const r = await spost<{ run: string; status: string }>(`${base}/runs`, body);
       setRun(r.run);
       setLaunched({ run: r.run, status: r.status });
@@ -128,6 +131,7 @@ export function RunsPanel({ store, project, view, runs, run, ready, setRun, mode
             onChange={(e) => void changeLive(e.target.checked)} /> Live model calls</label>
           <span className="muted">Host-wide until restart · uses provider credits{studioToken() ? " · owner only" : ""}</span>
         </div>}
+        {view.kind === "workflow" && <MachineAssignment store={store} definition={view.definition} onChange={setAssigned} />}
         {!view.revisions.length ? <div className="small muted">Freeze the workflow first: a run starts on a frozen revision.</div> : <>
           <label className="small">revision{" "}
             <select value={number ?? ""} onChange={(e) => setNumber(Number(e.target.value))} data-testid="as-run-revision">
@@ -151,6 +155,7 @@ export function RunsPanel({ store, project, view, runs, run, ready, setRun, mode
           <label className="small">mode{" "}
             <select value={mode} onChange={(e) => setMode(e.target.value as "normal" | "debug")} data-testid="as-run-mode"><option value="normal">normal</option><option value="debug">debug</option></select>
           </label>
+          <LaunchMachinePick value={onMachine} onChange={setOnMachine} assigned={assigned} />
           <label className="small">budget <input type="number" min={1} value={budget} onChange={(e) => setBudget(e.target.value)} size={6} placeholder="default" data-testid="as-run-budget" /></label>
           {mode === "debug" && (
             <div className="as-block" data-testid="as-run-rules">
@@ -253,13 +258,14 @@ export function RunDetail({ store, run, name, onFork, onView, follow = true, rep
     <div className="as-run" tabIndex={-1} data-testid="as-run" data-run={run} data-status={v.status} data-live={live ? "true" : "false"}>
       <div className="as-row">
         <b>{name ?? "This run"}</b> <span data-testid="as-run-status">{v.status}</span>{v.exitReason ? <span className="muted"> ({v.exitReason})</span> : null}
-        <span className="muted small">mode {v.mode} · origin {v.origin} · budget {v.budget.used}/{v.budget.limit}{v.round ? ` · ${v.loop} Round ${v.round}` : ""}</span>
+        <span className="muted small">mode {v.mode} · origin {v.origin}{v.machine ? <> · on <b data-testid="as-run-on">{v.machine.name}</b></> : ""} · budget {v.budget.used}/{v.budget.limit}{v.round ? ` · ${v.loop} Round ${v.round}` : ""}</span>
         {!TERMINAL.has(v.status) && <button className="btn small" onClick={() => void act("cancelled", () => spost(`${path}/cancel`, { requestId: requestId("cancel") }))} data-testid="as-run-cancel">Cancel</button>}
         <Status msg={msg} />
       </div>
       <TechDetails rows={[["Run id", run], ["Short id", short(run)]]} test="as-run-tech" />
       {v.outputs && <pre className="as-pre" data-testid="as-run-outputs">{j(v.outputs)}</pre>}
       <RunPins store={store} run={run} version={v.status} />
+      <RunMachineTrace store={store} run={run} version={`${v.status}:${events.length}`} />
       {v.gate && !replay && (
         <fieldset className="wf-fieldset" data-testid="as-gate" data-site={v.gate.site}>
           <legend>Held at {v.gate.site} ({v.gate.phase}{v.gate.round ? `, Round ${v.gate.round}` : ""}) by rule {v.gate.rule}</legend>

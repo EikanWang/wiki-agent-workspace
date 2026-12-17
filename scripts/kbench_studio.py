@@ -138,20 +138,142 @@ description: {description}
 ---
 """
 
+# ---------------------------------------------------------------------- machine mode: the steps only an agent decides
+BYTES_IFACE = {"inputs": {"case": "KbCase", "machine": "KbMachine"}, "outputs": {"bytes": "KbBytes"},
+               "outcomes": {"done": ["bytes"]}}
+IMPLEMENT_IFACE = {"inputs": {"case": "KbCase", "machine": "KbMachine", "projection": "KbProjection",
+                              "baseline": "KbBaseline", "state": "KbState", "design": "KbSealedDesign"},
+                   "outputs": {"kernel": "KbKernel"}, "outcomes": {"done": ["kernel"]}}
+ASMCHECK_IFACE = {"inputs": {"case": "KbCase", "machine": "KbMachine", "design": "KbSealedDesign", "build": "KbBuild"},
+                  "outputs": {"asmCheck": "KbAsmCheck"}, "outcomes": {"done": ["asmCheck"]}}
 
-def skill_text(role: str, live: bool) -> str:
-    name, body = {"design": ("kbench-design", DESIGN_BODY), "predict": ("kbench-predict", PREDICT_BODY)}[role]
+BYTES_BODY = """# KernelBench Step 4 bytes
+
+From the case (`case.md`: the contract and the workload table, and the adapter) derive the minimum DRAM bytes one
+call of the target workload must read and write (each input element read once, each output element written once,
+nothing else), or for a compute bound its flops and the device peak. `machine.setBytes` is the bytes of all the
+workload's tensors (inputs and outputs together) as `kbtorch.profile list` prints them.
+
+Answer with one `bytes`: `workload` (the target), `bound`, `bytesRead`, `bytesWritten`, `flops` and `peakGflops` (0
+for a memory bound) and `evidence` (the derivation). The machine then measures the bandwidth at that read fraction and
+the launch latency (`kbtorch.profile t-mem`): t_proj is computed there, not by you.
+"""
+
+IMPLEMENT_BODY = """# KernelBench implementation
+
+Implement the sealed design (`design`: lever, theory, derivation and the asm properties it specifies) as
+`<machine.caseDir>/public/candidate/kernel.h`, with the same `kb_case::run` interface as `public/baseline/kernel.h`
+(read `case.md`). Build it (`python -m kbtorch.runner <machine.caseDir> --build-only` from `machine.repo`) and read its
+asm the way the asm gate of kbtorch-optimize-case does (DumpZEBin + `ocloc disasm`, working in
+`<machine.runDir>/iter<design.iteration>/scratch`); when the asm lacks a property, change the source until it has it,
+or record the design revision the asm forced. Never time it and do not judge its speed: the Studio builds and
+disassembles it, a blind prediction is sealed, and only then is it timed.
+
+Answer with one `kernel`: `source`, the full kernel.h text (or "" when the file in the candidate slot is final),
+`notes`, what you implemented and where the asm shows each property, and `designRevisions`, each design change the asm
+gate needed.
+"""
+
+ASMCHECK_BODY = """# KernelBench design_asm_check
+
+Check the asm of the built kernel (`build.asm`, and the files under `<machine.runDir>/iter<design.iteration>/asm` on
+the machine) against every property the sealed design lists. Answer with one `asmCheck`: `designAsm`, one entry per
+design property {property, present, cause (`compiler` when the source cannot produce it, `implementation` when it can,
+"" when present), affectsPrediction (whether a predicted tier, the time range or a derived parameter depends on it),
+noEffectEvidence (when affectsPrediction is false: the quantified reason it cannot move a predicted number), evidence
+(the asm lines)}, and `evidence` (the files you read).
+"""
+
+MACHINE_NOTE = """
+## On the machine
+
+You run on the B580 machine itself, in the run's folder there. `machine` names it and holds the kbtorch checkout
+(`repo`), the case (`caseDir`) and the run directory (`runDir`: 04_projection.json, runner_baseline.json, iter0/ with
+the baseline's step files and asm, iterN/ per version). Run kbtorch from `repo` with
+`PYTHONPATH=<repo>/src:$PYTHONPATH`. Read only `<caseDir>/public/`, `<repo>/src/kbtorch/` and the skills under
+`<repo>/.claude/skills/` (kbtorch-optimize-case, pytorch-perf-optimization); never `cases/*/private/`, another case's
+candidate or the git history of `cases/`. The Studio measures: never time a version yourself, and change nothing
+outside `<caseDir>/public/candidate/` and `<runDir>/iter*/scratch/`.
+"""
+
+PREDICT_COUNTERS = """
+The machine measures these counters (`kbtorch.profile collect`), so name your tiers with them: traffic
+`dram_read_bytes`, `dram_write_bytes` (per call); hard `kernels_per_call`, `spills` (0 or 1) and per kernel
+`grf_mode[<kernel name part>]`, `private_bytes_per_thread[...]`, `spill_bytes_per_thread[...]`,
+`theoretical_occupancy[...]`; instruction (recorded) `l3_write_lines`, `dram_read_bytes_nocomp`,
+`dram_write_bytes_nocomp`. A counter the machine cannot measure is reported not-measured, never as a match.
+"""
+
+BYTES_DRY = """---
+name: {name}
+description: Dry run - half the bytes of the workload's tensors each way, not derived; no model is called.
+parameters: [case, machine]
+outputs:
+  bytes:
+    workload: "case.workload"
+    bound: "'memory'"
+    bytesRead: "machine.setBytes / 2"
+    bytesWritten: "machine.setBytes / 2"
+    flops: "0"
+    peakGflops: "0"
+    evidence: "'dry run: half the bytes per call of all the tensors each way, not derived'"
+---
+"""
+
+IMPLEMENT_DRY = """---
+name: {name}
+description: Dry run - builds the candidate slot as it is (the baseline copy); no model is called.
+parameters: [case, machine, projection, baseline, state, design]
+outputs:
+  kernel:
+    source: "''"
+    notes: "'dry run: the candidate slot as it is (the baseline step put the baseline there); nothing implemented'"
+    designRevisions: "[]"
+---
+"""
+
+ASMCHECK_DRY = """---
+name: {name}
+description: Dry run - an asm check that reads no asm; no model is called.
+parameters: [case, machine, design, build]
+outputs:
+  asmCheck:
+    designAsm: "[{{property: 'dry-run property', present: false, cause: 'implementation', affectsPrediction: false, noEffectEvidence: 'dry run: no property was designed', evidence: 'dry run: the asm is not read'}}]"
+    evidence: "concat('dry run: the asm of kernel ', build.kernelSha, ' is not read')"
+---
+"""
+
+ROLES = {"design": ("kbench-design", DESIGN_BODY, DESIGN_DRY,
+                    "Designs the next kernel version of a kbtorch case on the B580 (one lever, sealed)."),
+         "predict": ("kbench-predict", PREDICT_BODY, PREDICT_DRY,
+                     "Predicts blind, from the final build's asm, the time range and counter tiers."),
+         "bytes": ("kbench-bytes", BYTES_BODY, BYTES_DRY,
+                   "Derives the minimum bytes (or flops) per call of a kbtorch case's target workload."),
+         "implement": ("kbench-implement", IMPLEMENT_BODY, IMPLEMENT_DRY,
+                       "Implements a sealed kbtorch design as the candidate kernel.h through the asm gate."),
+         "asmcheck": ("kbench-asm-check", ASMCHECK_BODY, ASMCHECK_DRY,
+                      "Checks the built kernel's asm against every property of the sealed design.")}
+
+
+def skill_text(role: str, live: bool, machine: bool = False) -> str:
+    name, body, dry, desc = ROLES[role]
+    if machine:
+        body += MACHINE_NOTE + (PREDICT_COUNTERS if role == "predict" else "")
     if live:
-        desc = {"design": "Designs the next kernel version of a kbtorch case on the B580 (one lever, sealed).",
-                "predict": "Predicts blind, from the final build's asm, the time range and counter tiers."}[role]
         return LIVE.format(name=name, description=desc) + body
-    return (DESIGN_DRY if role == "design" else PREDICT_DRY).format(name=name + "-dry-run") + body
+    head = dry.format(name=name + "-dry-run")
+    if machine and role in ("design", "predict"):  # the machine record is one more input
+        head = head.replace("parameters: [case, ", "parameters: [case, machine, ")
+    return head + body
 
 
 # ====================================================================== the two workflows
-def loop_graph(design_rev: str | None, predict_rev: str | None, authors: str) -> dict[str, Any]:
+def loop_graph(design_rev: str | None, predict_rev: str | None, authors: str,
+               machine: dict[str, str | None] | None = None) -> dict[str, Any]:
     """The iteration loop: one Loop (at most 5 iterations; the case budget stops it earlier) followed by End. A None
-    revision makes that step a handoff Wait instead of an Agent; `authors` labels who designs and predicts."""
+    revision makes that step a handoff Wait instead of an Agent; `authors` labels who designs and predicts.
+    `machine` ({"implement": rev, "asmcheck": rev}, None revisions: handoffs) makes it the machine loop: the
+    implementation, its build and asm, the timing and the counters are measured on the run's machine."""
     def agent(rev, ins, outs, nxt):
         return {"kind": "agent", "handler": f"agent.{rev}", "in": ins, "out": outs, "next": {"done": {"node": nxt}}}
 
@@ -163,7 +285,8 @@ def loop_graph(design_rev: str | None, predict_rev: str | None, authors: str) ->
                 "next": {ok: nxt, "timeout": {"exit": TIMEOUT_EXIT}}}
 
     T = lambda t: {"type": t}  # noqa: E731
-    seen = {"case": "case", "projection": "projection", "baseline": "baseline", "state": "cur"}
+    seen = {"case": "case", "projection": "projection", "baseline": "baseline", "state": "cur",
+            **({"machine": "machine"} if machine is not None else {})}
     body: dict[str, Any] = {}
     if design_rev:
         entry = "Design"
@@ -178,8 +301,24 @@ def loop_graph(design_rev: str | None, predict_rev: str | None, authors: str) ->
                                                        "round": "round", "authors": "authors"},
                               {"sealed": "sealedDesign", "ask": "buildAsk", "closed": "closed"},
                               {"sealed": {"node": "Build"}, **{k: {"exit": k} for k in DESIGN_EXITS}})
-    body["Build"] = wait("kbench.build@1", {"ask": "buildAsk", "case": "case", "design": "sealedDesign"},
-                         {"build": "build", "predictAsk": "predictAsk"}, "built", {"node": "Predict"})
+    if machine is None:
+        body["Build"] = wait("kbench.build@1", {"ask": "buildAsk", "case": "case", "design": "sealedDesign"},
+                             {"build": "build", "predictAsk": "predictAsk"}, "built", {"node": "Predict"})
+    else:
+        body["SealDesign"]["next"]["sealed"] = {"node": "Implement"}
+        if machine.get("implement"):
+            body["Implement"] = agent(machine["implement"], {**seen, "design": "sealedDesign"}, {"kernel": "kernel"},
+                                      "Build")
+        else:
+            body["SealDesign"]["next"]["sealed"] = {"node": "ImplementBrief"}
+            body["ImplementBrief"] = task("kbench.implement-brief@1", {"case": "case", "design": "sealedDesign",
+                                                                       "machine": "machine"},
+                                          {"ask": "implementAsk"}, {"done": {"node": "Implement"}})
+            body["Implement"] = wait("kbench.implement@1", {"ask": "implementAsk", "case": "case"},
+                                     {"kernel": "kernel"}, "implemented", {"node": "Build"})
+        body["Build"] = task("kbench.m-build@1", {"case": "case", "machine": "machine", "design": "sealedDesign",
+                                                  "kernel": "kernel"},
+                             {"build": "build", "predictAsk": "predictAsk"}, {"built": {"node": "Predict"}})
     if predict_rev:
         body["Predict"] = agent(predict_rev, {**seen, "design": "sealedDesign", "build": "build"},
                                 {"prediction": "prediction"}, "SealPrediction")
@@ -190,12 +329,29 @@ def loop_graph(design_rev: str | None, predict_rev: str | None, authors: str) ->
                                   {"case": "case", "design": "sealedDesign", "build": "build",
                                    "prediction": "prediction", "authors": "authors"},
                                   {"sealed": "sealedPrediction", "ask": "timingAsk"}, {"sealed": {"node": "Timing"}})
-    body["Timing"] = wait("kbench.timing@1", {"ask": "timingAsk", "case": "case", "prediction": "sealedPrediction",
-                                              "build": "build"},
-                          {"timing": "timing", "diagnosisAsk": "diagnosisAsk"}, "timed", {"node": "Rediagnose"})
-    body["Rediagnose"] = wait("kbench.diagnosis@1", {"ask": "diagnosisAsk", "case": "case", "design": "sealedDesign",
-                                                     "prediction": "sealedPrediction", "build": "build"},
-                              {"diagnosis": "diagnosis"}, "diagnosed", {"node": "Compare"})
+    if machine is None:
+        body["Timing"] = wait("kbench.timing@1", {"ask": "timingAsk", "case": "case",
+                                                  "prediction": "sealedPrediction", "build": "build"},
+                              {"timing": "timing", "diagnosisAsk": "diagnosisAsk"}, "timed", {"node": "Rediagnose"})
+        body["Rediagnose"] = wait("kbench.diagnosis@1", {"ask": "diagnosisAsk", "case": "case",
+                                                         "design": "sealedDesign", "prediction": "sealedPrediction",
+                                                         "build": "build"},
+                                  {"diagnosis": "diagnosis"}, "diagnosed", {"node": "Compare"})
+    else:
+        body["Timing"] = task("kbench.m-timing@1", {"case": "case", "machine": "machine",
+                                                    "prediction": "sealedPrediction", "build": "build"},
+                              {"timing": "timing", "diagnosisAsk": "diagnosisAsk"}, {"timed": {"node": "AsmCheck"}})
+        if machine.get("asmcheck"):
+            body["AsmCheck"] = agent(machine["asmcheck"], {"case": "case", "machine": "machine",
+                                                           "design": "sealedDesign", "build": "build"},
+                                     {"asmCheck": "asmCheck"}, "Rediagnose")
+        else:
+            body["AsmCheck"] = wait("kbench.asm-check@1", {"ask": "diagnosisAsk", "case": "case"},
+                                    {"asmCheck": "asmCheck"}, "checked", {"node": "Rediagnose"})
+        body["Rediagnose"] = task("kbench.m-diagnose@1", {"case": "case", "machine": "machine",
+                                                          "design": "sealedDesign", "prediction": "sealedPrediction",
+                                                          "build": "build", "asmCheck": "asmCheck"},
+                                  {"diagnosis": "diagnosis"}, {"diagnosed": {"node": "Compare"}})
     body["Compare"] = task("kbench.compare@1", {"case": "case", "state": "cur", "design": "sealedDesign",
                                                 "prediction": "sealedPrediction", "build": "build", "timing": "timing",
                                                 "diagnosis": "diagnosis"},
@@ -216,9 +372,13 @@ def loop_graph(design_rev: str | None, predict_rev: str | None, authors: str) ->
              "timing": T("KbTiming"), "diagnosisAsk": T("Text"), "diagnosis": T("KbDiagnosis"),
              "attempt": T("KbAttempt"), "nxt": T("KbState"), "reviewAsk": T("Text"), "reviewed": T("KbState"),
              "resumeNote": T("Text"), **({} if design_rev else {"designAsk": T("Text")})}
+    if machine is not None:
+        local.update(kernel=T("KbKernel"), asmCheck=T("KbAsmCheck"),
+                     **({} if machine.get("implement") else {"implementAsk": T("Text")}))
     return {
         "schemaVersion": 4, "registry": "studio@1", "entry": "Iterate", "returns": ["completed"],
-        "data": {"case": {"type": "KbCase", "input": "case"}, "projection": {"type": "KbProjection", "input": "projection"},
+        "data": {**({"machine": {"type": "KbMachine", "input": "machine"}} if machine is not None else {}),
+                 "case": {"type": "KbCase", "input": "case"}, "projection": {"type": "KbProjection", "input": "projection"},
                  "baseline": {"type": "KbBaseline", "input": "baseline"}, "state": {"type": "KbState", "input": "state"},
                  "authors": {"type": "KbAuthors", "literal": authors},
                  "finalState": T("KbState"), "why": T("ExitReason"), "outState": T("KbState"), "outReason": T("ExitReason")},
@@ -237,14 +397,47 @@ def loop_graph(design_rev: str | None, predict_rev: str | None, authors: str) ->
         }}
 
 
-def root_graph(loop: dict[str, Any]) -> dict[str, Any]:
+def root_graph(loop: dict[str, Any], machine: bool = False, bytes_rev: str | None = None) -> dict[str, Any]:
     """The workflow to launch: open the case, the projection and baseline handoffs, the projection gate, the
-    iteration loop, the final verification of the delivered tree, the report."""
+    iteration loop, the final verification of the delivered tree, the report. `machine`: the projection, baseline
+    and final verification are measured on the run's machine (a `repo` input names the kbtorch checkout there), the
+    minimum bytes come from the Agent `bytes_rev` (None: a handoff)."""
     T = lambda t: {"type": t}  # noqa: E731
 
     def unanswered(ask):
         return {"kind": "task", "handler": "kbench.unanswered@1", "in": {"ask": ask}, "out": {"ask": f"{ask}Left"},
                 "next": {}}
+
+    if machine:
+        g = root_graph(loop)
+        g["data"].update(repo={"type": "Text", "input": "repo"}, machine=T("KbMachine"), bytesAsk=T("Text"),
+                         bytes=T("KbBytes"), **({} if bytes_rev else {"bytesAskLeft": T("Text")}))
+        for k in ("baselineAsk", "baselineAskLeft", "askLeft", "finalAskLeft"):
+            del g["data"][k]
+        n = g["nodes"]
+        for k in ("NoProjection", "NoBaseline", "NoFinal"):
+            del n[k]
+        n["Open"]["next"] = {"done": {"node": "Probe"}}
+        n["Probe"] = {"kind": "task", "handler": "kbench.m-probe@1", "in": {"case": "case", "repo": "repo"},
+                      "out": {"machine": "machine", "ask": "bytesAsk"}, "next": {"done": {"node": "Bytes"}}}
+        if bytes_rev:
+            n["Bytes"] = {"kind": "agent", "handler": f"agent.{bytes_rev}", "in": {"case": "case", "machine": "machine"},
+                          "out": {"bytes": "bytes"}, "next": {"done": {"node": "Projection"}}}
+        else:
+            n["Bytes"] = {"kind": "wait", "handler": "kbench.bytes@1", "in": {"ask": "bytesAsk", "case": "case"},
+                          "out": {"bytes": "bytes"},
+                          "next": {"derived": {"node": "Projection"}, "timeout": {"node": "NoBytes"}}}
+            n["NoBytes"] = unanswered("bytesAsk")
+        n["Projection"] = {"kind": "task", "handler": "kbench.m-projection@1",
+                           "in": {"case": "case", "machine": "machine", "bytes": "bytes"},
+                           "out": {"projection": "projection"}, "next": {"done": {"node": "Baseline"}}}
+        n["Baseline"] = {"kind": "task", "handler": "kbench.m-baseline@1", "in": {"case": "case", "machine": "machine"},
+                         "out": {"baseline": "baseline"}, "next": {"done": {"node": "Project"}}}
+        n["Optimize"]["in"]["machine"] = "machine"
+        n["Final"] = {"kind": "task", "handler": "kbench.m-final@1",
+                      "in": {"case": "case", "machine": "machine", "state": "finalState"}, "out": {"final": "final"},
+                      "next": {"verified": {"node": "Report"}}}
+        return g
 
     return {
         "schemaVersion": 4, "registry": "studio@1", "entry": "Open", "returns": ["completed", "partial"],
@@ -407,24 +600,50 @@ class Remote(Local):
         return self.call("POST", f"/runs/{rid}/replies", {"wait": wait["wait"], "value": value,
                                                           "requestId": self.key("reply")})["state"]
 
+    def assign(self, definition: str, body: dict[str, Any]) -> dict[str, Any]:
+        """Assign the workflow to a machine (Runs → Machine in the UI)."""
+        return self.call("PUT", f"/definitions/{definition}/machine", body)
+
+    def machine_calls(self, rid: str) -> list[dict[str, Any]]:
+        return self.call("GET", f"/runs/{rid}/machine").get("calls") or []
+
 
 # ====================================================================== building
+MACHINE_TURN_SECONDS = 3500  # an agent turn on the machine builds and reads asm (the Model maximum; a longer
+# machine command limit raises it, `hostcli`)
+
+
+def with_machine(iface: dict[str, Any]) -> dict[str, Any]:
+    return {**iface, "inputs": {**iface["inputs"], "machine": "KbMachine"}}
+
+
 def build(api: Any, name: str = "KernelBench B580", live: str | None = None,
-          handoffs: str | None = None) -> dict[str, Any]:
+          handoffs: str | None = None, machine: bool = False) -> dict[str, Any]:
     """Install the pack, create the project and freeze every component; the revisions it made. `handoffs` ('handoff'
-    or 'archive') makes Design and Predict handoff Waits labelled with it instead of Agents."""
+    or 'archive') makes Design and Predict handoff Waits labelled with it instead of Agents. `machine` builds the
+    machine project: the measurements are taken on the run's machine, and the bytes, the implementation and the asm
+    check are Agents (or handoffs) too."""
     api.install(PACKS)
     project = api.new_project(name)
     authors = handoffs or ("live-agent" if live else "dry-run")
-    out: dict[str, Any] = {"project": project, "live": bool(live), "authors": authors, "agents": {}}
+    out: dict[str, Any] = {"project": project, "live": bool(live), "authors": authors, "machine": machine,
+                           "agents": {}}
+    roles = [("design", "Design", DESIGN_IFACE), ("predict", "Predict", PREDICT_IFACE)]
+    if machine:
+        roles = [("bytes", "Bytes", BYTES_IFACE), ("design", "Design", with_machine(DESIGN_IFACE)),
+                 ("implement", "Implement", IMPLEMENT_IFACE), ("predict", "Predict", with_machine(PREDICT_IFACE)),
+                 ("asmcheck", "Asm check", ASMCHECK_IFACE)]
     if not handoffs:
         if live:
             provider_, _, model = live.partition(":")
-            model_body = {"provider": "provider.host-cli@1", "settings": {"provider": provider_, "model": model}}
+            settings: dict[str, Any] = {"provider": provider_, "model": model}
+            if machine:
+                settings["timeoutSeconds"] = MACHINE_TURN_SECONDS
+            model_body = {"provider": "provider.host-cli@1", "settings": settings}
         else:
             model_body = {"provider": "provider.expr@1", "settings": {}}
-        for role, title, iface in (("design", "Design", DESIGN_IFACE), ("predict", "Predict", PREDICT_IFACE)):
-            text = skill_text(role, bool(live))
+        for role, title, iface in roles:
+            text = skill_text(role, bool(live), machine)
             root = next(line[5:].strip() for line in text.splitlines() if line.startswith("name:"))
             sk = api.component("skill", f"KernelBench {title} skill", {"root": root, "files": {"SKILL.md": {"text": text}}})
             mo = api.component("model", f"KernelBench {title} model", model_body)
@@ -433,10 +652,12 @@ def build(api: Any, name: str = "KernelBench B580", live: str | None = None,
                 "instructions": f"You are the {title.lower()} step of the kbtorch-optimize-case loop on the Intel Arc "
                                 f"B580."})
             out["agents"][role] = ag["revision"]
+    a = out["agents"]
     loop = api.component("workflow", "KernelBench iteration loop",
-                         loop_graph(out["agents"].get("design"), out["agents"].get("predict"), authors))
-    root = api.component("workflow", "KernelBench B580 optimize", root_graph(loop))
-    out.update(loop=loop["revision"], workflow=root["revision"])
+                         loop_graph(a.get("design"), a.get("predict"), authors,
+                                    {"implement": a.get("implement"), "asmcheck": a.get("asmcheck")} if machine else None))
+    root = api.component("workflow", "KernelBench B580 optimize", root_graph(loop, machine, a.get("bytes")))
+    out.update(loop=loop["revision"], workflow=root["revision"], definition=root["definition"])
     return out
 
 
@@ -815,6 +1036,30 @@ class Archive:
         return answer
 
 
+def machine_case(args: Any, authors: str) -> dict[str, Any]:
+    """The KbCase of a machine launch: the workloads from --workloads, else the workload table of the case's
+    case.md under --public (the probe checks them against `kbtorch.profile list` on the machine)."""
+    rows: list[tuple[str, bool]] = []
+    if args.workloads:
+        rows = [(w.strip(), True) for w in args.workloads.split(",") if w.strip()]
+    else:
+        md = Path(args.public) / "cases" / args.case / "public" / "case.md"
+        if not md.is_file():
+            raise SystemExit(f"{md} is not here: give --workloads (every workload of the case, comma-separated)")
+        for line in md.read_text().splitlines():
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            if len(cells) >= 2 and re.fullmatch(r"`[\w.+-]+`", cells[0]):
+                rows.append((cells[0].strip("`"), cells[-1].lower().startswith("yes")))
+    if not rows:
+        raise SystemExit("no workloads: give --workloads")
+    target = args.workload or next((w for w, measured in reversed(rows) if measured), rows[-1][0])
+    if target not in [w for w, _ in rows]:
+        raise SystemExit(f"--workload {target} is not one of the case's workloads {[w for w, _ in rows]}")
+    return {"caseId": args.case, "workload": target, "workloads": [w for w, _ in rows],
+            "budget": max(1, min(5, args.budget)), "goalRatio": R_GOAL, "tolerancePct": 0.5,
+            "requireLive": authors in ("live-agent", "handoff"), "continueGaps": bool(args.continue_gaps)}
+
+
 def run_report(api: Any, rid: str) -> tuple[dict[str, Any], dict[str, Any]]:
     r = api.run(rid)
     out = r.get("outputs") or {}
@@ -835,15 +1080,54 @@ def main(argv: list[str] | None = None) -> int:
     how.add_argument("--replay", metavar="RUN_DIR", help="run once, answering every handoff from a finished kbtorch "
                                                          "loop directory (labelled archive, never live)")
     p.add_argument("--public", metavar="KBTORCH", default=str(Path.home() / "project" / "kernelbench-torch"),
-                   help="with --replay: the kbtorch checkout holding cases/<case>/public (the baseline kernel, case.md)")
+                   help="with --replay: the kbtorch checkout holding cases/<case>/public (the baseline kernel, case.md); "
+                        "with --machine: where the case's workload table is read when --workloads is not given")
+    m = p.add_argument_group("machine mode (with --server)")
+    m.add_argument("--machine", metavar="NAME", help="build the machine project and assign it to this WAW Machine")
+    m.add_argument("--env-script", default="", help="the shell script sourced before every command on the machine")
+    m.add_argument("--work-dir", default="", help="the folder runs start in on the machine (default: "
+                                                  "<the machine's work dir>/studio/<run>)")
+    m.add_argument("--timeout", type=int, default=1800, help="the limit of one command on the machine, seconds")
+    m.add_argument("--repo", help="the kbtorch checkout on the machine (absolute)")
+    m.add_argument("--case", help="the kbtorch case id, e.g. add-constant-001")
+    m.add_argument("--workload", help="the target workload (default: the case's largest measured one)")
+    m.add_argument("--workloads", help="every workload of the case, comma-separated (default: case.md's table)")
+    m.add_argument("--budget", type=int, default=3, help="iterations (1-5)")
+    m.add_argument("--continue-gaps", action="store_true", help="a model or prediction gap goes to the gap review")
+    m.add_argument("--launch", action="store_true", help="launch one run and follow it until it ends or waits")
+    m.add_argument("--follow-seconds", type=float, default=6 * 3600, help="with --launch: how long to follow it")
     args = p.parse_args(argv)
     if args.server and not args.store:
         p.error("--server needs --store")
+    if args.machine:
+        if not args.server:
+            p.error("--machine needs --server: machine commands run only from the running server")
+        if args.demo or args.replay:
+            p.error("--machine measures on the machine: not with --demo or --replay")
+        if args.launch and not (args.repo and args.case):
+            p.error("--launch with --machine needs --repo and --case")
     archive = Archive(Path(args.replay), Path(args.public)) if args.replay else None
-    name = args.project or (f"KernelBench B580 replay {archive.case_id}" if archive else "KernelBench B580")
+    name = args.project or (f"KernelBench B580 replay {archive.case_id}" if archive
+                            else f"KernelBench B580 on {args.machine}" if args.machine else "KernelBench B580")
     api = Remote(args.server, args.store) if args.server else Local(Path(args.db).resolve())
-    made = build(api, name, args.live, "archive" if archive else "handoff" if args.handoffs else None)
+    made = build(api, name, args.live, "archive" if archive else "handoff" if args.handoffs else None,
+                 machine=bool(args.machine))
+    if args.machine:
+        made["assignment"] = api.assign(made["definition"], {"machine": args.machine, "envScript": args.env_script,
+                                                             "workDir": args.work_dir,
+                                                             "timeoutSeconds": args.timeout})["assignment"]
     print(json.dumps(made, indent=1))
+    if args.machine and args.launch:
+        case = machine_case(args, made["authors"])
+        rid = api.launch(made["workflow"], {"case": api.input("case", "KbCase", case),
+                                            "repo": api.input("repo", "Text", args.repo)})
+        print(f"run {rid} on {args.machine} ({case['caseId']} {case['workload']}); it stops at the first handoff:")
+        r = drive(api, rid, lambda w: None, limit=args.follow_seconds)
+        r, rep = run_report(api, rid)
+        print(json.dumps({"status": r["status"], "exitReason": r.get("exitReason"), "error": r.get("error"),
+                          "machineCalls": len(api.machine_calls(rid)),
+                          "report": {k: v for k, v in rep.items() if k != "attempts"}}, indent=1))
+        return 0 if r["status"] in ("completed", "partial", "waiting", "running") else 1
     if args.demo or archive:
         fixture = json.loads(FIXTURE.read_text()) if args.demo else None
         case = fixture["case"] if fixture else archive.case()

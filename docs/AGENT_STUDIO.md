@@ -615,6 +615,36 @@ bounds the engine enforces, each a launch field: `budget` (node activations of t
 and `retries` (transient retries of one activation, 0..5, default 2: at most `retries + 1` attempts each).
 `timeBound` is null: no time bound is offered.
 
+## Machines
+
+A workflow can be **assigned to a machine**: one of the server's Machines (the Machines view or
+`[[development.hosts]]`; a bastion cannot be assigned), reached over SSH. The assignment holds the machine, an
+`envScript` (sourced before every command there, e.g. the oneAPI and Python setup), a `workDir` (the folder the run's
+commands start in; default `<the machine's work dir>/studio/<run>`) and `timeoutSeconds` (the limit of one command,
+60..86400, default 1800). In the run view: **Runs → Machine** (Assign / Run here), and **runs on** at launch.
+
+| Route | Body → response |
+|---|---|
+| `GET …/definitions/{def}/machine` | → `{definition, assignment}` (null: this server); needs `read` |
+| `PUT …/definitions/{def}/machine` | `{machine, envScript?, workDir?, timeoutSeconds?}` → the same; needs `edit`; an unknown machine or a bastion is refused (`machine_unknown`) |
+| `DELETE …/definitions/{def}/machine` | → `{definition, assignment: null}` |
+| `GET …/runs/{run}/machine` | → `{run, machine, calls}`: the machine the run runs on and every command and agent turn it ran there, in order |
+
+A launch freezes the assignment into the run (`machine` in `GET …/runs/{run}`; forks keep it), so a later change
+affects later runs only. A launch's own `machine` overrides it: a name, an object `{name, envScript, workDir,
+timeoutSeconds}`, or `null` (this server). On a run with a machine:
+
+- a task that acts on the machine (`machine.Remote`, e.g. the kbench machine tasks) runs its commands there and
+  nowhere else. A run with no machine stops `blocked machine_required`. An unknown or unreachable machine stops it
+  `blocked machine_unavailable`. Nothing falls back to this server. A task attempt may last
+  4 × `timeoutSeconds`;
+- an Agent on the live host agent-CLI provider runs its turn with the machine's own CLI (as of its last probe), over
+  SSH, in the run's folder there, after the env script. The turn limit is the larger of the Model's and the
+  machine's. The CLI is not asked for a read-only sandbox, because the folder is the run's work area. Whether the
+  CLI is logged in on the machine is the machine's affair: a turn that fails is recorded as failed;
+- every command and turn is recorded in `machine_call` (the command, folder, exit status, the tail of its output, the
+  times) and listed under **On machine** in the run view.
+
 ## Export and import
 
 There is one document format, `agent-studio-project@1`, and one set of routes (`compose.py`, table above).
@@ -878,6 +908,55 @@ or attempt was by dry-run or archive authors;
 otherwise `notice` begins with **NOT LIVE** and says why. The `--demo` evidence
 (`tests/fixtures/studio/kbench-fixture.json`) is labelled `fixture` throughout and ends `goal` at iteration 2 with
 `live: false`: it checks the wiring, it is not a B580 result.
+
+### Machine mode: measured on the B580 machine
+
+With `--machine NAME`, the builder makes the **machine project** and assigns it to that machine (see
+[Machines](#machines)). The machine tasks then run kbtorch itself on the machine over SSH, instead of the handoffs
+that report measurements. Every command runs from the kbtorch checkout `repo` (a run input) after the env script,
+with `$repo/src` put in front of the machine's `PYTHONPATH`; whatever the env script set stays after it. The machine
+tasks label their records `b580-run` with `attestedBy: machine:<name>`, and only after the machine reported an Arc
+B580 (else `blocked not_b580`):
+
+```bash
+.venv/bin/python scripts/kbench_studio.py --server auto --store kbench --machine arcs0004 \
+  --env-script /path/on/the/machine/env.sh --live opencode        # or --handoffs, or neither (dry run)
+# the same, and launch one run and follow it
+  … --launch --repo /path/on/the/machine/kernelbench-torch --case add-constant-001 --workload i32_16M
+```
+
+Root: Open → **Probe** (the case, the device, the run directory `<run folder>/kbench-<case>`, the cached device-bw
+table as `00_device.json`, `kbtorch.profile list`, whether unitrace is there) → **Bytes** (an Agent or handoff
+`KbBytes`: the minimum bytes read and written per call, or flops and the peak, with the derivation) → **Projection**
+(`kbtorch.profile t-mem` measures the bandwidth at that read fraction and the latency; t_proj; writes kbtorch's
+`04_projection.json`) → **Baseline** (the baseline copied into the candidate slot; a candidate already there is kept
+as `candidate_before.h`; `runner_baseline.json`, the baseline's counters with `kbtorch.profile collect` into
+`iter0/`, case.md) → Projection gate → the loop → Close → **Final** → Report. The loop:
+
+Design → Seal design → **Implement** → **Build** → Predict → Seal prediction → **Timing** → **Asm check** →
+**Re-diagnosis** → Compare → Stop rules.
+
+- **Implement**: an Agent on the machine writes `public/candidate/kernel.h` through the asm gate. A handoff instead
+  replies with a `KbKernel`: the source, or "" when the file in the slot is final.
+- **Build**: `iterN/kernel.h`, then DumpZEBin and `ocloc disasm` of the case's kernels into `iterN/asm`, the sha256
+  and kbtorch's census. Nothing is timed. A kernel that does not compile stops the run `blocked build_failed`.
+- **Timing**: after the seal. It checks that the slot holds the sealed kernel, then runs
+  `runner --full --check-only --keep-going` (an incorrect version stops the run `blocked candidate_incorrect`) and
+  the paired runner on the target with compression on and off.
+- **Asm check**: an Agent or handoff writes the design_asm_check.
+- **Re-diagnosis**: `kbtorch.profile collect --no-stall --no-asm` into `iterN/`. It gives the DRAM bytes (on and
+  off), kernels per call and, per kernel, the GRF mode, private and spill bytes and the occupancy.
+
+The **Final** step puts the delivered kernel into `best/` and the slot, checks its sha256, and runs the full check
+and the paired runner. Its `verify` begins `MACHINE VERIFY OK` and lists these checks. kbtorch's `steps verify` is
+not run: it checks a kbtorch RUN_DIR (log, result.json) that the Studio replaces with its run record.
+
+A counter the machine does not measure (a group it does not expose, or no unitrace) is left out and named in the
+evidence, never filled in. A judged tier without a measured value is `not-measured`, never a match, and the
+attempt's `counterOutcome` is then `not-measured`.
+
+The report is live only with live or handoff authors (the case's `requireLive` is set for them). A dry-run machine
+project measures on the machine, but its designs are placeholders.
 
 Not modelled: Fast mode's choice of the target among tied workloads (the case names the target), the fix-attempt
 loop and prediction revisions (done on the B580 host before the Timing reply, which reports the attempts), the known

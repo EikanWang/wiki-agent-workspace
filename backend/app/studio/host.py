@@ -103,11 +103,16 @@ class LocalModel:
                 c0 = hc.now()
                 # a provider takes the Toolbox when its `answer` accepts one (a subclass may override it without)
                 if getattr(inst, "uses_request", False):  # a live provider answers the runtime's whole request
+                    from . import machine as machine_mod
+                    # the run's machine (if any): a live agent CLI answers there (`impls.hostcli`)
+                    token = machine_mod.CURRENT.set({"host": self.host, "run": root, "op": hc.op_id, "node": hc.node})
                     try:
                         outcome, values = inst.answer(meta, data, settings, request=request)
                     except impls.RefusedReply as exc:  # not one envelope: refused, and asked again with why
                         state, error = "invalid", f"malformed_reply: {exc}"
                         return {"_refused": str(exc)}
+                    finally:
+                        machine_mod.CURRENT.reset(token)
                 elif getattr(inst, "uses_tools", False) and "toolbox" in inspect.signature(inst.answer).parameters:
                     outcome, values = inst.answer(meta, data, settings, toolbox=box)
                 else:

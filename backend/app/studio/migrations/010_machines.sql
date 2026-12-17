@@ -1,0 +1,5 @@
+-- 010 machines: a workflow's machine assignment (one of WAW's Machines, reached over SSH), the snapshot of it a launch freezes into its run, and the trace of every command a run ran there.
+CREATE TABLE workflow_machine(def_id TEXT PRIMARY KEY REFERENCES definition, machine TEXT NOT NULL, env_script TEXT NOT NULL DEFAULT '', work_dir TEXT NOT NULL DEFAULT '', timeout_seconds INTEGER NOT NULL CHECK(timeout_seconds BETWEEN 60 AND 86400), set_by TEXT NOT NULL, set_seq INTEGER NOT NULL) STRICT;
+ALTER TABLE run_meta ADD COLUMN machine TEXT CHECK(machine IS NULL OR json_valid(machine));
+CREATE TABLE machine_call(call_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, op_id TEXT NOT NULL, node TEXT NOT NULL, label TEXT NOT NULL, machine TEXT NOT NULL, command TEXT NOT NULL, cwd TEXT NOT NULL, rc INTEGER, stdout TEXT NOT NULL DEFAULT '', stderr TEXT NOT NULL DEFAULT '', error TEXT, started_at REAL NOT NULL, ended_at REAL, seq INTEGER NOT NULL) STRICT;
+CREATE INDEX machine_call_run ON machine_call(run_id, seq);

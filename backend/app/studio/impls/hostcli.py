@@ -16,11 +16,17 @@ Nothing here turns live calls on. A call is refused (`live_off`) unless the host
 (`[workflows] live_models`), and (`provider_unavailable`) unless the Model's provider is one this host enables; the
 same is checked when a run is launched (`problems`). It is not a test double: the deterministic test faults never act
 on it.
+
+A run on a machine (`studio.machine`) answers there instead: the CLI the machine has (as of its last probe) runs
+over SSH in the run's folder on the machine, after the run's env script, and is not asked for a read-only sandbox
+(the folder is the run's work area). The turn is recorded in the run's machine trace.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -117,15 +123,36 @@ class HostCliProvider:
         st = {"provider": settings["provider"], "model": str(settings.get("model") or ""),
               "timeoutSeconds": int(settings.get("timeoutSeconds") or 300),
               "maxOutputChars": int(settings.get("maxOutputChars") or 20000)}
+        from .. import machine
+
+        # a run on a machine: the CLI answers there, with the machine's own CLI, in the run's folder on it
+        cur = machine.CURRENT.get()
+        snap = machine.of_run(cur["host"], cur["run"]) if cur else None
+        remote = None
+        if snap is not None:
+            remote = asyncio.run_coroutine_threadsafe(machine.remote_context(ctx, cur["host"], cur["run"], snap),
+                                                      loop).result(300)
+            st["timeoutSeconds"] = max(st["timeoutSeconds"], int(snap.get("timeoutSeconds") or 0))
         model = HostAgentModel(ctx, Path(ctx.settings.state_dir) / "workflow-sandbox")
         # the Studio Toolbox is not offered to a CLI: the request carries no tool
         req = dict(request, tools=[])
-        fut = asyncio.run_coroutine_threadsafe(model.invoke(req, None, profile={"adapter": ADAPTER, "settings": st}), loop)
+        fut = asyncio.run_coroutine_threadsafe(model.invoke(req, None, profile={"adapter": ADAPTER, "settings": st},
+                                                            remote=remote), loop)
+        t0, got, err = time.time(), None, None
         try:
             got = fut.result(st["timeoutSeconds"] + 30)
         except TimeoutError as exc:
             fut.cancel()
-            raise TransientError(f"the model call took longer than {st['timeoutSeconds']} s") from exc
+            err = f"the model call took longer than {st['timeoutSeconds']} s"
+            raise TransientError(err) from exc
+        except Exception as exc:
+            err = str(exc)[:500] or type(exc).__name__
+            raise
+        finally:
+            if remote is not None:
+                text = json.dumps(got, ensure_ascii=False) if got is not None else ""
+                machine.record_turn(cur["host"], cur["run"], cur["op"], cur["node"], snap, remote["cwd"],
+                                    st["provider"], t0, 0 if err is None else None, text, err)
         return envelope(got)
 
 

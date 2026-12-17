@@ -35,7 +35,11 @@ export interface RunView {
   inputs: Record<string, unknown>; state: string; status: string; exitReason?: string | null; error?: string | null; node?: string | null; loop?: string | null; round?: number | null;
   outputs?: { status?: string; outputs?: Record<string, unknown> } | null; invocations?: { run: string; parent: string | null; depth: number; callPath: string | null; status: string; exitReason: string | null; node: string | null; round: number | null; workflow: string }[];
   gate?: Gate | null; waits?: Wait[];
+  /** The machine the run runs on (frozen at launch), null: this server. */
+  machine?: RunMachine | null;
 }
+export interface RunMachine { name: string; envScript: string; workDir: string; timeoutSeconds: number }
+export interface MachineCall { call: string; node: string; label: string; machine: string; command: string; cwd: string; rc: number | null; stdout: string; stderr: string; error: string | null; startedAt: number; endedAt: number | null }
 export interface RunRowS { run: string; revision: string; mode: string; origin: string; status: string }
 export interface Event { cursor: number; run: string; callPath: string | null; seq: number; kind: string; loop: string | null; round: number | null; node: string | null; handler: string | null; attempt: number | null; op: string | null; outcome: string | null; note: string | null }
 export interface Verdict { run: string; rule: string; site: string; seq: number; verdict: string; operands: Record<string, unknown> }

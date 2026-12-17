@@ -41,9 +41,16 @@ FORK_TTL = 600.0
 RETRIES = "$retries"  # run_meta.inputs: the retry limit a launch selected (no port name starts with $)
 
 
-def launch(host: Host, actor: str, body: dict[str, Any]) -> dict[str, Any]:
+def run_machine(meta: Any) -> dict[str, Any] | None:
+    """The machine frozen into a run (a run_meta row), None: this server (or a store not yet at schema 10)."""
+    raw = meta["machine"] if "machine" in meta.keys() else None
+    return json.loads(raw) if raw else None
+
+
+def launch(host: Host, actor: str, body: dict[str, Any], machine: dict[str, Any] | None = None) -> dict[str, Any]:
     """Start a run of one workflow revision with frozen inputs (`inputs`: port → input version). Idempotent by
-    `requestId`: a replay returns the same run, and an interrupted launch is completed under the reserved id."""
+    `requestId`: a replay returns the same run, and an interrupted launch is completed under the reserved id.
+    `machine`: the machine the run runs on (`machine.for_launch`, resolved by the route), frozen into the run."""
     project, rev_id = body.get("project"), body.get("revision")
     mode = body.get("mode", "normal")
     cap = "debug" if mode == "debug" else "run"
@@ -117,8 +124,12 @@ def launch(host: Host, actor: str, body: dict[str, Any]) -> dict[str, Any]:
                        "origin,session_id,state,created_seq,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                        (rid, project, rev_id, rel, mode, actor, budget, canonical(values), plan,
                         body.get("origin", "launch"), body.get("session"), "launching", service.tick(db), time.time()))
+            if machine:
+                db.execute("UPDATE run_meta SET machine=? WHERE run_id=?", (canonical(machine), rid))
             return {"run": rid, "revision": rev_id, "release": rel, "mode": mode}
-        return service.receipt(db, actor, "launch", body.get("requestId"), service.strip_key(body), make)
+        # the machine is resolved from the request (or the assignment) by the route: a replay keeps the first one
+        return service.receipt(db, actor, "launch", body.get("requestId"),
+                               {k: v for k, v in service.strip_key(body).items() if k != "machine"}, make)
     res = host.session.write(reserve)
     start_reserved(host, res["run"])
     return dict(res, status=status_of(host, res["run"]))
@@ -163,6 +174,10 @@ def start_reserved(host: Host, rid: str, mark: bool = True) -> None:
         pinned = {"maxActivations": meta["budget_limit"]}
         if RETRIES in vals:
             pinned["retries"] = vals.pop(RETRIES)
+        if run_machine(meta):  # a step on a machine may run several of its commands
+            from . import machine as machine_mod
+            pinned["attemptTimeoutSeconds"] = int(run_machine(meta).get("timeoutSeconds")
+                                                  or machine_mod.DEFAULT_TIMEOUT) * machine_mod.STEP_COMMANDS
         inputs = host.session.read(lambda db: {n: json.loads(db.execute("SELECT value FROM input_version WHERE ver_id=?",
                                                                        (v,)).fetchone()[0]) for n, v in vals.items()})
         try:
@@ -274,7 +289,8 @@ def get_run(host: Host, actor: str, rid: str) -> dict[str, Any]:
                            "budget": {"limit": meta["budget_limit"], "used": _charged(host, rid)},
                            "inputs": {k: v for k, v in json.loads(meta["inputs"]).items() if k != RETRIES},
                            "retries": json.loads(meta["inputs"]).get(RETRIES, service.DEFAULT_RETRIES),
-                           "state": meta["state"]}
+                           "state": meta["state"],
+                           "machine": run_machine(meta)}
     if root is None:
         return dict(out, status="launching")
     gone = access.hidden_runs(host, actor, meta, tree)

@@ -2265,6 +2265,14 @@ which close with Escape.
 - **Interaction mode** appears beside the **Interact** composer. Only Run Time is available. Design Time is shown but disabled.
 - **Launch** a frozen revision: give each run input as a JSON value, choose `normal` or `debug`, optionally a budget.
   In debug mode add rules, e.g. `[{"id": "b1", "kind": "break", "site": "Loop/Review", "round": 1}]`.
+- **Running on a machine.** In **Runs & history**, open **Machine**, choose one of your Machines (add it in the
+  Machines view first), optionally an env script to source before every command (for example the machine's
+  oneAPI and Python setup), a work folder and a command limit, then **Assign**. Later runs of that workflow run their
+  machine steps and live agent turns on that machine over SSH; **Run here** removes the assignment. At launch,
+  **runs on** picks another machine or this server for one run. If the machine cannot be reached, the run stops
+  blocked (`machine_unavailable`); nothing runs on this server instead. The run shows **on *machine*** and
+  **On machine**: every command and agent turn it ran there, with its exit status and output. See
+  [AGENT_STUDIO.md](AGENT_STUDIO.md#machines).
 - **Following a run.** The run shows its status, events, values and usage. A held run offers **step**,
   **continue** and **stop**. A Wait offers **Approve** / **Refuse** or an answer field; when the Wait expects a
   structured record (for example a KernelBench handoff), the field takes the record as JSON. A reply the Wait does not
@@ -2357,8 +2365,10 @@ Capability packs and a project's source documents are installed by the operator 
   agent you run on the B580 host, to paste the evidence as JSON. With a case's `continueGaps`, a model or prediction
   gap asks you whether to continue, with a hypothesis and its evidence. `--replay RUN_DIR` runs it once on the files
   of a finished kbtorch run directory. The report says `live: false` and **NOT LIVE** whenever any evidence is a
-  fixture, an archive replay or a dry run. See
-  [(AGENT_STUDIO.md#kernelbench-b580-optimization).
+  fixture, an archive replay or a dry run. With `--machine NAME` (and `--env-script`), the project is assigned to
+  that machine instead and those steps run kbtorch there over SSH, labelled `b580-run`; `--launch --repo … --case …
+  --workload …` starts one run and follows it. See
+  [AGENT_STUDIO.md](AGENT_STUDIO.md#kernelbench-b580-optimization).
 
 ## Agents (monitor)
 

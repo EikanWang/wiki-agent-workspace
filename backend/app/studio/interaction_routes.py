@@ -11,7 +11,7 @@ from fastapi import APIRouter, Body, Depends, Request
 from fastapi.responses import JSONResponse
 
 from ..deps import AppContext, require_auth, require_auth_mutating
-from . import interaction, runs
+from . import interaction, machine, runs
 from .routes import _after, _host_actor
 
 router = APIRouter()  # included under /studio by routes.router
@@ -23,7 +23,9 @@ async def send(name: str, request: Request, body: dict[str, Any] = Body(default_
     """Freeze one message ({target, project, revision, port?, message, requestId, correctionOf?}) and launch its run.
     `wait=true` drives it to rest before answering."""
     h, actor = await _host_actor(ctx, name, request)
-    res = await asyncio.to_thread(interaction.send, h, actor, body)
+    on = await asyncio.to_thread(h.session.read, machine.for_launch, ctx, body.get("revision"),
+                                 {k: body[k] for k in ("machine",) if k in body})
+    res = await asyncio.to_thread(interaction.send, h, actor, body, on)
     if wait:
         await runs.drive(h, res["run"])
         await interaction.tick(h)

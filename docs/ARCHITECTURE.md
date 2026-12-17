@@ -172,7 +172,7 @@ backend/app/
                    against the working copy's digest and the Agent identities the preview saw, replayable),
                    quickagent.py (the Designer's ＋ New Agent and its inspector's Apply: a project Agent, its
                    generated Skill and the shared local Model, or the live host-cli Model the author chose, frozen
-                   in one request; marked revision notes, so an author's edits and drafts are never overwritten), release.py (a frozen workflow revision and its pinned components → a NativeRegistry release
+                   in one request; marked revision notes, so an author's edits and drafts are never overwritten), machine.py (a workflow's machine assignment, frozen into a run at launch; machine.Remote runs a task's commands on it over development/targets after its env script and records each in machine_call, blocked when it is missing or unreachable; impls/hostcli runs a live turn with the machine's CLI), release.py (a frozen workflow revision and its pinned components → a NativeRegistry release
                    `studio-<sha12>@1`; agent leaves, tool grants, the local artifact resolver; a Wait descriptor's
                    `deadlineBy` names the Number input (or record field) whose absolute deadline native/runtime.register_wait keeps
                    across Rounds), host.py (one

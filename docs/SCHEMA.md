@@ -1023,7 +1023,7 @@ ledgers side by side:
 - **WAW's schema at Alembic head**, created by `Database.migrate()`, so the reused workflow engine has its `wf_*`
   tables (documented above; the Studio writes only the `wf_*` tables the engine writes). The other WAW tables stay
   empty in a store.
-- **The Studio ledger**: `schema_migration` and migrations `backend/app/studio/migrations/001…009` (STRICT tables,
+- **The Studio ledger**: `schema_migration` and migrations `backend/app/studio/migrations/001…010` (STRICT tables,
   each script pinned by its SHA-256; drift, an unknown object or a foreign `application_id` is refused). The
   tables below are those migrations. `008_sources` rebuilds `definition` (SQLite cannot change a `CHECK`) so that
   its `kind` also accepts `source`; the runner turns foreign-key enforcement off around a rebuild and checks
@@ -1056,7 +1056,7 @@ whole statement and its transaction fail); no Studio code updates or deletes the
 
 | Column | Type | Meaning |
 |---|---|---|
-| `version` | INTEGER PK | Migration number (1…8). |
+| `version` | INTEGER PK | Migration number (1…10). |
 | `name` | TEXT UNIQUE | Script name, e.g. `003_definitions`. |
 | `digest` | TEXT | SHA-256 of the exact script bytes applied. |
 
@@ -1303,6 +1303,7 @@ The Studio facts of a root run or fork (the engine's `wf_runs` row has the same 
 | `state` | TEXT | `launching` (reserved, replayed after a crash) or `started`. |
 | `created_seq` | INTEGER | Clock value. |
 | `created_at` | REAL | Unix time. |
+| `machine` | TEXT (JSON), nullable | The machine the run runs on (`010_machines`), frozen at launch from the workflow's assignment or the launch's `machine`: `{name, envScript, workDir, timeoutSeconds}`. None: this server. A fork keeps its parent's. |
 
 ### `dispatch_record`
 
@@ -1574,3 +1575,41 @@ One message of a Copilot thread: the author's, then the Copilot's answer to it (
 | `proposal_status` | TEXT NULL | `open`, `applied` or `discarded`. |
 | `meta` | TEXT (JSON) | The base working copy of a pending answer, the questions and assumptions of the reply, whether it was ready to design, each attempt's observed provider and model, and what Apply froze. |
 | `created_seq` | INTEGER | Clock value. |
+
+### `workflow_machine`
+
+The machine a workflow is assigned to (`010_machines`; see [AGENT_STUDIO.md](AGENT_STUDIO.md#machines)): one of
+WAW's Machines, reached over SSH. A launch freezes it into `run_meta.machine`; changing it changes later runs only.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `def_id` | TEXT PK FK → `definition` | The workflow definition. |
+| `machine` | TEXT | Machine name in the Machines registry. |
+| `env_script` | TEXT | Shell script sourced (`. <script>`) before every command of the run there; empty: none. |
+| `work_dir` | TEXT | Folder the run's commands and agent turns start in; empty: `<machine work_dir>/studio/<run>`. |
+| `timeout_seconds` | INTEGER | Limit of one command there (60…86400). |
+| `set_by` | TEXT | Principal that set it. |
+| `set_seq` | INTEGER | Clock value. |
+
+### `machine_call`
+
+Every command a run ran on its machine (`010_machines`), in the order it ran: what ran, where, its exit status and
+the tail of its output. Shown with the run (`GET …/runs/{run}/machine`).
+
+| Column | Type | Meaning |
+|---|---|---|
+| `call_id` | TEXT PK | Call id (`mc_…`). |
+| `run_id` | TEXT | Root run. |
+| `op_id` | TEXT | Operation that ran it. |
+| `node` | TEXT | Node path. |
+| `label` | TEXT | What the command is for (`probe`, `baseline`, `build`, `timing`, an agent turn…). |
+| `machine` | TEXT | Machine name. |
+| `command` | TEXT | The shell command (the env script line included). |
+| `cwd` | TEXT | Folder it ran in. |
+| `rc` | INTEGER, nullable | Exit status; none while it runs or when it never started. |
+| `stdout` | TEXT | Last 64 KiB of its standard output. |
+| `stderr` | TEXT | Last 64 KiB of its standard error. |
+| `error` | TEXT, nullable | Why it did not run (`DEV_HOST_UNREACHABLE: …`, a timeout). |
+| `started_at` | REAL | Unix time. |
+| `ended_at` | REAL, nullable | Unix time. |
+| `seq` | INTEGER | Clock value. |

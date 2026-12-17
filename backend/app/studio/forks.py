@@ -399,6 +399,8 @@ def launch(host: Host, actor: str, rid: str, body: dict[str, Any]) -> dict[str, 
                        "origin,session_id,state,created_seq,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                        (child, meta["project_id"], root_rev, rel, "normal", actor,
                         meta["budget_limit"], meta["inputs"], None, "fork", None, "launching", service.tick(db), time.time()))
+            if runs.run_machine(meta):  # a fork runs where its parent ran
+                db.execute("UPDATE run_meta SET machine=? WHERE run_id=?", (meta["machine"], child))
             db.execute("INSERT INTO branch_origin(child_run,parent_run,boundary_id,parent_digest,overrides,override_digest,"
                        "launch_key,created_seq) VALUES(?,?,?,?,?,?,?,?)",
                        (child, rid, b["boundary_id"], b["digest"], canonical(ov), digest_of(ov), key or tok,

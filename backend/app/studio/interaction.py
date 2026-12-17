@@ -121,8 +121,9 @@ def _message_value(db, actor: str, project: str, msg: Any, t: dict[str, Any]) ->
     return value
 
 
-def send(host: Any, actor: str, body: dict[str, Any]) -> dict[str, Any]:
-    """Freeze one message for the selected Run Time target and launch its run (idempotent by `requestId`)."""
+def send(host: Any, actor: str, body: dict[str, Any], machine: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Freeze one message for the selected Run Time target and launch its run (idempotent by `requestId`) on
+    `machine` (the workflow's assignment, resolved by the route; None: this server)."""
     target = body.get("target")
     if target not in TARGETS:
         raise bad("target is runtime or design (it is never inferred from the text)", location="target")
@@ -162,7 +163,7 @@ def send(host: Any, actor: str, body: dict[str, Any]) -> dict[str, Any]:
     inputs[port] = msg["inputVersion"]
     launch = {"project": project, "requestId": key, "revision": rev, "inputs": inputs,
               "mode": body.get("mode", "normal"), **{k: body[k] for k in ("plan", "budget") if k in body}}
-    res = runs.launch(host, actor, launch)
+    res = runs.launch(host, actor, launch, machine)
 
     def turn(db):
         if not db.execute("SELECT 1 FROM turn WHERE run_id=? AND kind='message' AND ver_id=?",

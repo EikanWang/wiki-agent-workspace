@@ -24,7 +24,7 @@ from ..deps import AppContext, require_auth, require_auth_mutating
 from ..errors import ApiError
 from ..workflows.routes import _spawn
 from . import host as hostmod
-from . import access, copilot, debug, forks, observations, quickagent, release, runs, service, store
+from . import access, copilot, debug, forks, machine, observations, quickagent, release, runs, service, store
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/studio")
@@ -520,6 +520,29 @@ def definition_view(name: str, def_id: str, request: Request, revision: int | No
     return h.session.read(service.definition_view, _actor(request, h), def_id, revision)
 
 
+@router.get("/stores/{name}/definitions/{def_id}/machine")
+def get_machine(name: str, def_id: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    """The machine the workflow is assigned to (its runs run there over SSH), or none."""
+    h = _host(ctx, name)
+    return h.session.read(machine.get_assignment, _actor(request, h), def_id)
+
+
+@router.put("/stores/{name}/definitions/{def_id}/machine")
+def put_machine(name: str, def_id: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+                ctx: AppContext = Depends(require_auth_mutating)):
+    """Assign the workflow to a machine of the Machines view ({machine, envScript?, workDir?, timeoutSeconds?})."""
+    h = _host(ctx, name)
+    body = dict(body, machine=machine.check_name(ctx, body.get("machine")))
+    return h.session.write(machine.set_assignment, _actor(request, h), def_id, body)
+
+
+@router.delete("/stores/{name}/definitions/{def_id}/machine")
+def delete_machine(name: str, def_id: str, request: Request, ctx: AppContext = Depends(require_auth_mutating)):
+    """Run the workflow on this server again (later launches; a run keeps the machine it was launched with)."""
+    h = _host(ctx, name)
+    return h.session.write(machine.clear_assignment, _actor(request, h), def_id)
+
+
 @router.post("/stores/{name}/definitions/{def_id}/archive")
 def archive(name: str, def_id: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
             ctx: AppContext = Depends(require_auth_mutating)):
@@ -563,7 +586,8 @@ async def launch(name: str, request: Request, body: dict[str, Any] = Body(defaul
     """Launch a frozen workflow revision on frozen input versions (`requestId` makes it idempotent). `wait=true`
     drives it to rest before answering (it waits, is held at a gate or ends)."""
     h, actor = await _host_actor(ctx, name, request)
-    res = await asyncio.to_thread(runs.launch, h, actor, body)
+    on = await asyncio.to_thread(h.session.read, machine.for_launch, ctx, body.get("revision"), body)
+    res = await asyncio.to_thread(runs.launch, h, actor, body, on)
     if wait:
         await runs.drive(h, res["run"])
     else:
@@ -575,6 +599,15 @@ async def launch(name: str, request: Request, body: dict[str, Any] = Body(defaul
 def get_run(name: str, rid: str, request: Request, ctx: AppContext = Depends(require_auth)):
     h = _host(ctx, name)
     return runs.get_run(h, _actor(request, h), rid)
+
+
+@router.get("/stores/{name}/runs/{rid}/machine")
+def run_machine(name: str, rid: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    """The machine a run runs on and every command (and agent turn) it ran there, in order."""
+    h = _host(ctx, name)
+    meta = runs.meta_row(h, _actor(request, h), rid)
+    return {"run": rid, "machine": runs.run_machine(meta),
+            "calls": machine.calls(h, rid)}
 
 
 @router.get("/stores/{name}/runs/{rid}/events")

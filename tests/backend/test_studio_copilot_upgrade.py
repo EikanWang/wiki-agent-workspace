@@ -18,8 +18,13 @@ TWO = "two checks must both pass; on a failure the problems are returned (no ret
 def _dump(path):
     db = sqlite3.connect(path)
     have = [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'copilot_*' "
-                                     "AND name NOT GLOB 'sqlite_*' AND name != 'schema_migration'")]
-    out = {t: sorted(map(repr, db.execute(f'SELECT * FROM "{t}"').fetchall())) for t in have}
+                                     "AND name NOT GLOB 'sqlite_*' AND name != 'schema_migration' "
+                                     "AND name NOT IN ('workflow_machine', 'machine_call')")]
+    out = {}
+    for t in have:  # without what 010_machines adds (run_meta.machine: NULL for the runs before it)
+        cols = [c[1] for c in db.execute(f'PRAGMA table_info("{t}")') if (t, c[1]) != ("run_meta", "machine")]
+        names = ",".join(f'"{c}"' for c in cols)
+        out[t] = sorted(map(repr, db.execute(f'SELECT {names} FROM "{t}"').fetchall()))
     db.close()
     return out
 
@@ -66,10 +71,11 @@ def test_a_store_of_schema_8_upgrades_to_9_keeping_everything(tmp_path, monkeypa
     # this build opens it only once it is initialized (the step an upgrade needs; nothing is lost without it)
     with pytest.raises(store.Invalid, match="migration required"):
         store.status(path)
-    assert store.initialize(path)["schema"] == 9
-    assert store.initialize(path)["schema"] == 9  # idempotent
+    assert store.initialize(path)["schema"] == 10
+    assert store.initialize(path)["schema"] == 10  # idempotent
     assert _dump(path) == before
     db = sqlite3.connect(path)
+    assert db.execute("SELECT count(*) FROM run_meta WHERE machine IS NOT NULL").fetchone()[0] == 0
     assert db.execute("PRAGMA foreign_key_check").fetchall() == []
     assert db.execute("SELECT count(*) FROM copilot_thread").fetchone()[0] == 0
     db.close()

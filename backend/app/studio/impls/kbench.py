@@ -348,7 +348,8 @@ def tier_result(t: dict[str, Any], counters: dict[str, float], call_bytes: float
         judged = not call_bytes or max([t["high"], *vals]) >= TRAFFIC_SHARE * call_bytes
     else:
         ok = all(t["low"] <= v <= t["high"] for v in vals)
-    verdict = ("match" if ok else "mismatch") if judged else ("recorded" if vals else "not-measured")
+    # a tier without a measured value is not judged a match: the machine did not measure it
+    verdict = ("not-measured" if not vals else ("match" if ok else "mismatch") if judged else "recorded")
     return {"counter": t["counter"], "group": t["group"], "low": t["low"], "high": t["high"], "measured": vals,
             "judged": judged, "verdict": verdict}
 
@@ -368,7 +369,9 @@ def compare(desc: dict[str, Any]):
         correct = set(c["workloads"]) <= checked and all(k["correct"] for k in t["checks"])
         call_bytes = sum(v for x in sp["tiers"] if x["group"] == "traffic" for v in measured_values(g["counters"], x["counter"]))
         tiers = [tier_result(x, g["counters"], call_bytes) for x in sp["tiers"]]
-        counters = "mismatch" if any(x["verdict"] == "mismatch" for x in tiers) else "match"
+        counters = ("mismatch" if any(x["verdict"] == "mismatch" for x in tiers)
+                    else "not-measured" if any(x["judged"] and x["verdict"] == "not-measured" for x in tiers)
+                    else "match")
         asm = asm_verdict(g["designAsm"])
         outcome = ("incorrect" if not correct else "counter-mismatch" if counters == "mismatch"
                    else "asm-mismatch" if asm == "implementation-gap" else "time-mismatch" if time != "in-range"
