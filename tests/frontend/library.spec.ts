@@ -45,9 +45,11 @@ async function open(page: Page): Promise<{ call: Call; errs: string[] }> {
 const binding = async (call: Call, wf: string, revision: number) => (await call("GET", `/skill-packages/bound?host=local&workflow=${wf}&revision=${revision}&path=${SITE}`)).body.binding;
 const revision = (page: Page, ref: string) => page.locator(`[data-testid="lib-revision"][data-ref="${ref}"]`);
 const callers = (rev: Locator) => rev.locator("tr", { hasText: "Callers" }).first().getByTestId("lib-caller");
-/** The workflows of the head callers of a revision (waits until the list is the expected one). */
+/** The workflows of the head callers of a revision (waits until the list is the expected one). Only this spec's
+ * workflows count: other specs on the same server leave theirs (native.spec.ts's profile-analysis calls SKILL too). */
 const expectCallers = (rev: Locator, workflows: string[]) =>
-  expect.poll(() => callers(rev).evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.workflow))).toEqual(workflows);
+  expect.poll(() => callers(rev).evaluateAll((els, own) => els.map((e) => (e as HTMLElement).dataset.workflow).filter((w) => own.includes(w ?? "")), [PROBE, COPY, FORK]))
+    .toEqual(workflows);
 const item = (page: Page, kind: string, id: string) => page.locator(`[data-testid="lib-item"][data-kind="${kind}"][data-id="${id}"]`);
 
 /** A draft forked from the bound Skill of the probe with one more instruction, saved (and checked when asked). */

@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { blankProject, catalog, create, freeze, latest, login } from "./agentstudio_helpers";
 
+test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
+
 test("Agent Studio sources: a Source points at a local folder, a source Tool pins it and its test reads a file live", async ({ page }) => {
   const dir = mkdtempSync(join(tmpdir(), "as-source-"));
   mkdirSync(join(dir, "guide"));

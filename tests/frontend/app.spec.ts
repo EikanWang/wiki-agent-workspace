@@ -225,7 +225,8 @@ test("B5: both discussions use the document default session; header shows provid
   await expect(page.getByTestId("session-area")).toContainText("#");
   // reply in the second thread uses the same session, visible on each message
   await ensureThreadList(page);
-  await page.getByTestId("thread-item").nth(1).click();
+  // A3's second discussion: other specs on the same server leave their discussions of this guide too
+  await page.getByTestId("thread-item").filter({ hasText: "Second question" }).first().click();
   await page.getByTestId("reply-input").fill("follow-up");
   await page.getByTestId("reply-send").click();
   await expect(page.locator('[data-testid="message-agent"][data-status="completed"]').last()).toContainText("echo: follow-up", { timeout: 20000 });
@@ -729,9 +730,9 @@ test("Recent work lists documents newest first and restores document, position a
   await page.getByTestId("selection-question").fill("Recent work e2e: a discussion to restore");
   await page.getByTestId("selection-send").click();
   await expect(page.locator('[data-testid="message-agent"][data-status="completed"]').last()).toContainText("a discussion to restore", { timeout: 20000 });
-  // open the first discussion so it becomes the "active" one, and scroll a bit
+  // open that discussion so it becomes the "active" one, and scroll a bit
   await ensureThreadList(page);
-  await page.getByTestId("thread-item").first().click();
+  await page.getByTestId("thread-item").filter({ hasText: "Recent work e2e" }).first().click();
   const quote = await page.getByTestId("thread-quote").textContent();
   await page.locator(".reader-body").evaluate((el) => { el.scrollTop = 40; });
   await page.waitForTimeout(1300); // reading position saves after 1 s idle
@@ -978,7 +979,8 @@ test("selection popover offers Copy; the model of a session can be switched from
   if ((await page.getByTestId("panel-expand").count()) > 0) await page.getByTestId("panel-expand").click();
   await page.getByTestId("mode-individual").click();
   await ensureThreadList(page);
-  await page.getByTestId("thread-item").first().click();
+  // the Recent work test's discussion (one of a team, left by another spec on this server, has no model to switch)
+  await page.getByTestId("thread-item").filter({ hasText: "Recent work e2e" }).first().click();
   const select = page.getByTestId("model-select");
   await expect(select).toBeVisible();
   await select.selectOption("fake/beta");
@@ -1617,6 +1619,7 @@ test("document tabs: open several, switch, close (× / middle-click), unsaved-ed
     await expect(tabs).toHaveCount(2);
     // closing the last tab shows the start page, and it stays closed after a reload
     await tab("other/guide.md").click({ button: "middle" });
+    await expect(tabs).toHaveCount(1); // the strip re-renders: a × clicked meanwhile may miss
     await tab("docs/guide.md").getByTestId("doc-tab-close").click();
     await expect(tabs).toHaveCount(0);
     await expect(page.getByText("Open a Markdown file")).toBeVisible();
@@ -2724,6 +2727,7 @@ test("PR Review: the folded conversation stays folded after a reload (kept for t
 });
 
 test("GitHub PR tab: overview, files, choose the wiki once, ask about the PR and about selected diff lines", async ({ page }) => {
+  await page.request.post("/e2e/forget-pr", { data: { repo: "pytorch/pytorch", number: 101 } }); // review_workspace.spec.ts discusses #101 too
   await ensureGithubSignIn(page);
   await page.goto("/");
   await page.getByTestId("login-github").click();
@@ -2737,7 +2741,8 @@ test("GitHub PR tab: overview, files, choose the wiki once, ask about the PR and
   await expect(page.getByTestId("pr-title")).toContainText("[xpu] Fix the lazy Level Zero stub");
   await expect(page.getByTestId("pr-description")).toContainText("This PR fixes the lazy stub.");
   // no discussion page yet: no empty discussions column, the PR takes the width up to the right edge
-  if ((await page.getByTestId("discussion-panel").count()) === 0) {
+  // (review_workspace.spec.ts on the same server leaves a discussion page of #101: then the panel is open or folded)
+  if ((await page.getByTestId("discussion-panel").count()) === 0 && (await page.getByTestId("panel-expand").count()) === 0) {
     await expect(page.getByTestId("layout")).toHaveClass(/no-panel/);
     const vw = page.viewportSize()!.width;
     const right = await page.getByTestId("pr-title").evaluate((el) => el.closest(".center")!.getBoundingClientRect().right);
@@ -4300,7 +4305,7 @@ test("PR Development: new branch workspace, the web editor and the VS Code optio
   await page.reload();
   await expect(page.getByTestId("dev-view")).toBeVisible({ timeout: 15000 });
   await page.getByTestId("dev-editor-stop").click();
-  await expect(page.getByTestId("dev-editor-start")).toBeVisible();
+  await expect(page.getByTestId("dev-editor-start")).toBeVisible({ timeout: 15000 }); // stopping code-server is a server round-trip
   await page.getByTestId("dev-editor-kind").selectOption("web");
   await expect(page.getByTestId("webide")).toBeVisible();
   await expect(page.locator('[data-testid="webide-tab"][data-path="lib.py"]')).toBeVisible(); // open tabs are remembered
@@ -6590,6 +6595,8 @@ test("chat: a side question about a selected part of an answer is answered on th
   await login(page);
   const out = path.join(workspaceDir(), "side-notes", "guards.md");
   try {
+    // the Wiki list: on a busy server the Benchmarks test's layout (Machines) may be saved after this test's reset
+    if ((await page.getByTestId("activity-files").getAttribute("aria-pressed")) !== "true") await page.getByTestId("activity-files").click();
     const root = page.getByTestId("tree-root").first();
     await root.locator(".tree-root").hover();
     await page.getByTestId("tree-chats-root").click();

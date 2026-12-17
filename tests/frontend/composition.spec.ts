@@ -689,7 +689,7 @@ test("a Task switches to round-cycle@1: route repair, keep as draft; a full repa
   await sw.getByTestId("cmp-switch-preview").click();
   res = sw.getByTestId("cmp-switch-result");
   const next = res.getByTestId("cmp-repair-next-completed");
-  expect(await next.locator("option").evaluateAll((os) => os.map((o) => (o as HTMLOptionElement).value))).toEqual(["", "node:build", "repeat:build", "repeat:check", "exit:accepted", "exit:budget_exhausted"]);
+  await expect.poll(() => next.locator("option").evaluateAll((os) => os.map((o) => (o as HTMLOptionElement).value))).toEqual(["", "node:build", "repeat:build", "repeat:check", "exit:accepted", "exit:budget_exhausted"]);
   await expect(res.getByTestId("cmp-dependencies")).toHaveAttribute("data-to", "copy-child@1");
   await expect(res.getByTestId("cmp-preview-hierarchy")).toContainText("copy-child@1");
   await next.selectOption("exit:accepted");

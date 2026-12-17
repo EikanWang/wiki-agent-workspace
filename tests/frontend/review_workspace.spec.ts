@@ -3,7 +3,10 @@
  * state, focus mode that puts back what was open, and the same on a phone. The PR's own pages are not tested here. */
 import { expect, test, type Page } from "@playwright/test";
 
-test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
+test.beforeEach(async ({ request }) => {
+  await request.post("/e2e/reset-ui-state");
+  await request.post("/e2e/forget-pr", { data: { repo: "pytorch/pytorch", number: 101 } }); // app.spec.ts discusses #101 too
+});
 
 async function signInWithGithub(page: Page, badge = "4") {
   await page.goto("/");
@@ -11,7 +14,7 @@ async function signInWithGithub(page: Page, badge = "4") {
   if (opts.github_setup) {
     // first time: the app manifest flow against the fake GitHub signs in; sign out to land on the normal login
     await page.getByTestId("login-github").click();
-    await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
+    await expect(page.getByTestId("account-menu")).toBeVisible({ timeout: 15000 }); // also the first test on a phone
     await page.getByTestId("account-menu").click();
     await page.getByTestId("sign-out").click();
     await expect(page.getByTestId("login-github")).toHaveAttribute("href", "/api/v1/auth/github/start");

@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { type APIResponse, expect, type Page, test } from "@playwright/test";
 import { blankProject, login, openStudio } from "./agentstudio_helpers";
 
 test("Settings removes the selected project before its workspace and returns to the default", async ({ page, request }) => {
@@ -30,9 +30,14 @@ test("Settings removes the selected project before its workspace and returns to 
  * store list shows only the stores whose names start with `name` (all writes use the real routes). */
 async function isolate(page: Page, name: string, hidden: Set<string> = new Set()) {
   await page.context().route("**/studio/stores", async (route) => {
-    const response = await route.fetch();
-    const { stores } = await response.json();
-    const mine = (stores as { name: string }[]).filter((s) => s.name.startsWith(name) && s.name !== name && !hidden.has(s.name));
+    let response: APIResponse, stores: { name: string }[];
+    try {
+      response = await route.fetch();
+      ({ stores } = await response.json());
+    } catch {
+      return; // the test ended while the page was still loading the list: nothing to answer
+    }
+    const mine = stores.filter((s) => s.name.startsWith(name) && s.name !== name && !hidden.has(s.name));
     const isolated = stores.find((s: { name: string }) => s.name === name) ?? { name, exists: false, ready: false };
     await route.fulfill({ response, json: { default: name, stores: [{ ...isolated, default: true }, ...mine] } });
   });

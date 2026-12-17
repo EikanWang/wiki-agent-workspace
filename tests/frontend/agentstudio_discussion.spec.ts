@@ -14,6 +14,10 @@ import { type Call, components, login, newStore, op, selectNode } from "./agents
 
 test.use({ viewport: { width: 1600, height: 1100 } });
 test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
+// the fake agents' queued answers a test did not use would answer the next spec's turns on this server
+test.afterEach(async ({ request }) => {
+  for (const q of ["", "?provider=codex"]) await request.post(`/e2e/agent-replies${q}`, { data: [], maxRetries: 2 });
+});
 
 const WIKI = "I want to ask questions about our wiki. Show me where the answer came from. If the documents disagree, tell me. Have somebody double-check the facts and the wording before I see it.";
 const block = (x: unknown) => "```json\n" + JSON.stringify(x) + "\n```";
