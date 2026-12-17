@@ -10,7 +10,11 @@ A WAW_TEST_TOKEN starting with "revoked" makes `run` fail like a provider reject
 with "quota" in the file $FAKE_KEY_TARGET (the key a background service reads, see fake-key-switch).
 Scripted structured output: review_object.json (state dir) is an agent review's waw-review object (its "comments"
 come from the diff as usual unless it has its own); handoff.json is appended as a waw-handoff block to turns asked for a handoff;
-opencode_replies.json (a JSON list of strings) gives the answers of the next turns, one each, in order.
+opencode_replies.json (a JSON list of strings) gives the answers of the next turns, one each, in order. An entry may
+also be an object: {"text": "...", "sleep": N} answers after N seconds, {"fail": "msg"} fails the turn with msg,
+{"echoPrompt": true} answers with the whole prompt (prefixed by "text", if any) so a test can see what the agent saw;
+{"expectPrompt": [...], "rejectPrompt": [...]} fails the turn unless the prompt holds every expected text and none of
+the rejected ones (the failure names them).
 """
 import json
 import os
@@ -404,6 +408,21 @@ def main(argv):
         if replies:
             text = replies.pop(0)
             queued.write_text(json.dumps(replies))
+            if isinstance(text, dict):
+                spec = text
+                if spec.get("sleep"):
+                    emit({"type": "text", "sessionID": session, "part": {"id": "prt_0", "type": "text", "text": "working..."}})
+                    time.sleep(float(spec["sleep"]))
+                missing = [s for s in spec.get("expectPrompt") or [] if s not in prompt]
+                present = [s for s in spec.get("rejectPrompt") or [] if s in prompt]
+                fail = spec.get("fail") or (missing and f"fake opencode: the prompt lacks {missing}") \
+                    or (present and f"fake opencode: the prompt holds {present}")
+                if fail:
+                    emit({"type": "error", "sessionID": session, "error": {"name": "UnknownError", "data": {"message": fail}}})
+                    return 1
+                text = spec.get("text", "")
+                if spec.get("echoPrompt"):
+                    text = (text + "\n\n" if text else "") + prompt
     part = {"id": "prt_1", "type": "text", "text": text}
     if (STATE / "assistant_message.json").exists():
         part["messageID"] = "msg_reported"
