@@ -245,7 +245,10 @@ def node_paths(d: dict[str, Any]) -> set[str]:
 
 def _xy(v: Any) -> dict[str, float]:
     ok = isinstance(v, dict) and all(isinstance(v.get(k), (int, float)) and not isinstance(v.get(k), bool) for k in ("x", "y"))
-    return {"x": float(v["x"]), "y": float(v["y"])} if ok else {}
+    if not ok:
+        return {}
+    sizes = {k: v[k] for k in ("w", "h", "openW", "openH") if type(v.get(k)) is int and 1 <= v[k] <= 8192}
+    return {"x": float(v["x"]), "y": float(v["y"]), **sizes}
 
 
 def clean_layout(wf_id: str, layout: dict[str, Any], d: dict[str, Any]) -> dict[str, Any]:

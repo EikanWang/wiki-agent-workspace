@@ -453,7 +453,10 @@ function renameNode(def0: WDef, layout: NLayout, path: string, to: string): { de
   }
   if (loop) for (const s of Object.values(nodeAt(def, loop)?.slots ?? {})) if (isObj(s?.feedback) && has(s.feedback, id)) rekey(s.feedback, id, to);
   const np = join(loop, to);
-  return { def, path: np, layout: { ...layout, nodes: Object.fromEntries(Object.entries(layout.nodes ?? {}).map(([k, v]) => [rePath(k, path, np), v])) } };
+  const renamed = (nodes: NLayout["nodes"]) => Object.fromEntries(Object.entries(nodes ?? {}).map(([k, v]) => [rePath(k, path, np), v]));
+  const focus = layout.focus && { ...layout.focus, nodes: renamed(layout.focus.nodes),
+    open: layout.focus.open?.map((k) => rePath(k, path, np)), calls: layout.focus.calls?.map((k) => rePath(k, path, np)) };
+  return { def, path: np, layout: { ...layout, nodes: renamed(layout.nodes), focus } };
 }
 /** Rename a data id in its record and in every port, slot, feedback, publication and case that names it. */
 function renameData(def0: WDef, layout: NLayout, key: string, to: string): { def: WDef; layout: NLayout; key: string } | { error: string } {
@@ -468,7 +471,10 @@ function renameData(def0: WDef, layout: NLayout, key: string, to: string): { def
   eachData(def, (x, _r, set) => { if (x === id) set(to); });
   const dl = { ...(layout.data ?? {}) };
   if (has(dl, id)) { dl[to] = dl[id]; delete dl[id]; }
-  return { def, key: join(scope, to), layout: { ...layout, data: dl } };
+  const focus = layout.focus && clone(layout.focus);
+  if (focus?.data && has(focus.data, id)) { focus.data[to] = focus.data[id]; delete focus.data[id]; }
+  if (focus?.shown) focus.shown = focus.shown.map((k) => k === id ? to : k);
+  return { def, key: join(scope, to), layout: { ...layout, data: dl, focus } };
 }
 /** Bind an input port (or a Loop slot's initial value) to a data node; refused when the declared types differ or the
     data node belongs to a Loop the consumer is outside of. */
@@ -649,6 +655,24 @@ type Mode = "focus" | "combined" | "data" | "control";
 const MODES: Record<Mode, string> = { focus: "Main flow", combined: "Combined", data: "Data", control: "Control" };
 const modeOf = (l: NLayout): Mode => (l.view?.mode === "focus" || l.view?.mode === "data" || l.view?.mode === "control" ? l.view.mode : "combined");
 interface Box { x: number; y: number; w: number; h: number }
+type Size = Pick<Box, "w" | "h">;
+const dimension = (n: number | undefined, fallback: number) => Number.isFinite(n) ? Math.min(8192, Math.round(n!)) : fallback;
+function resizeLayout(layout: NLayout, geo: Geo, key: string, size?: Size): NLayout {
+  const data = key.startsWith("data:"), path = data ? key.slice(5) : key;
+  const box = data ? geo.dat[path] : geo.op[path];
+  if (!box) return layout;
+  const layer = geo.fold.on ? layout.focus ?? {} : layout;
+  const field = data ? "data" : "nodes", id = data ? leaf(path) : path;
+  const pos: NonNullable<NLayout["nodes"]>[string] = { ...layer[field]?.[id], x: box.x, y: box.y };
+  const open = !data && geo.ents.some((e) => e.path === path && e.node.kind === "loop") && !geo.fold.shut.has(path);
+  const w = open ? "openW" : "w", h = open ? "openH" : "h";
+  if (size) {
+    pos[w] = Math.max(data ? 112 : 140, dimension(size.w, box.w));
+    pos[h] = Math.max(data ? DH : HEAD + 8, dimension(size.h, box.h));
+  } else { delete pos[w]; delete pos[h]; }
+  const positions = { ...layer[field], [id]: pos };
+  return geo.fold.on ? { ...layout, focus: { ...layout.focus, [field]: positions } } : { ...layout, [field]: positions };
+}
 /** What the Focus view folds: Loops drawn as one node (`shut`), nodes drawn without their data ports (`compact`), the
     data each node reads or writes (`touch`), and the data nodes shown. Empty outside Focus. */
 interface Fold { on: boolean; shut: Set<string>; compact: Set<string>; touch: Map<string, Set<string>>; shown: Set<string>; hidden: { nodes: number; data: number } }
@@ -708,7 +732,8 @@ function geometry(def: WDef, reg: NRegistry, layout: NLayout, mode: Mode, values
   const folded = new Map<string, DRef>();
   if (mode === "control") for (const d of data) { const p = producer.get(d.id); if (p && (p.what === "output" || p.what === "result") && layout.data?.[d.id]?.folded !== false) folded.set(d.id, p); }
   const gone = (d: DataEnt) => folded.has(d.id) || (on && !shown.has(d.id));
-  const dh = (d: DataEnt) => DH + (values ? 14 : 0) + (layout.data?.[d.id]?.folded === false ? fieldsOf(reg, d.rec.type).length * 14 : 0) + (layout.data?.[d.id]?.pinned ?? []).length * 14;
+  const dw = (d: DataEnt) => Math.max(112, dimension(posD(d.id)?.w, DW));
+  const dh = (d: DataEnt) => Math.max(dimension(posD(d.id)?.h, 0), DH + (values ? 14 : 0) + (layout.data?.[d.id]?.folded === false ? fieldsOf(reg, d.rec.type).length * 14 : 0) + (layout.data?.[d.id]?.pinned ?? []).length * 14);
   const inner = (e: { path: string; node: NNode }) => (e.node.kind !== "workflowAgent" ? 0 : 1 + (callExpanded(layout, e.path) ? callChildNodes(e.node, reg.source)?.length ?? 0 : 0));
   const rowsOf = Object.fromEntries(ents.map((e) => [e.path, inner(e)]));
   const nh = (p: string) => HEAD + ROW * portRows(fold, ports, p) + 8 + ROW * (on ? focusRows(fold, p, nodeAt(def, p)?.kind === "loop") : [...folded.values()].filter((r) => r.node === p).length) + ROW * (rowsOf[p] ?? 0);
@@ -735,14 +760,16 @@ function geometry(def: WDef, reg: NRegistry, layout: NLayout, mode: Mode, values
         let b: Box;
         if (e.node.kind === "loop" && !shut.has(e.path)) {
           const own = made(e.path, ["slot current", "iteration"]).concat(data.filter((d) => d.scope === e.path && !producer.has(d.id) && !gone(d)));
-          own.forEach((d, i) => { autoDat[d.id] = { x: x + PADL + i * (DW + 14), y: y + PADT }; });
+          let offset = 0;
+          for (const d of own) { autoDat[d.id] = { x: x + PADL + offset, y: y + PADT }; offset += dw(d) + 14; }
           const top = y + PADT + (own.length ? Math.max(...own.map(dh)) + 44 : 30);
           const inner = lay(e.path, x + PADL, top);
-          b = { x, y, w: Math.max(inner.w, own.length * (DW + 14) - 14, 200) + PADL + PADR, h: Math.max(top - y + inner.h + 16, nh(e.path) + 20) };
-        } else b = { x, y, w: NW, h: nh(e.path) };
+          b = { x, y, w: Math.max(dimension(posN[e.path]?.openW, 0), Math.max(inner.w, offset - 14, 200) + PADL + PADR), h: Math.max(dimension(posN[e.path]?.openH, 0), top - y + inner.h + 16, nh(e.path) + 20) };
+        } else b = { x, y, w: Math.max(140, dimension(posN[e.path]?.w, NW)), h: Math.max(nh(e.path), dimension(posN[e.path]?.h, 0)) };
         autoOp[e.path] = b;
-        y = stack(made(e.path, ["output", "result"]), b.x + 24, b.y + b.h + 14) + 26;
-        w = Math.max(w, b.w);
+        const outputs = made(e.path, ["output", "result"]);
+        y = stack(outputs, b.x + 24, b.y + b.h + 14) + 26;
+        w = Math.max(w, b.w, ...outputs.map((d) => dw(d) + 24));
       }
       bottom = Math.max(bottom, y);
       x += w + GAP;
@@ -751,22 +778,23 @@ function geometry(def: WDef, reg: NRegistry, layout: NLayout, mode: Mode, values
   };
   const orphans = data.filter((d) => d.scope === "" && !producer.has(d.id) && !gone(d));
   stack(orphans, 20, 24);
-  lay("", orphans.length ? 20 + DW + GAP : 20, 24);
+  lay("", orphans.length ? 20 + Math.max(...orphans.map(dw)) + GAP : 20, 24);
   const op: Record<string, Box> = {}, dat: Record<string, Box> = {};
   for (const d of data) {
     if (gone(d)) continue;
     const l = posD(d.id), a = autoDat[d.id] ?? { x: 20, y: 24 };
-    dat[d.key] = { x: typeof l?.x === "number" ? l.x : a.x, y: typeof l?.y === "number" ? l.y : a.y, w: DW, h: dh(d) };
+    dat[d.key] = { x: typeof l?.x === "number" ? l.x : a.x, y: typeof l?.y === "number" ? l.y : a.y, w: dw(d), h: dh(d) };
   }
-  for (const e of ents) if (e.node.kind !== "loop" || shut.has(e.path)) op[e.path] = { ...autoOp[e.path], ...(posN[e.path] ?? {}) };
+  const placed = (p: string, b: Box) => ({ ...b, x: posN[p]?.x ?? b.x, y: posN[p]?.y ?? b.y });
+  for (const e of ents) if (e.node.kind !== "loop" || shut.has(e.path)) op[e.path] = placed(e.path, autoOp[e.path]);
   // a Loop is drawn around its body: deepest first
   for (const e of ents.filter((x) => x.node.kind === "loop" && !shut.has(x.path)).sort((a, b) => b.path.length - a.path.length)) {
     const kids = [...ents.filter((x) => x.loop === e.path).map((x) => op[x.path]), ...data.filter((d) => d.scope === e.path && dat[d.key]).map((d) => dat[d.key])].filter(Boolean);
     const a = autoOp[e.path] ?? { x: 20, y: 24, w: 320, h: 150 };
-    if (kids.length === 0) { op[e.path] = { ...a, ...(posN[e.path] ?? {}) }; continue; }
+    if (kids.length === 0) { op[e.path] = placed(e.path, a); continue; }
     const x1 = Math.min(...kids.map((k) => k.x)), y1 = Math.min(...kids.map((k) => k.y));
     const x2 = Math.max(...kids.map((k) => k.x + k.w)), y2 = Math.max(...kids.map((k) => k.y + k.h));
-    op[e.path] = { x: x1 - PADL, y: y1 - PADT, w: x2 - x1 + PADL + PADR, h: Math.max(y2 - y1 + PADT + 16, nh(e.path) + 20) };
+    op[e.path] = { x: x1 - PADL, y: y1 - PADT, w: Math.max(dimension(posN[e.path]?.openW, 0), x2 - x1 + PADL + PADR), h: Math.max(dimension(posN[e.path]?.openH, 0), y2 - y1 + PADT + 16, nh(e.path) + 20) };
   }
   const boxes = [...Object.values(op), ...Object.values(dat)];
   return { ents, data, edges, ports, op, dat, producer, folded, fold, width: Math.max(320, ...boxes.map((b) => b.x + b.w)) + 60, height: Math.max(200, ...boxes.map((b) => b.y + b.h)) + 50 };
@@ -1017,7 +1045,7 @@ export function whereOf(p: Problem): Where {
 // --------------------------------------------------------------------------- the sheet (SVG)
 type WireFrom = { data: string } | { node: string; outcome: string };
 interface WireTo { node: string; port?: string; dir?: string }
-type Act = { type: "move"; key: string; x0: number; y0: number; dx: number; dy: number } | { type: "wire"; from: WireFrom; x1: number; y1: number; x: number; y: number };
+type Act = { type: "move" | "resize"; key: string; x0: number; y0: number; dx: number; dy: number } | { type: "wire"; from: WireFrom; x1: number; y1: number; x: number; y: number };
 /** Upper bounds of a character's width (px) in a node's 11px subtitle and its run-state badge (✓, → are wide). */
 const META_CH = 5.6, BADGE_CH = 6.2;
 const STATE: Record<string, string> = { ran: "✓ ran", failed: "✗ failed", later: "◌ later", skipped: "⊘ skipped", pending: "◌ pending", unreached: "· not reached" };
@@ -1091,7 +1119,8 @@ function FocusValues({ summary, children }: { summary: string; children: React.R
     </details>
   );
 }
-function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overlay, pointer, readOnly, onSel, onMove, onWire, onExpand, onMark, onOpen, onToggleCall, onFoldLoop, onShowData }: {
+function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, problems, overlay, pointer, readOnly, onSel, onMove, onResize, onWire, onExpand, onMark, onOpen, onToggleCall, onFoldLoop, onShowData }: {
+  onResize?: (key: string, size?: Size) => void;
   def: WDef; reg: NRegistry; layout: NLayout; geo: Geo; mode: Mode; zoom: number; sel: string | null; marks: string[]; problems: Problem[]; overlay: Replay | null; pointer?: Pointer | null; readOnly: boolean;
   onSel: (k: string | null) => void; onMove: (key: string, dx: number, dy: number) => void; onWire: (from: WireFrom, to: WireTo | null) => void;
   onExpand: (id: string) => void; onMark: (path: string) => void; onOpen?: (path: string) => void; onToggleCall?: (path: string) => void;
@@ -1106,8 +1135,12 @@ function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overla
   const setAct = (a: Act | null) => { cur.current = a; tick((n) => n + 1); };
   const act = cur.current;
   const moved = useRef(false);
-  const live = useRef({ onMove, onWire, zoom });
-  live.current = { onMove, onWire, zoom };
+  const sizing = act?.type === "resize" ? act : null;
+  const start = sizing && (sizing.key.startsWith("data:") ? original.dat[sizing.key.slice(5)] : original.op[sizing.key]);
+  const preview = sizing && start ? { w: start.w + sizing.dx, h: start.h + sizing.dy } : undefined;
+  const geo = sizing && preview ? geometry(def, reg, resizeLayout(layout, original, sizing.key, preview), mode, !!overlay) : original;
+  const live = useRef({ onMove, onWire, onResize, zoom, original });
+  live.current = { onMove, onWire, onResize, zoom, original };
   const at = (e: { clientX: number; clientY: number }) => {
     const r = svg.current?.getBoundingClientRect();
     return { x: (e.clientX - (r?.left ?? 0)) / live.current.zoom, y: (e.clientY - (r?.top ?? 0)) / live.current.zoom };
@@ -1128,6 +1161,12 @@ function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overla
       const a = cur.current;
       setAct(null);
       if (a?.type === "move" && moved.current) live.current.onMove(a.key, Math.round(a.dx), Math.round(a.dy));
+      if (a?.type === "resize" && moved.current) {
+        const { original, onResize } = live.current;
+        const b = a.key.startsWith("data:") ? original.dat[a.key.slice(5)] : original.op[a.key];
+        if (b) onResize?.(a.key, { w: b.w + a.dx, h: b.h + a.dy });
+        moved.current = false;
+      }
       if (a?.type !== "wire") return;
       // the click that ends a wire drag is not a selection
       moved.current = true;
@@ -1138,7 +1177,14 @@ function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overla
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
-    return () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
+    const cancel = () => { moved.current = false; setAct(null); };
+    const escape = (e: KeyboardEvent) => { if (e.key === "Escape") cancel(); };
+    window.addEventListener("pointercancel", cancel);
+    window.addEventListener("keydown", escape);
+    return () => {
+      window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", cancel); window.removeEventListener("keydown", escape);
+    };
   }, [acting]);
 
   const { ents, data, edges, ports, producer, folded, fold } = geo;
@@ -1165,12 +1211,22 @@ function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overla
   for (const r of overlay?.routes ?? []) active.add(r.kind === "node" ? `${r.from}|${r.outcome}` : r.kind === "exit" ? `${overlay?.loop}|${r.outcome}` : `${r.from}|body`);
   const dimNode = (p: string) => !!overlay && overlay.nodes[p]?.state !== "ran" && pointer?.node !== p;
   const dimEdge = (x: Edge) => !!overlay && !active.has(`${x.from}|${x.outcome}`);
-  const press = (key: string) => (e: React.PointerEvent) => {
+  const press = (key: string, type: "move" | "resize" = "move") => (e: React.PointerEvent) => {
     if (e.button !== 0 || readOnly) return;
+    if (type === "resize") { e.stopPropagation(); e.currentTarget.setPointerCapture(e.pointerId); }
     moved.current = false;
     const p = at(e);
-    setAct({ type: "move", key, x0: p.x, y0: p.y, dx: 0, dy: 0 });
+    setAct({ type, key, x0: p.x, y0: p.y, dx: 0, dy: 0 });
   };
+  const grip = (key: string, b: Box) => !readOnly && onResize && (
+    <g className="ncv-resize" transform={`translate(${b.w},${b.h})`} data-testid="ncv-resize" data-key={key}
+      onPointerDown={press(key, "resize")} onClick={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => { e.stopPropagation(); onResize(key); }}>
+      <title>Drag to resize {key} · Double-click to reset</title>
+      <path d="M-14,3 V-14 H3 V3 Z" fill="transparent" stroke="none" />
+      <path d="M-12,-2 L-2,-12 M-7,-2 L-2,-7" fill="none" stroke="currentColor" strokeWidth="1.6" />
+    </g>
+  );
   const click = (key: string) => (e: React.MouseEvent) => {
     e.stopPropagation();
     if (moved.current) { moved.current = false; return; }
@@ -1223,9 +1279,10 @@ function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overla
         // the subtitle shares its line with the run state: cut to the room the state leaves (the node's title has it whole)
         const badge = here ? `▶ ${cut(here.label, 18)}` : st ? `${STATE[st.state] ?? st.state}${st.outcome ? ` → ${st.outcome}` : ""}` : "";
         const cp = fold.compact.has(e.path), shut = fold.shut.has(e.path), body = loop && !shut;
-        const sub = kind === "workflowAgent" ? callLabel(n, capi) : kind === "end" && !n.handler ? "Unconfigured End" : meta, room = kind === "workflowAgent" ? 34 : body ? 70 : 30;
+        const sub = kind === "workflowAgent" ? callLabel(n, capi) : kind === "end" && !n.handler ? "Unconfigured End" : meta;
+        const room = (kind === "workflowAgent" ? 34 : 30) + Math.floor((b.w - NW) / META_CH);
         const subtitle = cut(sub, badge ? Math.max(4, Math.min(room, Math.floor((b.w - 26 - badge.length * BADGE_CH) / META_CH))) : room);
-        const rows = portRows(fold, ports, e.path), lw = body ? PADL - 12 : NW / 2 - 12, rw = body ? PADR - 12 : NW / 2 - 12;
+        const rows = portRows(fold, ports, e.path), lw = body ? PADL - 12 : b.w / 2 - 12, rw = body ? PADR - 12 : b.w / 2 - 12;
         const mineData = [...(fold.touch.get(e.path) ?? [])], seen = mineData.filter((id) => fold.shown.has(id)).length;
         const fr = fold.on ? focusRows(fold, e.path, loop) : 0, tw = body ? PADL : b.w;
         // an open Loop keeps its toggles at the bottom of its left margin, clear of its body and its entry arrow
@@ -1239,7 +1296,7 @@ function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overla
             data-testid="dat-op" data-node={e.path} data-kind={kind} data-bad={bad ? "true" : "false"} data-state={st?.state} data-pointer={here?.phase} data-hl={hl.has(e.path) ? "true" : "false"} data-marked={marks.includes(e.path) ? "true" : "false"}>
             <title>{`${e.path} — ${meta}`}</title>
             <rect width={b.w} height={b.h} rx={loop ? 12 : kind === "decision" || kind === "branch" ? 2 : 8} />
-            <text x={10} y={17} className="name">{ICON[kind] ?? "◻"} {cut(e.id, body ? 40 : 18)}</text>
+            <text x={10} y={17} className="name">{ICON[kind] ?? "◻"} {cut(e.id, Math.floor((b.w - 40 - (bad ? 30 : 0) - (marks.includes(e.path) ? 54 : 0)) / 8))}</text>
             <text x={10} y={31} className="meta" data-testid="ncv-node-meta" data-cut={subtitle !== sub ? "true" : undefined}>{subtitle}</text>
             {bad > 0 && <text x={b.w - 8} y={17} textAnchor="end" className="ncv-warn" data-testid="ncv-node-bad">⚠ {bad}</text>}
             {marks.includes(e.path) && <text x={b.w - (bad ? 34 : 8)} y={17} textAnchor="end" className="meta">☑ marked</text>}
@@ -1268,6 +1325,7 @@ function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overla
               label={`▤ ${body ? "" : "data "}${seen}/${mineData.length} ${seen === mineData.length ? "⊟" : "⊞"}`}
               title={seen === mineData.length ? `Hide the ${mineData.length} data node${mineData.length === 1 ? "" : "s"} of ${e.path} (layout only)` : `Show the data ${e.path} reads and writes: ${mineData.join(", ")} (layout only)`} />}
             {kind === "workflowAgent" && <CallInner n={n} path={e.path} w={b.w} y={HEAD + ROW * (rows + mine.length + fr) + 4} expanded={callExpanded(layout, e.path)} source={reg.source} onToggle={onToggleCall} />}
+            {grip(e.path, b)}
           </g>
         );
       })}
@@ -1324,18 +1382,18 @@ function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overla
         const pr = producer.get(d.id), v = overlay?.data[d.id];
         const origin = d.rec.input ? `input ${d.rec.input}` : has(d.rec, "literal") ? `literal ${cut(show(d.rec.literal), 10)}` : pr ? "" : "no producer";
         const meta = `${d.rec.type}${origin ? ` · ${origin}` : ""}${!open && parts.length ? ` · ${parts.length} fields` : ""}`;
-        const y0 = DH + (overlay ? 14 : 0);
+        const y0 = DH + (overlay ? 14 : 0), chars = Math.floor((b.w - 34) / META_CH);
         return (
           <g key={d.key} className={`wf-node dat-node${sel === `data:${d.key}` ? " selected" : ""}${badData(d.key) ? " bad" : ""}${mode === "control" || (overlay && v?.state !== "committed") ? " dim" : ""}`} transform={`translate(${b.x},${b.y})`}
             tabIndex={0} role="button" aria-pressed={sel === `data:${d.key}`} aria-label={`Data node ${d.key} (${meta})${v ? `, ${v.state === "committed" ? `value ${show(v.value)}` : v.state}` : ""}`}
             onClick={click(`data:${d.key}`)} onKeyDown={onKey(() => onSel(`data:${d.key}`))} onPointerDown={press(`data:${d.key}`)} data-testid="dat-node" data-data={d.key} data-state={v?.state} data-dim={mode === "control" ? "true" : "false"}>
             <title>{`${d.key} — ${meta}${pr ? ` · produced by ${pr.node}.${pr.port}` : ""}`}</title>
             <rect width={b.w} height={b.h} rx={14} />
-            <text x={12} y={16} className="name">▤ {cut(d.id, fold.on ? 15 : 17)}</text>
-            <text x={12} y={30} className="meta">{cut(meta, 26)}</text>
-            {overlay && <text x={12} y={DH + 6} className={`meta ncv-value s-${v?.state ?? "absent"}`} data-testid="ncv-value" data-state={v?.state ?? "absent"}>{v?.state === "committed" ? `= ${cut(show(v.value), 22)}` : STATE[v?.state ?? ""] ?? `· ${v?.state ?? "absent"}`}</text>}
-            {open && parts.map((f, i) => <text key={f.id} x={18} y={y0 + 6 + i * 14} className="meta">{cut(`${f.id}${f.visibility && f.visibility !== "public" ? ` 🔒${f.visibility}` : ""}`, 22)}</text>)}
-            {pinned.map((row, i) => <text key={row} x={18} y={y0 + 6 + (open ? parts.length * 14 : 0) + i * 14} className="meta" data-testid="dat-pinned">📌 {cut(row, 18)}</text>)}
+            <text x={12} y={16} className="name">▤ {cut(d.id, Math.floor((b.w - (fold.on ? 48 : 32)) / 7.5))}</text>
+            <text x={12} y={30} className="meta">{cut(meta, Math.floor((b.w - 27) / META_CH))}</text>
+            {overlay && <text x={12} y={DH + 6} className={`meta ncv-value s-${v?.state ?? "absent"}`} data-testid="ncv-value" data-state={v?.state ?? "absent"}>{v?.state === "committed" ? `= ${cut(show(v.value), chars)}` : STATE[v?.state ?? ""] ?? `· ${v?.state ?? "absent"}`}</text>}
+            {open && parts.map((f, i) => <text key={f.id} x={18} y={y0 + 6 + i * 14} className="meta">{cut(`${f.id}${f.visibility && f.visibility !== "public" ? ` 🔒${f.visibility}` : ""}`, chars)}</text>)}
+            {pinned.map((row, i) => <text key={row} x={18} y={y0 + 6 + (open ? parts.length * 14 : 0) + i * 14} className="meta" data-testid="dat-pinned">📌 {cut(row, chars - 4)}</text>)}
             {fold.on && <g className="ncv-folded ncv-focus-hide" transform={`translate(${b.w - 24},4)`} role="button" tabIndex={onShowData ? 0 : -1} aria-label={`Hide the data node ${d.id} (layout only)`}
               onClick={(ev) => { ev.stopPropagation(); onShowData?.([d.id], false); }} onKeyDown={onKey(() => onShowData?.([d.id], false))} onPointerDown={(ev) => ev.stopPropagation()}
               data-testid="ncv-focus-hide" data-data={d.key}>
@@ -1343,6 +1401,7 @@ function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overla
               <path d={`M0,0 h16 v14 h-16 z`} />
               <text x={8} y={11} textAnchor="middle" className="meta">−</text>
             </g>}
+            {grip(`data:${d.key}`, b)}
           </g>
         );
       })}
@@ -2262,6 +2321,9 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
   };
   const boxOf = (k: string | null) => (geo && k ? (k.startsWith("data:") ? geo.dat[k.slice(5)] : geo.op[k]) : undefined);
   const selBox = boxOf(sel);
+  const resize = (key: string, size?: Size) => {
+    if (geo && !ro) ed.commit(ed.def, resizeLayout(layout, geo, key, size));
+  };
   // Follow a selected Studio stop without changing the user's zoom or moving keyboard focus.
   useEffect(() => {
     const b = box.current;
@@ -2494,12 +2556,12 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
     if (focusing) {
       // the Focus view keeps positions of its own; a folded Loop takes its hidden body with it
       const nodes = { ...(focus.nodes ?? {}) }, data = { ...(focus.data ?? {}) };
-      if (key.startsWith("data:")) { const k = key.slice(5); if (geo.dat[k]) data[leaf(k)] = at(geo.dat[k]); }
+      if (key.startsWith("data:")) { const k = key.slice(5); if (geo.dat[k]) data[leaf(k)] = { ...data[leaf(k)], ...at(geo.dat[k]) }; }
       else {
         const opened = geo.fold.shut.has(key) ? geometry(ed.def, reg, { ...layout, focus: { ...focus, open: [...new Set([...(focus.open ?? []), ...loopPaths(ed.def).filter((p) => p === key || p.startsWith(`${key}/`))])] } }, mode) : geo;
-        for (const [p, b] of Object.entries(opened.op)) if (p.startsWith(`${key}/`)) nodes[p] = at(b);
-        if (geo.op[key]) nodes[key] = at(geo.op[key]);
-        for (const d of opened.data) if ((d.scope === key || d.scope.startsWith(`${key}/`)) && opened.dat[d.key]) data[d.id] = at(opened.dat[d.key]);
+        for (const [p, b] of Object.entries(opened.op)) if (p.startsWith(`${key}/`)) nodes[p] = { ...nodes[p], ...at(b) };
+        if (geo.op[key]) nodes[key] = { ...nodes[key], ...at(geo.op[key]) };
+        for (const d of opened.data) if ((d.scope === key || d.scope.startsWith(`${key}/`)) && opened.dat[d.key]) data[d.id] = { ...data[d.id], ...at(opened.dat[d.key]) };
       }
       ed.commit(ed.def, { ...layout, focus: { ...focus, nodes, data } });
       return;
@@ -2508,7 +2570,7 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
     if (key.startsWith("data:")) { const k = key.slice(5); if (geo.dat[k]) data[leaf(k)] = { ...(data[leaf(k)] ?? {}), ...at(geo.dat[k]) }; }
     else {
       // a Loop is drawn around its body: moving it moves every node and data node inside
-      for (const [p, b] of Object.entries(geo.op)) if (p === key || p.startsWith(`${key}/`)) nodes[p] = at(b);
+      for (const [p, b] of Object.entries(geo.op)) if (p === key || p.startsWith(`${key}/`)) nodes[p] = { ...nodes[p], ...at(b) };
       for (const d of geo.data) if ((d.scope === key || d.scope.startsWith(`${key}/`)) && geo.dat[d.key]) data[d.id] = { ...(data[d.id] ?? {}), ...at(geo.dat[d.key]) };
     }
     ed.commit(ed.def, { ...layout, nodes, data });
@@ -2717,7 +2779,7 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
         {childOpen && <ChildView ed={ed} viewer={viewer} ro={ro} onSel={onSel} onCommitted={onCommitted} />}
         <div className="agentsys-graph-box ncv-box" ref={box} onScroll={onScroll} onDragOver={(e) => { if (!ro) e.preventDefault(); }} onDrop={drop} data-testid="ncv-box" style={childOpen ? { display: "none" } : undefined}>
           {def && geo ? <Sheet def={def} reg={reg} layout={layout} geo={geo} mode={mode} zoom={zoom} sel={sel} marks={replaying ? [] : ed.marks} problems={problems} overlay={overlay} pointer={held} readOnly={ro}
-            onSel={onSel} onMove={move} onWire={wire} onExpand={(id) => setFolded([id], false)} onMark={ed.mark} onOpen={replaying ? undefined : (p) => openCalls(ed, [p])} onToggleCall={replaying ? undefined : (p) => toggleCall(ed, p)}
+            onSel={onSel} onMove={move} onResize={resize} onWire={wire} onExpand={(id) => setFolded([id], false)} onMark={ed.mark} onOpen={replaying ? undefined : (p) => openCalls(ed, [p])} onToggleCall={replaying ? undefined : (p) => toggleCall(ed, p)}
             onFoldLoop={foldLoop} onShowData={showData} />
             : <div className="muted small" style={{ padding: 12 }}>{rp?.error ?? "Loading the run…"}</div>}
           {def && geo && geo.ents.length === 0 && geo.data.length === 0 && <div className="muted ncv-empty" data-testid="ncv-empty">An empty graph: focus a stencil on the left and press Enter, or drag it here.</div>}
@@ -2774,6 +2836,19 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
             </span>
           </div>
         )}
+        {!ro && sel && selBox && !childOpen && <div className="ncv-line ncv-size small" data-testid="ncv-size">
+          {(["w", "h"] as const).map((axis) => <label key={axis}>{axis === "w" ? "Width" : "Height"} <input
+            key={`${sel}:${mode}:${selBox[axis]}`} type="number" min={1} max={8192} defaultValue={selBox[axis]} data-testid={`ncv-size-${axis}`}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") e.currentTarget.value = String(selBox[axis]);
+              if (e.key === "Enter" || e.key === "Escape") { e.preventDefault(); e.stopPropagation(); e.currentTarget.blur(); }
+            }} onBlur={(e) => {
+              const n = e.currentTarget.valueAsNumber;
+              e.currentTarget.value = String(selBox[axis]);
+              if (Number.isFinite(n) && n > 0 && n !== selBox[axis]) resize(sel, { ...selBox, [axis]: n });
+            }} /></label>)}
+          <button className="btn small" onClick={() => resize(sel)} data-testid="ncv-size-reset">Reset size</button>
+        </div>}
         {replaying ? <>
           {rp?.replay && rp.def && <ReplayPanel rp={rp.replay} def={rp.def} sel={sel} pointer={held} />}
           {sel && !selData && opDetails(sel)}

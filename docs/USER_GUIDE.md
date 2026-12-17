@@ -1588,7 +1588,11 @@ profile (see **Runs** below). See
   - The bar counts what is folded. **Expand all** opens every Loop and child workflow and shows every data node;
     **Fold all** folds them all again. Each is offered only when it would change something; the same applies to
     **Fold all** / **Expand all** under **More**. In a replay they act on the replayed revision.
-  - Main flow keeps node positions of its own, so moving a node there leaves the full view as it was.
+  - Main flow keeps node positions and sizes of its own, so adjusting a node there leaves the full view as it was.
+    Drag the lower-right corner of any operation, agent, Loop or data card to resize it, or select it and enter
+    **Width** and **Height** in the inspector. Double-click the corner or choose **Reset size** to restore the
+    automatic size. Cards stay tall enough for their ports and fields, and open Loops always enclose their contents.
+    Resizing supports Undo and Redo and saves with the layout, without changing what the workflow runs.
   - The selection is never left on something Main flow hides. Entering Main flow, folding a Loop or **Fold all**
     moves it to the folded Loop around it (a hidden data node is deselected). Selecting a hidden node later, for
     example from a diagnostic or a held stop, opens what hides it.
