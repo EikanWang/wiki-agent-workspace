@@ -147,7 +147,9 @@ export function designerCanvas(scope: Locator) {
 }
 export async function selectNode(v: Locator, node: string) {
   await op(v, node).focus();
-  await op(v, node).press("Enter");
+  // Enter on the selected node opens a call's child workflow (Open child): a selected node is only focused
+  const ins = v.getByTestId("ncv-node-inspector");
+  if (!(await ins.count()) || (await ins.first().getAttribute("data-node")) !== node) await op(v, node).press("Enter");
   await expect(v.getByTestId("ncv-node-inspector")).toHaveAttribute("data-node", node);
 }
 export async function selectData(v: Locator, key: string) {

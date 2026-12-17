@@ -191,14 +191,20 @@ test("Agent Studio composition: an Agent leaf is converted on the canvas, its ch
   const cbody = (await call("GET", `/studio/stores/${store}/revisions/${res.child.revision}`)).body.body;
   expect(cbody).toMatchObject({ entry: "A", nodes: { A: { kind: "agent", handler: `agent.${agent}`, in: { remaining: "remaining", width: "width" } } } });
 
-  // The read-only preview has its own graph, route description and return navigation (in the caller's inspector tab).
+  // Open child: the pinned child revision, read-only, in a tab of its own; Back returns to the caller's tab
   await dock.getByTestId("as-tab-inspector").first().click();
   await cv.getByTestId("cmp-open-child").click();
-  const preview = cv.getByTestId("cmp-child-view");
-  await op(preview, "A").press("Enter");
-  await expect(preview.getByTestId("cmp-child-node")).toContainText("done", { useInnerText: true });
+  const preview = d.wf.locator(`[data-testid="as-child-slot"][data-mode="view"][data-definition="${res.child.definition}"] > [data-testid="as-workflow"]`);
+  await expect(preview.getByTestId("as-title").first()).toHaveText("Take child");
+  const pcv = designerCanvas(preview);
+  await expect(pcv.getByTestId("ncv")).toHaveAttribute("data-readonly", "true");
+  await selectNode(pcv, "A");
+  await expect(pcv.getByTestId("ncv-node-inspector")).toContainText("done", { useInnerText: true });
   expect(await preview.innerText()).not.toMatch(/wo_[a-f0-9]+|(?:agent|skill)\.rv_/);
-  await preview.getByTestId("cmp-crumb-root").click();
+  await preview.getByTestId("as-child-back").click();
+  await expect(preview).toBeHidden();
+  await d.wf.locator('[data-testid="as-wtab"][data-mode="view"]').getByTestId("as-wtab-close").click();
+  await expect(d.wf.getByTestId("as-tabs")).toHaveCount(0);
 
   // Undo: the exact prior node, its wires, the selection and the viewport; the unsaved edit is still there
   await bar.getByTestId("as-d-undo").click();

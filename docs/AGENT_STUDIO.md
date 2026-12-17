@@ -649,15 +649,23 @@ Launch also walks every revision the launched one reaches through its pins: a de
 principal (a project grant that hides it) is `422 binding_denied` at the caller's own site, naming nothing behind it,
 and nothing is reserved or dispatched.
 
-**Edit child** (`StudioDesigner.tsx`, the inspector of a selected `workflowAgent` node in design mode; not in a
-run): the child workflow the call names opens in its own nested Designer, which takes the caller's place. It is
-the same Designer as for a root workflow, so it loads its draft or newest revision and stores its layout with that
-definition, as it does when that workflow is opened directly, never in the caller's. The caller's
-Designer stays mounted and hidden, so its working copy, undo history, selection and viewport are unchanged on
-**Back**. Leaving a child (Back, a caller in the trail, or **Open…** of an ancestor, which goes back through the
-trail instead of replacing the root Designer) first stores its pending layout change (`settle`), so a reload right
-after keeps moved nodes. A child that cannot be loaded still shows its caller bar, with **Retry**, and tries again
-when it is reopened. Each child opened this way is kept mounted until the caller closes, so siblings keep their own state.
+**Edit child** and **Open child** (`StudioDesigner.tsx`, the inspector of a selected `workflowAgent` node in
+design mode; not in a run) open a child workflow in a tab of the root Designer, as in a file editor. The root
+Designer (the one AgentStudio mounts) holds a flat list of tabs (`TabSpec`: definition, mode, revision, the tab and
+call it was opened from); each tab is a nested `StudioDesigner` kept mounted, hidden when another tab is shown, so
+its working copy, undo history, selection and viewport stay until it is closed. Tabs nest: a call in a child tab
+opens a tab whose caller is that child. **Edit child** (`edit`) loads the child's draft or newest revision and
+stores its layout with that definition, as when that workflow is opened directly, never in the caller's; there is
+one edit tab per workflow (the root's own workflow included), because drafts and layout saves queue per definition.
+**Open child** (`view`; also Enter or a double-click on a selected call, and **open** in the call hierarchy,
+which opens a tab per level) loads the pinned revision (`?revision=N`) read-only (`Source.readOnly`): no draft is
+read and no layout is stored. An open tab with the same key (edit: the definition; view: definition and revision)
+is shown again instead, and moves under its new caller unless that caller is below it. **Open…** in a child tab
+shows the tab of that workflow when one is open, else replaces the root Designer, asking first when a child tab
+has unsaved changes. Closing a tab closes the tabs opened from it, after a confirmation when one has unsaved
+changes. Leaving a tab (Back, a caller in the trail, **Open…**) first stores its pending layout change (`settle`),
+so a reload right after keeps moved nodes. A child that cannot be loaded still shows its caller bar, with
+**Retry**. Tabs live in the page only: a reload starts with the root workflow alone.
 The caller bar of the child shows the trail of callers, the call site and its pin (`as-child-pin`). A freeze of
 the child changes no caller. When the child has a revision newer than the pin, **Pin r*N* here** (inspector) or
 **Pin r*N* at *site*** (bar) rewrites that call's `workflow.revision` in the caller's working copy (`repinCall` in

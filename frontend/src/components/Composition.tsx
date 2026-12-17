@@ -145,6 +145,11 @@ export function callChildNodes(n: NNode, source?: string): { path: string; node:
   const r = refOf(n), d = r ? defs.get(keyOf(source, r)) : undefined;
   return d ? walk(d.nodes).map((e) => ({ path: e.path, node: e.node })) : undefined;
 }
+/** Open child: the pinned child revision of the call path `sites` — in the host's own place for it (Agent Studio
+    opens a read-only tab per level), else in the graph's view (`openCalls`). */
+export function openChild(api: CanvasApi, ed: Editor, sites: string[]) {
+  if (api.openChild) api.openChild(sites); else openCalls(ed, sites);
+}
 /** Open (or, with [], close) the call path `sites` of the graph's view; it is kept in the layout (`view.open`). */
 export function openCalls(ed: Editor, sites: string[]) {
   ed.setLayout({ ...ed.layout, view: { ...(ed.layout.view ?? {}), open: sites.length ? sites.slice(0, 8) : undefined } });
@@ -230,11 +235,11 @@ function HierLine({ x, trail, onOpen }: { x: Tree; trail: { site: string; ref: W
 export function CallInspector({ ed, path, ro, onCommitted }: { ed: Editor; path: string; ro: boolean; onCommitted: Committed }) {
   const n = nodeAt(ed.def, path), ref = refOf(n);
   const tree = useHierarchy(ref);
-  const setOpen = (trail: { site: string }[]) => openCalls(ed, trail.map((t) => t.site));
   const [change, setChange] = useState(false);
   const expanded = callExpanded(ed.layout, path);
   useCallInterfaces(ed.def);
   const api = useContext(CanvasApiContext);
+  const setOpen = (trail: { site: string }[]) => openChild(api, ed, trail.map((t) => t.site));
   const face = ref ? faces.get(keyOf(api.key, ref)) : undefined;
   return (
     <div className="cmp-call" data-testid="cmp-call" data-workflow={ref?.id ?? ""} data-revision={ref?.revision ?? ""}>

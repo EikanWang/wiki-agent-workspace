@@ -12,7 +12,7 @@ import MoreMenu from "./MoreMenu";
 import { type BoundSite, CANVAS_WORDS, type CanvasApi, CanvasApiContext, type CanvasWords, type ExposeAdded as Added, wordsOf } from "./canvasApi";
 import { confirmAction } from "./Confirm";
 import { boundSkillId, openSkillPackage } from "./SkillPackageEditor";
-import { CallInspector, callChildNodes, callExpanded, callLabel, callPorts, ChildView, ExtractPanel, handlerName, ImplementationChoice, openCalls, refName, refOf, toggleCall, UseAsAgent, useCallInterfaces } from "./Composition";
+import { CallInspector, callChildNodes, callExpanded, callLabel, callPorts, ChildView, ExtractPanel, handlerName, ImplementationChoice, openChild, refName, refOf, toggleCall, UseAsAgent, useCallInterfaces } from "./Composition";
 import { isMachineId, TechDetails } from "./studio/TechDetails";
 import type { AgentSpec, CallStencil, DataRec, Fixture, FocusLayout, Handler, HandlerPort, NativeDef, NLayout, NNode, NRegistry, Problem, Route, RunRow, T } from "./DataEditor";
 import { type Pane, Splitter } from "./Split";
@@ -897,7 +897,9 @@ function portXY(g: Geo, path: string, dir: "in" | "out" | "outcome", name: strin
 // --------------------------------------------------------------------------- the editor (working copy, history, drafts)
 export interface DraftInfo { definition: WDef; layout: NLayout | null; baseRevision: number | null; token: string; valid?: boolean; errors?: Problem[]; warnings?: Problem[] }
 /** What was loaded: `stamp` changes with every load (the working copy starts again from it). */
-export interface Source { stamp: number; id: string; saved: NativeDef | null; layout: NLayout; draft: DraftInfo | null; head: number }
+/** `readOnly`: the host shows this revision read-only whatever it is (a pinned child revision opened in a tab): the
+    draft is not loaded and nothing of the layout is stored; the text is the canvas's read-only notice. */
+export interface Source { stamp: number; id: string; saved: NativeDef | null; layout: NLayout; draft: DraftInfo | null; head: number; readOnly?: string }
 interface Snap { def: WDef; layout: NLayout }
 interface Work extends Snap { stamp: number; past: Snap[]; future: Snap[]; token: string | null; draft: boolean; base: number; stored: string; storedLayout: string; stale: boolean }
 interface Diag { state: "pending" | "ready" | "error"; errors: Problem[]; warnings: Problem[]; error?: string }
@@ -919,7 +921,7 @@ export interface Editor {
 const EMPTY: WDef = { schemaVersion: 3, id: "", registry: "", entry: "", data: {}, nodes: {} };
 const start = (s: Source): Work => {
   // an older revision is opened as it was saved; the draft (if any) is the working copy of the latest one
-  const d = s.draft && (!s.saved || s.saved.revision === s.head) ? s.draft : null;
+  const d = s.draft && !s.readOnly && (!s.saved || s.saved.revision === s.head) ? s.draft : null;
   const def = clone(d ? d.definition : s.saved ?? EMPTY), layout = clone((d ? d.layout : s.layout) ?? {});
   return { stamp: s.stamp, def, layout, past: [], future: [], token: d?.token ?? null, draft: !!d, base: d ? d.baseRevision ?? 0 : s.saved?.revision ?? 0, stored: stable(def), storedLayout: stable(layout), stale: false };
 };
@@ -1062,7 +1064,7 @@ export function useCanvasEditor(src: Source | null, o: { select: (k: string | nu
   const took = (x: Work, asked: NLayout, layout: NLayout): NLayout =>
     same(asked, layout) ? x.layout : mergeLayouts(asked, x.layout, layout) ?? x.layout;
   const text = src && w ? stable(w.def) : "";
-  const older = !!src?.saved && src.saved.revision !== src.head;
+  const older = (!!src?.saved && src.saved.revision !== src.head) || !!src?.readOnly;
   const clean = !!src?.saved && !w?.draft && same(w?.def, src.saved);
 
   // diagnostics: the server validates the working copy (as the revision it would be published as)
@@ -1231,7 +1233,7 @@ export function useCanvasEditor(src: Source | null, o: { select: (k: string | nu
   const pending = diag.key !== text;
   return {
     id, stamp: w.stamp, def: w.def, layout: w.layout, saved: src.saved, draft: w.draft, base: w.base, head: src.head, stale: w.stale, busy, marks, notice, token: w.token,
-    readOnly: older ? `Revision ${src.saved?.revision} is read-only: open revision ${src.head} to edit the graph.` : null,
+    readOnly: src.readOnly ?? (older ? `Revision ${src.saved?.revision} is read-only: open revision ${src.head} to edit the graph.` : null),
     dirty: text !== w.stored, edited: w.draft || !src.saved || !same(w.def, src.saved),
     canUndo: w.past.length > 0, canRedo: w.future.length > 0,
     diag: pending ? { state: "pending", errors: diag.errors, warnings: diag.warnings } : diag,
@@ -3393,7 +3395,7 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
           }}>
           {def && geo ? <Sheet def={def} reg={reg} layout={layout} geo={geo} mode={iso ? "combined" : mode} zoom={zoom} sel={sel} marks={replaying ? [] : ed.marks} problems={problems} overlay={overlay} pointer={held} readOnly={ro || !!iso}
             onSel={onSel} onMove={move} onResize={iso ? undefined : resize} onWire={wire} onExpand={(id) => setFolded([id], false)} onMark={ed.mark} onMarks={replaying || iso ? undefined : ed.markMany}
-            onOpen={replaying || iso ? undefined : (p) => openCalls(ed, [p])} onToggleCall={replaying || iso ? undefined : (p) => toggleCall(ed, p)}
+            onOpen={replaying || iso ? undefined : (p) => openChild(capi, ed, [p])} onToggleCall={replaying || iso ? undefined : (p) => toggleCall(ed, p)}
             onFoldLoop={foldLoop} onShowData={showData} only={isolated?.iso} onMenu={(key, x, y) => setCtx({ key, x, y })} />
             : <div className="muted small" style={{ padding: 12 }}>{rp?.error ?? "Loading the run…"}</div>}
           {def && geo && !iso && geo.ents.length === 0 && geo.data.length === 0 && <div className="muted ncv-empty" data-testid="ncv-empty">An empty graph: focus a stencil on the left and press Enter, or drag it here.</div>}

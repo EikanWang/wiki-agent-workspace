@@ -44,6 +44,10 @@ export interface CanvasApi {
       freezes a new Agent, and answers the handler to place and the registry that has it. Absent: ＋ New Agent places
       an Agent in the workflow's own `agents` map (a library source) or is off. */
   newAgent?: () => Promise<{ handler: string; name: string; registry: NRegistry }>;
+  /** Open child of a host that shows each pinned child revision in its own place (an Agent Studio Designer tab):
+      `sites` is the call path from the open graph down (one call, or a path of the call hierarchy). Absent: the
+      child opens read-only in the canvas's own view (`view.open` of the layout). */
+  openChild?: (sites: string[]) => void;
   /** How a host with its own design bar shows the canvas; absent: the Workflows view's own banner, tools and words. */
   host?: CanvasHost;
   /** Readable names of what a host identifies by machine ids (an Agent Studio workflow `wo_…`, a handler

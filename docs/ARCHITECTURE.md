@@ -699,8 +699,9 @@ frontend/src/
                    mounted, and a resizable side panel beside it with tabs for the canvas's inspector (NativeCanvas's
                    `side` prop portals it there), Diagnostics, Runs & history, Interact, Discussion (StudioDiscussion:
                    DiscussionPanel's MessageView, ModelChoice, useJobStream),
-                   StudioDebugPanes for a selected run and contextual component editors; Edit child nests a
-                   child workflow's own Designer in place of the caller, which stays mounted, with a caller bar),
+                   StudioDebugPanes for a selected run and contextual component editors; Edit child / Open child
+                   open a child workflow's own Designer in a tab of the root Designer; every tab stays mounted,
+                   with a caller bar),
                    StudioProjectAgent (New Project / Agent, with AgentCliChoice for the planning CLI),
                    StudioEditors (one form per component kind; ModelChoice / ModelPicker through their `source` prop),
                    TypeEditor, StudioData (the data inspector: DataEditor's ValueEditor on value versions, attachments,

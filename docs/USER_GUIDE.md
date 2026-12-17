@@ -2392,15 +2392,24 @@ which close with Escape.
     first Agent selected, so you can add nodes to it. **Undo** puts the Agent node back exactly as it was (save to
     keep that), **Redo** the call again. A conversion that fails changes nothing. An Agent with several outcomes is
     not converted: nothing is mapped to success for you.
-  - **Inspect a child workflow.** Select a call node (⧉) and choose **Open child** to see the pinned revision
-    read-only. The breadcrumb shows the workflow names and the call between them. Select a caller's name to
-    return to it. Later revisions of the child leave this view unchanged until you switch the call.
-  - **Edit a child workflow.** **Edit child** opens that child workflow itself (its draft or newest revision, with its own graph and
-    layout) in place of the caller; it is a full Designer, so you edit, move nodes, save, validate and freeze there.
-    This also works when the caller is frozen. The bar above it shows the callers (each name returns to it), the
-    call and its pinned revision, and **← Back to *caller*** returns to the caller exactly as you left it: its
-    unsaved edits, selection and zoom are kept. Each child keeps its own layout, so moving nodes in one child does
-    not move them in a sibling or in the caller. Freezing the child does not change the caller: the call keeps its
+  - **Inspect a child workflow.** Select a call node (⧉) and choose **Open child** (in the inspector, or press
+    Enter or double-click on the selected call) to open the revision the call pins, read-only, in a tab of its own
+    (marked 🔒 and *name* r*N*). Later revisions of the child leave this tab unchanged until you switch the call.
+    **open** on a level of the call hierarchy opens one such tab per level and shows the deepest one.
+  - **Edit a child workflow.** **Edit child** opens that child workflow itself (its draft or newest revision, with
+    its own graph and layout) in a tab of its own; it is a full Designer, so you edit, move nodes, save, validate
+    and freeze there. This also works when the caller is frozen, and inside a child (children open nested tabs).
+  - **Child tabs.** As in a file editor, the tab strip above the Designer shows the workflow you opened first and
+    every child tab, in the order you opened them; ● marks unsaved changes. Each tab keeps its own zoom, selection,
+    unsaved edits and undo history while you switch between tabs. Opening a child that is already open (the same
+    workflow with Edit child, or the same pinned revision with Open child) shows its tab again instead of a second
+    copy. **Open…** of a workflow that is open in a tab shows that tab. **×** (or a middle click) closes a tab and
+    the tabs opened from it; when one of them has unsaved changes you are asked first (the stored draft and
+    revisions stay). The first tab cannot be closed. Open tabs are not kept across a page reload.
+  - **Callers and pins.** The bar above a child tab shows the callers (each name shows its tab, with the focus on
+    the call), the call and its pinned revision, and **← Back to *caller*** shows the caller's tab exactly as you
+    left it, with the focus on the call. Each child keeps its own layout, so moving nodes in one child does not
+    move them in a sibling or in the caller. Freezing the child does not change the caller: the call keeps its
     revision and the inspector says **r*N* is newer**. **Pin r*N* here** (or **Pin r*N* at *call*** in the bar)
     switches the call to it in the caller's draft, with its ports, data and routes reconciled. **Undo** reverts
     the switch; freeze the caller to keep it. A run shows the revisions it ran and cannot be edited.

@@ -1,5 +1,6 @@
-/** Agent Studio Edit child (StudioDesigner.tsx): a frozen caller calls two sibling child workflows. Each call's
- * inspector opens the child itself in its own Designer in place of the caller; the child's graph and layout are
+/** Agent Studio Edit child and Open child (StudioDesigner.tsx): child workflow tabs of the root Designer, as in a
+ * file editor. A frozen caller calls two sibling child workflows. Each call's inspector opens the child itself (or
+ * its pinned revision, read-only) in a tab of its own while the caller stays open in its tab; the child's graph and layout are
  * edited, saved and reopened there, Back returns to the caller with its unsaved edits, selection and viewport, the
  * call keeps the revision it pins until the newer one is pinned explicitly, and a run of the caller stays read-only.
  * The graphs are authored through the store API in a new store's blank project; nothing calls a provider. */
@@ -48,8 +49,10 @@ async function openFlow(page: Page, view: Locator, store: string, name: string):
   return wf;
 }
 
-/** The Designer of a child opened with Edit child: its own canvas, bar and caller bar. */
-const childOf = (wf: Locator, definition: string) => wf.locator(`[data-testid="as-child-slot"][data-definition="${definition}"] > [data-testid="as-workflow"]`);
+/** The Designer of a child opened with Edit child: its own canvas, bar and caller bar, in a tab of the root. */
+const childOf = (wf: Locator, definition: string) => wf.locator(`[data-testid="as-child-slot"][data-definition="${definition}"][data-mode="edit"] > [data-testid="as-workflow"]`);
+/** The tab of a pinned child revision opened with Open child (read-only). */
+const viewOf = (wf: Locator, definition: string, revision: number) => wf.locator(`[data-testid="as-child-slot"][data-definition="${definition}"][data-mode="view"][data-revision="${revision}"] > [data-testid="as-workflow"]`);
 const at = (v: Locator, node: string) => op(v, node).getAttribute("transform");
 async function drag(page: Page, v: Locator, node: string, dx: number, dy: number) {
   const before = await at(v, node);
@@ -75,22 +78,26 @@ test("Agent Studio Edit child: each sibling call opens its child in its own Desi
   await expect(wf).toHaveAttribute("data-saved", "1");
   const cv = designerCanvas(wf);
 
-  // The pinned, read-only preview is a separate surface from Edit child.
+  // Open child: the pinned revision, read-only, in a tab of its own (a separate tab from Edit child's)
   await selectNode(cv, "A");
   await cv.getByTestId("cmp-open-child").click();
-  const preview = wf.getByTestId("cmp-child-view");
-  await expect(preview).toHaveAttribute("data-workflow", childA);
-  await expect(preview.getByTestId("cmp-breadcrumb")).toContainText(/Main.*Child A/);
-  await expect(preview.getByTestId("cmp-graph")).toHaveAttribute("data-readonly", "true");
-  await op(preview, "Add").click();
-  await expect(preview.getByTestId("cmp-child-node")).toHaveAttribute("data-node", "Add");
+  const preview = viewOf(wf, childA, 1);
+  await expect(preview.getByTestId("as-title").first()).toHaveText("Child A");
+  await expect(wf.getByTestId("as-wtab")).toHaveCount(2);
+  await expect(wf.locator('[data-testid="as-wtab"][data-active="true"]')).toHaveAttribute("data-mode", "view");
+  await expect(preview.getByTestId("as-child-trail")).toContainText(/Main.*A.*Child A/);
+  await expect(preview.getByTestId("as-child-pin")).toHaveText("A pins r1 (the newest)");
+  const pcv = designerCanvas(preview);
+  await expect(pcv.getByTestId("ncv")).toHaveAttribute("data-readonly", "true");
+  await expect(preview.getByTestId("ncv-readonly")).toContainText("read-only");
+  await expect(preview.getByTestId("as-d-save").first()).toBeDisabled();
+  await selectNode(pcv, "Add");
   expect(await preview.innerText()).not.toMatch(/wo_[a-f0-9]+/);
-  const technical = preview.getByTestId("cmp-child-tech");
-  await technical.locator("summary").click();
-  await expect(technical).toContainText(`${childA}@1`, { useInnerText: true });
-  await expect(technical).toContainText(main, { useInnerText: true });
-  await preview.getByTestId("cmp-crumb-root").click();
+  await preview.getByTestId("as-child-back").click();
   await expect(preview).toBeHidden();
+  await expect(op(cv, "A")).toBeFocused();
+  await wf.locator('[data-testid="as-wtab"][data-mode="view"]').getByTestId("as-wtab-close").click();
+  await expect(wf.getByTestId("as-tabs")).toHaveCount(0);
 
   // the caller's state to keep: an unsaved edit (a new data node), a zoomed viewport and the selected call A
   await stencil(cv, "data").click();
@@ -334,5 +341,166 @@ test("Agent Studio Edit child: a node moved in a loop of a frozen child without 
   cv = designerCanvas(wf);
   await cv.getByTestId("as-d-call-edit").click();
   await expect(op(designerCanvas(childOf(wf, child)), "Stage/Add")).toHaveAttribute("transform", add2);
+  expect(errs).toEqual([]);
+});
+
+const ONE_CALL = (id: string) => ({
+  schemaVersion: 4, registry: "studio@1", entry: "Call", returns: ["completed"],
+  data: { x: { type: "Integer", input: "x" }, a: { type: "Integer" }, r: { type: "Integer" } },
+  nodes: { Call: call(id, "x", "a", "End"), End: { kind: "end", handler: "core.value-end@1", in: { value: "a" }, out: { value: "r" } } },
+});
+const tabOf = (wf: Locator, definition: string, mode: "edit" | "view") => wf.locator(`[data-testid="as-wtab"][data-definition="${definition}"][data-mode="${mode}"]`);
+const rootTab = (wf: Locator) => wf.locator('[data-testid="as-wtab"][data-tab="root"]');
+
+test("Agent Studio child tabs: nested Edit child and Open child tabs keep each tab's zoom, selection and unsaved edits, an open tab is refocused, and a tab with unsaved changes is closed only when confirmed", async ({ page }) => {
+  const { call, errs } = await login(page);
+  const store = `cht-${Date.now().toString(36)}`;
+  const { view, project } = await blankProject(page, store);
+  const api = `/studio/stores/${store}`;
+  const leaf = await frozen(call, store, project, "Leaf", CHILD);
+  const mid = await frozen(call, store, project, "Middle", ONE_CALL(leaf));
+  const other = await frozen(call, store, project, "Other", CHILD);
+  await frozen(call, store, project, "Main", parent(mid, other));
+  const wf = await openFlow(page, view, store, "Main");
+  const cv = designerCanvas(wf);
+
+  // the root's state: an unsaved data node, a zoom, the call A selected
+  await stencil(cv, "data").click();
+  await expect(wf).toHaveAttribute("data-unsaved", "true");
+  await cv.getByTestId("ncv-zoom-in").click();
+  const zoom = await cv.getByTestId("ncv-zoom").textContent();
+  await selectNode(cv, "A");
+  await cv.getByTestId("as-d-call-edit").click();
+  const m = childOf(wf, mid);
+  await expect(m.getByTestId("as-title").first()).toHaveText("Middle");
+  await expect(wf.getByTestId("as-wtab")).toHaveCount(2);
+  await expect(tabOf(wf, mid, "edit")).toHaveAttribute("data-active", "true");
+  // the root stays open in its tab, marked unsaved
+  await expect(rootTab(wf)).toHaveAttribute("data-unsaved", "true");
+  await expect(rootTab(wf).getByTestId("as-wtab-go")).toHaveText(/^Main/);
+
+  // the middle tab's own state: two zoom steps, an unsaved data node, its call selected
+  const mcv = designerCanvas(m);
+  await mcv.getByTestId("ncv-zoom-in").click();
+  await mcv.getByTestId("ncv-zoom-in").click();
+  const mzoom = await mcv.getByTestId("ncv-zoom").textContent();
+  expect(mzoom).not.toBe(zoom);
+  await stencil(mcv, "data").click();
+  await expect(m).toHaveAttribute("data-unsaved", "true");
+  await expect(tabOf(wf, mid, "edit")).toHaveAttribute("data-unsaved", "true");
+  await selectNode(mcv, "Call");
+
+  // nested: Edit child of Middle's call opens Leaf in a third tab; its caller bar leads back through both callers
+  await mcv.getByTestId("as-d-call-edit").click();
+  const l = childOf(wf, leaf);
+  await expect(l.getByTestId("as-title").first()).toHaveText("Leaf");
+  await expect(wf.getByTestId("as-wtab")).toHaveCount(3);
+  await expect(l.getByTestId("as-child-trail")).toContainText(/Main.*Middle.*Call.*Leaf/);
+  await expect(l.getByTestId("as-child-pin")).toHaveText("Call pins r1 (the newest)");
+  await expect(l.getByTestId("as-child-caller-unsaved")).toBeVisible();
+  await expect(l.getByTestId("as-child-back")).toHaveText("← Back to Middle");
+  // its own unsaved edit
+  await stencil(designerCanvas(l), "data").click();
+  await expect(tabOf(wf, leaf, "edit")).toHaveAttribute("data-unsaved", "true");
+
+  // Back: Middle as it was left, with the focus on its call
+  await l.getByTestId("as-child-back").click();
+  await expect(m).toBeVisible();
+  await expect(l).toBeHidden();
+  await expect(op(mcv, "Call")).toBeFocused();
+  await expect(mcv.getByTestId("ncv-zoom")).toHaveText(mzoom!);
+  await expect(mcv.getByTestId("ncv-node-inspector")).toHaveAttribute("data-node", "Call");
+  await expect(mcv.locator('[data-testid="dat-node"][data-data="data"]')).toHaveCount(1);
+
+  // Open child of the same call: the pinned Leaf r1, read-only, in a tab of its own beside the edited Leaf
+  await mcv.getByTestId("cmp-open-child").click();
+  const lv = viewOf(wf, leaf, 1);
+  await expect(lv.getByTestId("as-title").first()).toHaveText("Leaf");
+  await expect(wf.getByTestId("as-wtab")).toHaveCount(4);
+  await expect(tabOf(wf, leaf, "view")).toHaveAttribute("data-active", "true");
+  await expect(tabOf(wf, leaf, "view").getByTestId("as-wtab-go")).toHaveText(/Leaf r1/);
+  await expect(designerCanvas(lv).getByTestId("ncv")).toHaveAttribute("data-readonly", "true");
+  // the pinned revision is the frozen one: the edited Leaf's unsaved data node is not in it
+  await expect(designerCanvas(lv).locator('[data-testid="dat-node"][data-data="data"]')).toHaveCount(0);
+
+  // the tab strip shows the root as it was left
+  await rootTab(wf).getByTestId("as-wtab-go").click();
+  await expect(wf).toHaveAttribute("data-child", "");
+  await expect(cv.getByTestId("ncv-zoom")).toHaveText(zoom!);
+  await expect(cv.getByTestId("ncv-node-inspector")).toHaveAttribute("data-node", "A");
+  await expect(cv.locator('[data-testid="dat-node"][data-data="data"]')).toHaveCount(1);
+  // Edit child of A again refocuses the open Middle tab (nothing is read again: its unsaved edit is there)
+  await cv.getByTestId("as-d-call-edit").click();
+  await expect(wf.getByTestId("as-wtab")).toHaveCount(4);
+  await expect(tabOf(wf, mid, "edit")).toHaveAttribute("data-active", "true");
+  await expect(m).toHaveAttribute("data-unsaved", "true");
+  await expect(mcv.getByTestId("ncv-zoom")).toHaveText(mzoom!);
+  // and Open child of Middle's call refocuses the pinned Leaf tab
+  await mcv.getByTestId("cmp-open-child").click();
+  await expect(wf.getByTestId("as-wtab")).toHaveCount(4);
+  await expect(tabOf(wf, leaf, "view")).toHaveAttribute("data-active", "true");
+  // Open… of a workflow open in a tab shows that tab
+  await lv.getByTestId("as-d-open").first().selectOption({ label: "Middle" });
+  await expect(tabOf(wf, mid, "edit")).toHaveAttribute("data-active", "true");
+  await expect(wf.getByTestId("as-wtab")).toHaveCount(4);
+  // the strip shows the edited Leaf with its unsaved edit
+  await tabOf(wf, leaf, "edit").getByTestId("as-wtab-go").click();
+  await expect(tabOf(wf, leaf, "edit")).toHaveAttribute("data-active", "true");
+  await expect(l.locator('[data-testid="dat-node"][data-data="data"]')).toHaveCount(1);
+
+  // closing the unsaved Leaf asks first: Cancel keeps it open, with its edit
+  await tabOf(wf, leaf, "edit").getByTestId("as-wtab-close").click();
+  const dialog = page.getByTestId("confirm-dialog");
+  await expect(dialog).toContainText("Leaf has unsaved changes");
+  await dialog.getByTestId("confirm-cancel").click();
+  await expect(tabOf(wf, leaf, "edit")).toHaveAttribute("data-active", "true");
+  await expect(l.locator('[data-testid="dat-node"][data-data="data"]')).toHaveCount(1);
+  // confirmed, it closes and its caller's tab is shown with the focus on the call
+  await tabOf(wf, leaf, "edit").getByTestId("as-wtab-close").click();
+  await dialog.getByTestId("confirm-ok").click();
+  await expect(tabOf(wf, leaf, "edit")).toHaveCount(0);
+  await expect(tabOf(wf, mid, "edit")).toHaveAttribute("data-active", "true");
+  await expect(op(mcv, "Call")).toBeFocused();
+  // the stored Leaf has none of the discarded edit
+  expect((await call("GET", `${api}/definitions/${leaf}`)).body.draft?.body?.data?.data).toBeUndefined();
+
+  // closing Middle closes the pinned Leaf tab opened from it too, after the confirmation
+  await tabOf(wf, mid, "edit").getByTestId("as-wtab-close").click();
+  await expect(dialog).toContainText("Middle has unsaved changes");
+  await dialog.getByTestId("confirm-ok").click();
+  await expect(wf.getByTestId("as-tabs")).toHaveCount(0);
+  await expect(wf.getByTestId("as-child-slot")).toHaveCount(0);
+  await expect(wf).toHaveAttribute("data-child", "");
+  await expect(op(cv, "A")).toBeFocused();
+  await expect(wf).toHaveAttribute("data-unsaved", "true");
+  await expect(cv.getByTestId("ncv-zoom")).toHaveText(zoom!);
+
+  // a clean tab closes without a question; reopened, Middle is read again without the discarded edit
+  await cv.getByTestId("as-d-call-edit").click();
+  await expect(m.getByTestId("as-title").first()).toHaveText("Middle");
+  await expect(m).toHaveAttribute("data-unsaved", "false");
+  await expect(mcv.locator('[data-testid="dat-node"][data-data="data"]')).toHaveCount(0);
+  await tabOf(wf, mid, "edit").getByTestId("as-wtab-close").click();
+  await expect(dialog).toHaveCount(0);
+  await expect(wf.getByTestId("as-tabs")).toHaveCount(0);
+
+  // a path of the call hierarchy opens a pinned, read-only tab per level, the deepest one shown
+  await cv.getByTestId("cmp-hierarchy").locator(`[data-testid="cmp-hier-node"][data-workflow="${leaf}"]`).getByTestId("cmp-hier-open").first().click();
+  const mv = viewOf(wf, mid, 1);
+  await expect(tabOf(wf, leaf, "view")).toHaveAttribute("data-active", "true");
+  await expect(wf.getByTestId("as-wtab")).toHaveCount(3);
+  await expect(lv.getByTestId("as-child-trail")).toHaveText("Main › Middle r1 › Call › Leaf");
+  await lv.getByTestId("as-child-back").click();
+  await expect(tabOf(wf, mid, "view")).toHaveAttribute("data-active", "true");
+  await expect(op(designerCanvas(mv), "Call")).toBeFocused();
+  // the call panel's Open child refocuses the open Leaf r1 tab
+  await selectNode(designerCanvas(mv), "Call");
+  await designerCanvas(mv).getByTestId("as-d-call-open").click();
+  await expect(tabOf(wf, leaf, "view")).toHaveAttribute("data-active", "true");
+  await expect(wf.getByTestId("as-wtab")).toHaveCount(3);
+  // closing the clean Middle r1 closes Leaf r1 too, without a question
+  await tabOf(wf, mid, "view").getByTestId("as-wtab-close").click();
+  await expect(dialog).toHaveCount(0);
+  await expect(wf.getByTestId("as-tabs")).toHaveCount(0);
   expect(errs).toEqual([]);
 });
