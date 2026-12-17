@@ -1567,7 +1567,7 @@ One message of a Copilot thread: the author's, then the Copilot's answer to it (
 | `role` | TEXT | `author` or `copilot`. |
 | `mode` | TEXT | `discuss` (an answer in words) or `propose` (an answer with a design). |
 | `text` | TEXT | The author's words, or the Copilot's reply. |
-| `target` | TEXT NULL | What the author had selected (a node path or `data:<id>`); none: the whole workflow. |
+| `target` | TEXT NULL | What the author had selected: a node path or `data:<id>`, several selected together one per line; none: the whole workflow. |
 | `status` | TEXT | `pending`, `done` or `failed` (a pending answer no task answers any more reads as failed: interrupted). |
 | `error` | TEXT NULL | Why an answer failed. |
 | `proposal` | TEXT (JSON) NULL | A propose answer's design, its base working copy and digest, the base revisions of the Agents it changes, the diff, the diagnostics, the callers and the other users of a changed Agent. |

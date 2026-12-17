@@ -243,6 +243,8 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
     writePersistentState(`studio.designer.${key}`, { ...m, dock: m.dock === "component" || m.dock === "debugger" ? "diagnostics" : m.dock });
   }, [key, sel, dock, height, dockOpen]);
   const ready = !!st && !!ed;
+  // what the Copilot discusses: the marked nodes (Shift+ or Ctrl+click) and then the selected node or data
+  const picked = !ed ? [] : [...new Set([...ed.marks, ...(sel ? [sel] : [])])].filter((k) => k.startsWith("data:") || !!nodeAt(ed.def, k));
   // Apply in the Copilot: the palette is read with the Agent revisions the new graph pins, then the graph is one
   // undoable change of the working copy (nodes without a position are laid out by the canvas)
   const copilotApplied = async (a: CopilotApplied, base: Record<string, unknown>) => {
@@ -527,6 +529,11 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
             <button className={`btn small${blankGraph(ed.def) && !ed.readOnly ? " primary" : ""}`} aria-pressed={dockOpen && dock === "copilot"} onClick={() => openDock("copilot")} data-testid="as-d-copilot"
               data-suggested={blankGraph(ed.def) && !ed.readOnly ? "true" : "false"}
               title="Describe what this workflow should do in your own words: discuss it with an agent, then let it generate or change the design">✦ Copilot</button>
+            {ed.marks.length > 0 && <>
+              <button className="btn small" onClick={() => openDock("copilot")} data-testid="as-d-discuss-sel" data-count={picked.length}
+                title={`Discuss these with the Copilot (their design, how they fit together) or ask it to refine them: ${picked.map((k) => k.replace(/^data:/, "")).join(", ")}`}>💬 Discuss {picked.length} selected</button>
+              <button className="btn small" onClick={() => ed.clearMarks()} data-testid="as-d-unmark" aria-label="Unmark all nodes" title="Unmark all nodes">✕</button>
+            </>}
           </span>
           <div ref={setTools} className="as-tools" />
           <span className="as-d-status" title={msg?.text ?? ""}><Status msg={msg} /></span>
@@ -618,7 +625,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
         </div>
         {/* kept mounted: an answer being written, the composer's text and the conversation survive a tab switch */}
         <div className="as-dock-body" hidden={!dockOpen || dock !== "copilot"}>
-          <StudioCopilot store={store} definition={item.definition} name={item.name} selection={running ? null : sel} shown={shown && dockOpen && dock === "copilot"} onApply={copilotApplied}
+          <StudioCopilot store={store} definition={item.definition} name={item.name} selection={running ? [] : picked} shown={shown && dockOpen && dock === "copilot"} onApply={copilotApplied}
             current={() => { const e = edNow.current!; return { body: asBody(e.def), empty: blankGraph(e.def), readOnly: e.readOnly }; }} />
         </div>
         {debugRun && debugRun === run && <div className="as-dock-body" hidden={!dockOpen || !running || dock !== "debugger"}>

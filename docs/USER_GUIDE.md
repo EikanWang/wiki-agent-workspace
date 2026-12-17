@@ -1543,7 +1543,7 @@ profile (see **Runs** below). See
     same choices as menus, so everything can be done from the keyboard.
   - The inspector edits the selected node (ports, routes, a Loop's limit, feedback and exits, a Decision's arms) or
     data node (run input, literal or produced value). Renaming a node updates every reference to it.
-  - **Group into Loop** puts the marked nodes (Shift+click, or the box in the inspector) into a new Loop.
+  - **Group into Loop** puts the marked nodes (Shift+ or Ctrl+click, or the box in the inspector) into a new Loop.
   - **Delete…** first lists what goes with the selection: its consumers, feedback, result bindings and routes.
   - **↶ Undo** and **↷ Redo** step through your edits (Ctrl+Z, Ctrl+Shift+Z).
 - **Drafts and publishing.** Edits are checked as you make them. The problems are listed under the canvas and marked
@@ -2001,7 +2001,7 @@ which close with Escape.
     - **Opt in first.** Choose the agent CLI that answers (one this host enables) and optionally a model, then
       **Start Copilot**. Nothing is chosen for you and no setting is changed. If the host does not allow live model
       calls, the tab says so and the Copilot is unavailable. By starting, you agree that each message goes to that CLI
-      with this workflow, the selected step, the conversation so far and the project's Agents (names, instructions,
+      with this workflow, the selected or marked steps, the conversation so far and the project's Agents (names, instructions,
       ports). What the CLI may do on its own is shown under the choice: Codex runs in its read-only sandbox and
       Antigravity in plan mode, but OpenCode keeps its own configured permissions (its tools may read files, run
       commands or use the web if your OpenCode configuration allows it). Each session starts in an empty scratch
@@ -2014,6 +2014,15 @@ which close with Escape.
       about that step, and the Copilot changes what is around it so everything still fits (untick it for the whole
       workflow). The Copilot can design or change any part: inputs and data, Agents (new ones, or the instructions
       and ports of an existing one), Branches, a Loop, approval and question Waits, calls of other workflows, the End.
+    - **Several steps together.** Shift+click or Ctrl+click (⌘+click) nodes on the canvas to mark them (click a
+      marked one again to unmark it). The design bar then shows **💬 Discuss *n* selected**. It opens the Copilot
+      about the marked nodes and the selected node or data, listed under **about *n* selected**. **✕** unmarks them
+      all. Every message is about all of them together until you untick it. With a selection, one click asks:
+      **Explain** (what they do and how they work together), **Review design** (what is unclear, missing, redundant
+      or fragile, with no change made) or **Refine** (a proposal that improves them and keeps the rest working).
+      Anything you typed is added to the ask. A Refine proposal is reviewed and applied like any other: each
+      Agent it changes gets its next revision. The marks are also what **Group into Loop** and **Extract as Agent**
+      use.
     - **Review the proposal.** It lists the Agents it creates or changes (with their instructions), every change of
       the graph in words, the problems the validator still finds, what a caller of this workflow would see differently
       (and which workflows call it) and the other workflows that use a changed Agent (they keep the revision they

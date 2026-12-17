@@ -46,6 +46,7 @@ log = logging.getLogger(__name__)
 
 MODES = ("discuss", "propose")
 TEXT_LIMIT = 8000
+TARGETS = 40  # nodes and data a message can be about together
 HISTORY = 24  # earlier messages in a prompt
 REPAIRS = 2  # how often an invalid design is sent back with its diagnostics
 AGENT_LIMIT = 12
@@ -91,9 +92,18 @@ def _thread(db, actor: str, thread_id: str, cap: str = "read"):
     return row
 
 
+def _targets(x: Any) -> list[str]:
+    """The selection a message is about: several node paths or data:<id> are kept one per line in `target`."""
+    if isinstance(x, list):
+        return [str(t) for t in x if t]
+    return [t for t in x.split("\n") if t] if isinstance(x, str) else []
+
+
 def _message_view(row) -> dict[str, Any]:
+    tg = _targets(row["target"])
     out = {"message": row["msg_id"], "seq": row["seq"], "role": row["role"], "mode": row["mode"], "text": row["text"],
-           "target": row["target"], "status": row["status"], "error": row["error"], "meta": loads(row["meta"]),
+           "target": tg[0] if len(tg) == 1 else None, "targets": tg, "status": row["status"], "error": row["error"],
+           "meta": loads(row["meta"]),
            "proposal": loads(row["proposal"]), "proposalStatus": row["proposal_status"]}
     if out["status"] == "pending" and row["msg_id"] not in RUNNING:
         out |= {"status": "failed", "error": "the answer was interrupted (the server restarted): send it again"}
@@ -157,9 +167,11 @@ def _body_of(x: Any) -> dict[str, Any]:
 
 def add_turn(db, actor: str, thread_id: str, body: dict[str, Any]) -> dict[str, Any]:
     """The author's message and the Copilot's pending answer. `workflow` is the working copy the author looks at (the
-    base of a proposal), `target` the selected node path or `data:<id>` (none: the whole workflow)."""
+    base of a proposal), `target` the selected node path or `data:<id>`, or `targets` several of them selected
+    together (none: the whole workflow)."""
     t = _thread(db, actor, thread_id, "edit")
-    text, mode, target = body.get("text"), body.get("mode", "discuss"), body.get("target")
+    text, mode = body.get("text"), body.get("mode", "discuss")
+    target, targets = body.get("target"), body.get("targets")
     if mode not in MODES:
         raise bad("mode is discuss or propose", location="mode")
     if not isinstance(text, str) or not text.strip():
@@ -168,8 +180,15 @@ def add_turn(db, actor: str, thread_id: str, body: dict[str, Any]) -> dict[str, 
         text = ""
     if len(text) > TEXT_LIMIT:
         raise bad(f"a message has at most {TEXT_LIMIT} characters", location="text")
-    if target is not None and not (isinstance(target, str) and 0 < len(target) <= 300):
+    if target is not None and not (isinstance(target, str) and 0 < len(target) <= 300 and "\n" not in target):
         raise bad("target is a node path or data:<id>", location="target")
+    if targets is not None:
+        if target is not None:
+            raise bad("give target or targets, not both", location="targets")
+        if not (isinstance(targets, list) and len(targets) <= TARGETS
+                and all(isinstance(x, str) and 0 < len(x) <= 300 and "\n" not in x for x in targets)):
+            raise bad(f"targets lists at most {TARGETS} node paths or data:<id>", location="targets")
+        target = "\n".join(dict.fromkeys(targets)) or None
     base = _body_of(body.get("workflow"))
     if db.execute("SELECT 1 FROM copilot_message WHERE thread_id=? AND status='pending'", (thread_id,)).fetchone() \
             and any(r[0] in RUNNING for r in db.execute("SELECT msg_id FROM copilot_message WHERE thread_id=? AND "
@@ -484,7 +503,8 @@ def _history(db, thread_id: str, before: int) -> list[str]:
         (loads(r["meta"]) or {}).get("unrealised") or (r["proposal_status"] == "open" and not (loads(r["proposal"]) or {}).get("valid", True)))), None)
     for r in reversed(rows):
         if r["role"] == "author":
-            out.append(f"AUTHOR ({r['mode']}{', about ' + r['target'] if r['target'] else ''}): {_short(r['text'])}")
+            about = ", ".join(_targets(r["target"]))
+            out.append(f"AUTHOR ({r['mode']}{', about ' + about if about else ''}): {_short(r['text'])}")
         elif r["status"] == "done":
             p = loads(r["proposal"])
             line = f"COPILOT: {_short(r['text'])}"
@@ -535,8 +555,20 @@ def build_prompt(db, actor: str, msg_id: str) -> tuple[str, dict[str, Any]]:
     shown = _named(db, t["project_id"], base, agents)
     parts.append("The workflow now: " + ("empty — nothing is designed yet; start from the author's words."
                                          if empty else json.dumps(shown, ensure_ascii=False)))
-    if ans["target"]:
-        tgt = ans["target"]
+    targets = _targets(ans["target"])
+    if len(targets) > 1:
+        parts.append(f"The author has selected these {len(targets)} parts of the workflow together:")
+        for tgt in targets:
+            if tgt.startswith("data:"):
+                parts.append(f"- the data {tgt[5:]}: "
+                             + json.dumps((base.get("data") or {}).get(tgt[5:]), ensure_ascii=False))
+            else:
+                parts.append(f"- the step {tgt}: " + json.dumps(_node_at(shown, tgt), ensure_ascii=False))
+        parts.append("Their message is about these together (how they work with each other, their design, refining "
+                     "them) unless it says otherwise. When you change them, change what they need around them so "
+                     "everything still fits, and leave the other steps as they are unless they must change.")
+    elif targets:
+        tgt = targets[0]
         if tgt.startswith("data:"):
             rec = (base.get("data") or {}).get(tgt[5:])
             parts.append(f"The author has selected the data {tgt[5:]}: {json.dumps(rec, ensure_ascii=False)}. Their "
@@ -552,7 +584,7 @@ def build_prompt(db, actor: str, msg_id: str) -> tuple[str, dict[str, Any]]:
         "Generate the design from our conversation so far." if ans["mode"] == "propose" else "")
     parts += ["", "The author's message:", words]
     return "\n".join(parts), {"thread": dict(t), "base": base, "mode": ans["mode"], "agents": agents,
-                              "target": ans["target"]}
+                              "targets": targets}
 
 
 def _node_at(body: dict[str, Any], path: str) -> Any:
@@ -707,9 +739,11 @@ def _later_reads(body: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-def _moved_pins(db, base: dict[str, Any], body: dict[str, Any], latest: set[str], target: str | None) -> list[dict[str, Any]]:
-    """Warnings: a step that pinned an older revision of an Agent pins another one now, without being the step the
+def _moved_pins(db, base: dict[str, Any], body: dict[str, Any], latest: set[str],
+                target: str | list[str] | None) -> list[dict[str, Any]]:
+    """Warnings: a step that pinned an older revision of an Agent pins another one now, without being a step the
     author asked about."""
+    asked = set(_targets(target))
     now = dict(release.handler_refs(body))
     out = []
     for path, n in release.handler_refs(base):
@@ -717,7 +751,7 @@ def _moved_pins(db, base: dict[str, Any], body: dict[str, Any], latest: set[str]
         if n.get("kind") != "agent" or not isinstance(h0, str) or not h0.startswith("agent.") or h0 in latest:
             continue
         h1 = (m or {}).get("handler")
-        if not isinstance(h1, str) or h1 == h0 or not h1.startswith("agent.") or path == target:
+        if not isinstance(h1, str) or h1 == h0 or not h1.startswith("agent.") or path in asked:
             continue
         r0, r1 = release._rev(db, h0[6:]), release._rev(db, h1[6:])
         if r0 is not None and r1 is not None and r0["def_id"] == r1["def_id"]:
@@ -729,7 +763,8 @@ def _moved_pins(db, base: dict[str, Any], body: dict[str, Any], latest: set[str]
 
 
 def realise(db, actor: str, project: str, def_id: str, design: dict[str, Any], base: dict[str, Any],
-            live: dict[str, Any] | None, expect: dict[str, Any] | None = None, target: str | None = None) -> dict[str, Any]:
+            live: dict[str, Any] | None, expect: dict[str, Any] | None = None,
+            target: str | list[str] | None = None) -> dict[str, Any]:
     """Make the design's Agents (new ones on `live`, else the shared local Model; a changed one at its next revision),
     resolve every `agent:<Name>` (latest) and `agent:<Name>@r<N>` (that revision) handler and validate the whole
     graph. `expect`: the Agent identities the preview saw (`_identities`); any drift is `stale_revision`, so an Agent
@@ -960,7 +995,7 @@ def users(db, actor: str, def_id: str, agents: list[dict[str, Any]]) -> list[dic
 
 
 def preview(db, actor: str, project: str, def_id: str, design: dict[str, Any], base: dict[str, Any],
-            live: dict[str, Any] | None, target: str | None = None) -> dict[str, Any]:
+            live: dict[str, Any] | None, target: str | list[str] | None = None) -> dict[str, Any]:
     """`realise` rolled back: what Apply would make, nothing stored (the Agents' revision ids are not kept)."""
     try:
         with _savepoint(db):
@@ -1062,7 +1097,7 @@ async def _answer(ctx: Any, session: Any, actor: str, msg_id: str) -> None:
         live = {"provider": t["provider"], "model": t["model"]}
 
         def check(db):
-            return preview(db, actor, t["project_id"], t["def_id"], design, info["base"], live, info["target"])
+            return preview(db, actor, t["project_id"], t["def_id"], design, info["base"], live, info["targets"])
         try:
             res = await asyncio.to_thread(session.write, check)
             errs = service.errors_of(res["diagnostics"])
@@ -1089,7 +1124,8 @@ async def _answer(ctx: Any, session: Any, actor: str, msg_id: str) -> None:
                     "agents": [{k: v for k, v in a.items() if a["change"] == "changed" or k not in ("revision", "definition")}
                                for a in res["agents"]],
                     "diagnostics": res["diagnostics"], "diff": res["diff"], "callers": res["callers"],
-                    "users": res["users"], "valid": not errs, "live": live, "target": info["target"]}
+                    "users": res["users"], "valid": not errs, "live": live,
+                    "target": info["targets"][0] if len(info["targets"]) == 1 else None, "targets": info["targets"]}
         await asyncio.to_thread(session.write, _finish, msg_id, "done", reply or "Here is the design.", None, proposal, meta)
         return
 
@@ -1129,7 +1165,7 @@ def apply(db, actor: str, msg_id: str, body: dict[str, Any]) -> dict[str, Any]:
         if mode not in ("live", "local"):
             raise bad("agents is live or local", location="agents")
         res = realise(db, actor, t["project_id"], t["def_id"], p["design"], p["base"],
-                      p["live"] if mode == "live" else None, p.get("identities"), p.get("target"))
+                      p["live"] if mode == "live" else None, p.get("identities"), p.get("targets") or p.get("target"))
         errs = service.errors_of(res["diagnostics"])
         if errs:
             raise rejected("the design has errors now: nothing was applied (ask the Copilot to fix them)", "invalid",

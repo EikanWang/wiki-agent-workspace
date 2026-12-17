@@ -18,7 +18,7 @@ interface Proposal {
   callers: { interfaceChanges: string[]; callers: { name: string; site: string; pins: number; revision: number }[]; affected: boolean };
   users: { agent: string; name: string; revision: number; pins: number }[]; live: { provider: string; model: string }; target: string | null;
 }
-interface Message { message: string; seq: number; role: "author" | "copilot"; mode: "discuss" | "propose"; text: string; target: string | null; status: "pending" | "done" | "failed"; error: string | null;
+interface Message { message: string; seq: number; role: "author" | "copilot"; mode: "discuss" | "propose"; text: string; target: string | null; targets?: string[]; status: "pending" | "done" | "failed"; error: string | null;
   meta: { questions?: string[]; ready?: boolean; assumptions?: string[]; unrealised?: boolean; diagnostics?: Diag[] } | null;
   proposal: (Proposal & { base?: Record<string, unknown> }) | null; proposalStatus: "open" | "applied" | "discarded" | null }
 interface Thread { thread: string; title: string; provider: string; model: string; messages: Message[] }
@@ -32,14 +32,26 @@ interface Props {
   store: string; definition: string; name: string;
   /** The working copy now (its body, as the store keeps it), whether it is empty and why it cannot be edited. */
   current: () => { body: Record<string, unknown>; empty: boolean; readOnly: string | null };
-  /** The selected node path or data:<id> (none: the whole workflow). */
-  selection: string | null;
+  /** The marked and selected node paths and data:<id> (none: the whole workflow). */
+  selection: string[];
   /** Put an applied body into the working copy (one undoable change), only while the working copy is still `base`. */
   onApply: (a: CopilotApplied, base: Record<string, unknown>) => Promise<void>;
   shown: boolean;
 }
 
 const pendingOf = (t: Thread | null) => t?.messages.some((m) => m.status === "pending") ?? false;
+const label = (k: string) => k.replace(/^data:/, "");
+const targetsOf = (m: Message) => m.targets ?? (m.target ? [m.target] : []);
+
+/** One-click asks about the selection: talked through (discuss) or a design that refines it (propose). */
+const ASKS: { id: string; label: string; mode: "discuss" | "propose"; title: string; text: (n: number) => string }[] = [
+  { id: "explain", label: "Explain", mode: "discuss", title: "What these do and how they work together",
+    text: (n) => n > 1 ? "Explain what these steps do and how they work together: what each one reads and writes, and how they route to each other." : "Explain what this step does: what it reads and writes, and where it routes." },
+  { id: "review", label: "Review design", mode: "discuss", title: "What is unclear, missing, redundant or fragile, and what to improve",
+    text: (n) => `Review the design of ${n > 1 ? "these steps" : "this step"}: what is unclear, missing, redundant or fragile (instructions, ports, data, routes), and what would you change? Don't change anything yet.` },
+  { id: "refine", label: "Refine", mode: "propose", title: "Ask for a design that improves them (you review it before Apply)",
+    text: (n) => `Refine ${n > 1 ? "these steps" : "this step"}: improve their instructions, ports, data and routes where it helps, keep what they do, and keep the rest of the workflow working.` },
+];
 
 export default function StudioCopilot({ store, definition, name, current, selection, onApply, shown }: Props) {
   const base = storePath(store);
@@ -50,6 +62,9 @@ export default function StudioCopilot({ store, definition, name, current, select
   const [model, setModel] = useState("");
   const [text, setText] = useState("");
   const [about, setAbout] = useState(true);
+  // a new selection is what the next message is about again
+  const selKey = selection.join("\n");
+  useEffect(() => { setAbout(true); }, [selKey]);
   const [agents, setAgents] = useState<"live" | "local">("live");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -85,14 +100,14 @@ export default function StudioCopilot({ store, definition, name, current, select
       setThreads((l) => [{ thread: t.thread, title: t.title, provider: t.provider, model: t.model, messages: 0 }, ...(l ?? [])]);
     } catch (e) { setError(errText(e)); } finally { setBusy(false); }
   };
-  const send = async (mode: "discuss" | "propose", words = text) => {
+  const send = async (mode: "discuss" | "propose", words = text, clear = words === text) => {
     if (!thread) return;
     setError(null); setStale(null); setBusy(true);
     try {
       const now = current();
-      const target = about && selection ? selection : null;
-      await spost(`${base}/copilot/threads/${cap(thread.thread)}/messages`, { text: words.trim(), mode, target, workflow: now.body, requestId: requestId("copilot-msg") });
-      if (words === text) setText("");
+      const targets = about ? selection : [];
+      await spost(`${base}/copilot/threads/${cap(thread.thread)}/messages`, { text: words.trim(), mode, ...(targets.length > 1 ? { targets } : { target: targets[0] ?? null }), workflow: now.body, requestId: requestId("copilot-msg") });
+      if (clear) setText("");
       await loadThread(thread.thread);
     } catch (e) { setError(errText(e)); } finally { setBusy(false); }
   };
@@ -155,7 +170,7 @@ export default function StudioCopilot({ store, definition, name, current, select
         </form>
       )}
       {avail.available && <p className="small muted" data-testid="as-cp-scope">By starting, you opt in to sending each message to the agent CLI you choose, on this
-        host, together with this workflow, the selected step, the conversation so far and the project&apos;s Agents (names, instructions, ports). The
+        host, together with this workflow, the selected or marked steps, the conversation so far and the project&apos;s Agents (names, instructions, ports). The
         conversation is kept in this store, so you can come back to it.</p>}
       {avail.available && provider && <p className="small muted" data-testid="as-cp-behaviour">{String(avail.behaviour[provider] ?? "")}</p>}
       {!!threads?.length && <p className="small muted">Earlier conversations: {threads.map((t) => <button key={t.thread} className="link-btn" onClick={() => void loadThread(t.thread)} data-testid="as-cp-thread">{t.provider}{t.model ? ` · ${t.model}` : ""} ({t.messages})</button>)}</p>}
@@ -186,13 +201,23 @@ export default function StudioCopilot({ store, definition, name, current, select
         <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} placeholder={now.empty ? `e.g. ${COPILOT_EXAMPLE}` : "What should change? e.g. “have a person approve the answer before it is sent”"}
           aria-label="Message to the Copilot" data-testid="as-cp-text" onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && text.trim()) { e.preventDefault(); void send("discuss"); } }} />
         <div className="as-row">
-          {selection && <label className="small" title="The Copilot reads your message as being about the selected step (it keeps the rest working)">
-            <input type="checkbox" checked={about} onChange={(e) => setAbout(e.target.checked)} data-testid="as-cp-about" /> about <code>{selection.replace(/^data:/, "")}</code></label>}
+          {selection.length > 0 && <label className="small" data-testid="as-cp-about-label" data-count={selection.length}
+            title={selection.length > 1 ? "The Copilot reads your message as being about these marked and selected parts together (it keeps the rest working). Shift+ or Ctrl+click nodes on the canvas to add or remove them." : "The Copilot reads your message as being about the selected step (it keeps the rest working). Shift+ or Ctrl+click more nodes to discuss several together."}>
+            <input type="checkbox" checked={about} onChange={(e) => setAbout(e.target.checked)} data-testid="as-cp-about" /> about{" "}
+            {selection.length > 1 ? <span data-testid="as-cp-about-list">{selection.length} selected: {selection.map((k, i) => <span key={k}>{i ? ", " : ""}<code>{label(k)}</code></span>)}</span> : <code>{label(selection[0])}</code>}</label>}
           <button className="btn small" disabled={busy || waiting || !text.trim()} data-testid="as-cp-discuss" title="Talk it through: the Copilot answers and asks about what is unclear (no design)">Discuss</button>
           <button type="button" className="btn small primary" disabled={busy || waiting || (!text.trim() && !thread.messages.length)} onClick={() => void send("propose")} data-testid="as-cp-propose"
             title={text.trim() ? "Ask for a design of this message (and the conversation so far)" : "Ask for a design from the conversation so far"}>{designLabel}</button>
           {waiting && <span className="small muted" role="status" data-testid="as-cp-waiting">the Copilot is answering…</span>}
         </div>
+        {selection.length > 0 && about && !now.empty && (
+          <div className="as-row small" role="group" aria-label="Ask about the selection" data-testid="as-cp-asks">
+            <span className="muted">Ask about {selection.length > 1 ? `these ${selection.length}` : "it"}:</span>
+            {ASKS.map((a) => <button key={a.id} type="button" className={`btn small${a.mode === "propose" ? " primary" : ""}`} disabled={busy || waiting || (a.mode === "propose" && !!now.readOnly)}
+              onClick={() => void send(a.mode, text.trim() ? `${a.text(selection.length)}\n\n${text.trim()}` : a.text(selection.length), !!text.trim())} data-testid={`as-cp-ask-${a.id}`}
+              title={`${a.title}${text.trim() ? " (your message is added to it)" : ""}`}>{a.label}</button>)}
+          </div>
+        )}
       </form>
       {error && <div className="small error-text" role="alert" data-testid="as-cp-error">{error}</div>}
     </div>
@@ -202,7 +227,7 @@ export default function StudioCopilot({ store, definition, name, current, select
 function CopilotMessage({ m, busy, readOnly, stale, canPlace, onApply, onDiscard, onFix, onRegenerate }: { m: Message; busy: boolean; readOnly: string | null; stale: boolean; canPlace: boolean; onApply: () => void; onDiscard: () => void; onFix: () => void; onRegenerate: () => void }) {
   if (m.role === "author") return (
     <div className="as-cp-msg author" data-testid="as-cp-msg" data-role="author" data-mode={m.mode}>
-      <b className="small">You{m.mode === "propose" ? " (asked for a design)" : ""}{m.target ? <> · about <code>{m.target.replace(/^data:/, "")}</code></> : null}</b>
+      <b className="small">You{m.mode === "propose" ? " (asked for a design)" : ""}{targetsOf(m).length ? <> · about {targetsOf(m).map((k, i) => <span key={k}>{i ? ", " : ""}<code>{label(k)}</code></span>)}</> : null}</b>
       <div className="as-cp-text">{m.text || <span className="muted">Generate the design from our conversation.</span>}</div>
     </div>
   );

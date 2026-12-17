@@ -792,7 +792,7 @@ export interface Editor {
   id: string; stamp: number; def: WDef; layout: NLayout; saved: NativeDef | null; readOnly: string | null; draft: boolean; base: number; head: number;
   dirty: boolean; edited: boolean; stale: boolean; busy: boolean; canUndo: boolean; canRedo: boolean; diag: Diag; notice: Msg; marks: string[];
   commit: (def: WDef, layout?: NLayout) => void; run: (r: Res | { def: WDef; layout: NLayout; sel?: string } | { error: string }) => boolean;
-  setLayout: (l: NLayout) => void; undo: () => void; redo: () => void; say: (m: Msg) => void; select: (k: string | null) => void; mark: (path: string) => void;
+  setLayout: (l: NLayout) => void; undo: () => void; redo: () => void; say: (m: Msg) => void; select: (k: string | null) => void; mark: (path: string) => void; clearMarks: () => void;
   saveDraft: () => Promise<boolean>; publish: () => Promise<boolean>; discardDraft: () => Promise<void>; revert: () => void; reload: (revision?: number) => void;
   /** The stored draft this working copy saves into (null: none yet). */
   token: string | null;
@@ -888,6 +888,7 @@ export function useCanvasEditor(src: Source | null, o: { select: (k: string | nu
       undo: () => change((x) => { const s = x.past[x.past.length - 1]; return s ? { ...x, def: s.def, layout: { ...s.layout, view: x.layout.view }, past: x.past.slice(0, -1), future: [{ def: x.def, layout: x.layout }, ...x.future] } : x; }),
       redo: () => change((x) => { const s = x.future[0]; return s ? { ...x, def: s.def, layout: { ...s.layout, view: x.layout.view }, future: x.future.slice(1), past: [...x.past, { def: x.def, layout: x.layout }] } : x; }),
       mark: (path: string) => setMarks((m) => (m.includes(path) ? m.filter((p) => p !== path) : [...m, path])),
+      clearMarks: () => setMarks((m) => (m.length ? [] : m)),
       settle: async () => {
         pendingLayout.current?.();
         for (let c = chain.current; ; c = chain.current) { await c; if (c === chain.current) break; }
@@ -1162,7 +1163,7 @@ function Sheet({ def, reg, layout, geo, mode, zoom, sel, marks, problems, overla
   const click = (key: string) => (e: React.MouseEvent) => {
     e.stopPropagation();
     if (moved.current) { moved.current = false; return; }
-    if (e.shiftKey && !key.startsWith("data:") && !readOnly) onMark(key); else onSel(key);
+    if ((e.shiftKey || e.ctrlKey || e.metaKey) && !key.startsWith("data:") && !readOnly) onMark(key); else onSel(key);
   };
   const wire = (from: WireFrom | null, x: number, y: number) => (e: React.PointerEvent) => {
     if (e.button !== 0 || readOnly || !from) return;
@@ -1916,7 +1917,7 @@ function NodeInspector({ ed, reg, path, ro, problems, askDelete, onCommitted }: 
           {kind === "branch" && <AddField label="New case (true / false for a Boolean selector, or every label of an enumeration)" test="ncv-case" placeholder="case" disabled={ro} onAdd={(name) => change((m) => { if (has(m.next, name)) return `The case ${name} exists`; m.next = { ...(m.next ?? {}), [name]: { node: "" } }; })} />}
         </fieldset>
       )}
-      {!loop && kind !== "end" && <label className="wf-inline small"><input type="checkbox" checked={ed.marks.includes(path)} disabled={ro} onChange={() => ed.mark(path)} data-testid="ncv-mark" /> include in the next “Group into Loop” (also Shift+click on the canvas)</label>}
+      {!loop && kind !== "end" && <label className="wf-inline small"><input type="checkbox" checked={ed.marks.includes(path)} disabled={ro} onChange={() => ed.mark(path)} data-testid="ncv-mark" /> marked: for Group into Loop, Extract as Agent and Copilot (also Shift+ or Ctrl+click on the canvas)</label>}
       <button className="btn danger" disabled={ro} onClick={() => askDelete(path)} data-testid="ncv-node-delete">Delete {path}…</button>
     </div>
   );

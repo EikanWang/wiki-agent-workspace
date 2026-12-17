@@ -137,6 +137,68 @@ test("a blank project is designed from plain words, refined at a selected step, 
   expect(errs).toEqual([]);
 });
 
+test("several nodes marked on the canvas are discussed and refined together with the Copilot", async ({ page, request }) => {
+  const { errs } = await login(page);
+  const { panel, view } = await newStore(page, "copilot4");
+  await panel.getByTestId("as-project-new").click();
+  await panel.getByTestId("as-new-project").fill("Together");
+  await panel.getByTestId("as-new-project-go").click();
+  const wf = view.getByTestId("as-workflow").first();
+  await expect(wf.getByTestId("as-title")).toHaveText("Together");
+  await wf.getByTestId("as-d-copilot").click();
+  const cp = wf.getByTestId("as-cp");
+  await optIn(cp);
+  await request.post("/e2e/agent-replies", { data: [block({ reply: "Three steps.", design: { agents: [ANSWERER, CHECKER, EDITOR], workflow: graph() } })] });
+  await cp.getByTestId("as-cp-text").fill(WIKI);
+  await cp.getByTestId("as-cp-propose").click();
+  let a = await answered(cp);
+  await a.getByTestId("as-cp-apply").click();
+  await expect(a.getByTestId("as-cp-proposal")).toHaveAttribute("data-status", "applied");
+  await expect(wf.getByTestId("as-d-discuss-sel")).toHaveCount(0); // nothing marked yet
+
+  // Shift+click and Ctrl+click mark two nodes; the design bar offers to discuss them
+  await op(wf, "Check").locator("rect").first().click({ modifiers: ["Shift"] });
+  await op(wf, "Edit").locator("rect").first().click({ modifiers: ["Control"] });
+  for (const n of ["Check", "Edit"]) await expect(op(wf, n)).toHaveAttribute("data-marked", "true");
+  await expect(wf.getByTestId("as-d-discuss-sel")).toHaveText("💬 Discuss 2 selected");
+  await wf.getByTestId("as-d-discuss-sel").click();
+  await expect(wf.getByTestId("as-dock")).toHaveAttribute("data-tab", "copilot");
+  await expect(cp.getByTestId("as-cp-about")).toBeChecked();
+  await expect(cp.getByTestId("as-cp-about-list")).toHaveText("2 selected: Check, Edit");
+
+  // Review design: a discussion about both, nothing proposed
+  await request.post("/e2e/agent-replies", { data: [block({ reply: "The Editor never sees why the Fact checker objected.", questions: ["Should the Editor fix what the checker found?"], ready: true })] });
+  await cp.getByTestId("as-cp-ask-review").click();
+  a = await answered(cp);
+  await expect(a.getByTestId("as-cp-reply")).toContainText("never sees why");
+  const author = cp.locator('[data-testid="as-cp-msg"][data-role="author"]').last();
+  await expect(author).toContainText("about Check, Edit");
+  await expect(author).toContainText("Review the design of these steps");
+
+  // Refine: one proposal changes both Agents; Apply freezes their next revisions
+  const stricter = { ...CHECKER, instructions: "Check every claim; quote the supporting sentence." };
+  const fixer = { ...EDITOR, instructions: "Fix what the verdict found, then improve the wording." };
+  await request.post("/e2e/agent-replies", { data: [block({ reply: "Both refined.", design: { agents: [stricter, fixer], workflow: graph() } })] });
+  await cp.getByTestId("as-cp-text").fill("the Editor should fix what the checker found");
+  await cp.getByTestId("as-cp-ask-refine").click();
+  a = await answered(cp);
+  const p = a.getByTestId("as-cp-proposal");
+  await expect(p.locator('[data-testid="as-cp-agent"][data-change="changed"]')).toHaveCount(2);
+  const asked = cp.locator('[data-testid="as-cp-msg"][data-role="author"]').last();
+  await expect(asked).toContainText("asked for a design");
+  await expect(asked).toContainText("the Editor should fix what the checker found");
+  await expect(cp.getByTestId("as-cp-text")).toHaveValue("");
+  await p.getByTestId("as-cp-apply").click();
+  await expect(p).toHaveAttribute("data-status", "applied");
+  await expect(wf.getByTestId("as-msg").first()).toContainText("2 Agents changed");
+
+  // ✕ unmarks all; the selection left is the clicked node only
+  await wf.getByTestId("as-d-unmark").click();
+  await expect(wf.getByTestId("as-d-discuss-sel")).toHaveCount(0);
+  await expect(op(wf, "Check")).toHaveAttribute("data-marked", "false");
+  expect(errs).toEqual([]);
+});
+
 const CHILD = {
   schemaVersion: 4, registry: "studio@1", entry: "Add", returns: ["completed"],
   data: { x: { type: "Integer", input: "x" }, y: { type: "Integer" }, r: { type: "Integer" } },

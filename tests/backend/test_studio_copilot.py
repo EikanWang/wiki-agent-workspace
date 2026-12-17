@@ -88,9 +88,10 @@ async def _wait(h, thread, n):
     raise AssertionError(t)
 
 
-async def _say(h, thread, text, mode="discuss", workflow=None, target=None):
+async def _say(h, thread, text, mode="discuss", workflow=None, target=None, targets=None):
+    sel = {"targets": targets} if targets is not None else {"target": target}
     r = await h.ok("post", f"/copilot/threads/{thread}/messages",
-                   {"text": text, "mode": mode, "workflow": workflow, "target": target, "requestId": h.key("m")},
+                   {"text": text, "mode": mode, "workflow": workflow, **sel, "requestId": h.key("m")},
                    status=(202,))
     t = await h.ok("get", f"/copilot/threads/{thread}")
     return await _wait(h, thread, next(i for i, m in enumerate(t["messages"]) if m["message"] == r["answer"]) + 1)
@@ -249,6 +250,39 @@ async def test_a_selected_step_is_refined_and_the_agent_changes_at_its_next_revi
     assert len(fc) == 2 and ap["body"]["nodes"]["Check"]["handler"] == f"agent.{fc[1]['revision']}"
     assert ap["body"]["nodes"]["Answer"]["handler"] == body["nodes"]["Answer"]["handler"]  # unchanged Agents keep theirs
     assert after["Answerer"]["revisions"] == before["Answerer"]["revisions"]
+
+
+async def test_several_selected_steps_are_discussed_and_refined_together(api, settings):
+    h, p, root, t, body = await _applied(api, settings)
+    # discussed together: every selected part is in the prompt, the message keeps the selection
+    _queue({"reply": "The Fact checker and the Editor both read the answer; the Editor ignores the verdict's reasons.",
+            "questions": [], "ready": True})
+    _, a = await _say(h, t, "review how these two work together", workflow=body, targets=["Check", "Edit", "data:verdict"])
+    pr = _turns()[-1]["prompt"]
+    assert "selected these 3 parts of the workflow together" in pr
+    assert "- the step Check:" in pr and "- the step Edit:" in pr and '- the data verdict: {"type": "Text"}' in pr
+    assert "The author has selected the step" not in pr
+    view = await h.ok("get", f"/copilot/threads/{t}")
+    asked = view["messages"][-2]
+    assert asked["targets"] == ["Check", "Edit", "data:verdict"] and asked["target"] is None
+    # refined together: both Agents change at their next revision in one proposal
+    stricter = dict(CHECKER, instructions="Check every claim; quote the supporting sentence.")
+    plainer = dict(EDITOR, instructions="Use plain words; keep every fact and the verdict's caveats.")
+    _queue({"reply": "Both refined.", "design": {"agents": [stricter, plainer], "workflow": wiki_graph()}})
+    _, b = await _say(h, t, "refine them", mode="propose", workflow=body, targets=["Check", "Edit"])
+    assert "AUTHOR (discuss, about Check, Edit, data:verdict)" in _turns()[-1]["prompt"]
+    prop = b["proposal"]
+    assert prop["valid"] and prop["targets"] == ["Check", "Edit"] and prop["target"] is None
+    assert sorted((x["name"], x["change"]) for x in prop["agents"]) == [("Editor", "changed"), ("Fact checker", "changed")]
+    ap = await h.ok("post", f"/copilot/messages/{b['message']}/apply", {"workflow": body})
+    after = await _agents(h, p)
+    assert len(after["Fact checker"]["revisions"]) == 2 and len(after["Editor"]["revisions"]) == 2
+    assert ap["body"]["nodes"]["Answer"]["handler"] == body["nodes"]["Answer"]["handler"]
+    # one selection or the other, never both; a bounded list
+    for bad in ({"target": "Check", "targets": ["Edit"]}, {"targets": "Check"}, {"targets": ["a\nb"]},
+                {"targets": [f"n{i}" for i in range(copilot.TARGETS + 1)]}):
+        r = await api.post(f"{h.base}/copilot/threads/{t}/messages", json={"text": "x", "workflow": body, **bad})
+        assert r.status_code == 400 and r.json()["error"]["location"] in ("target", "targets"), bad
 
 
 async def test_a_stale_agent_and_the_callers_of_a_changed_interface(api, settings):
