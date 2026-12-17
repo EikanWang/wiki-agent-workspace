@@ -22,7 +22,7 @@ project in one step (`studio/quickagent.py`, `POST /stores/{store}/projects/{pro
 Agent (`Agent`, `Agent 2`, …) with one Text output `result` written by `done`, the project's shared **Local test
 model** (the deterministic `provider.expr@1`, made once and reused) and a Skill of its own (`<name> skill`, package
 `agent-<id>`) generated from its ports. The request may give `name`, `interface`, `instructions` and `liveModel`
-`{provider, model}` for that first revision instead (the [Copilot](#copilot) creates designed Agents so). The node is placed with handler `agent.<revision>` (inside the selected Loop
+`{provider, model}` for that first revision instead (the Designer's [discussion](#designer-discussion) creates designed Agents so). The node is placed with handler `agent.<revision>` (inside the selected Loop
 when one is) and its inspector opens. **Apply** there (`POST /stores/{store}/agents/{definition}/apply`, with the
 `baseRevision` it edits: a newer one is a `stale_revision` conflict) freezes the next revision from the name,
 instructions, ports, outcomes, Model and Skill; an Agent that binds its generated Skill gets it regenerated from the
@@ -429,58 +429,79 @@ Secrets and tool limits:
   in order, as `{action, args: {name: expression}, credential?, as?, optional?}`. `as` binds the result for later
   calls and the outputs. A refused or failed `optional` call binds `null` and the Agent goes on.
 
-### Copilot
+### Designer discussion
 
-The Designer's **Copilot** (`backend/app/studio/copilot.py`, `frontend/src/components/studio/StudioCopilot.tsx`, the
-`copilot` tab of every Designer's dock, a child's opened with Edit child included) designs or changes a workflow
-from the author's plain words through one of the host's agent CLIs. The stored conversation is the
-`copilot_thread` / `copilot_message` tables ([SCHEMA.md](SCHEMA.md)).
+Every Designer's dock (a child's opened with Edit child included) has a **Discussion** tab
+(`backend/app/studio/discussion.py`, `frontend/src/components/studio/StudioDiscussion.tsx`): the app's standard agent
+discussion — `MessageView`, the composer, `ModelChoice` (agent / model / reasoning), the job stream, Cancel and Retry
+— about the workflow open there, which designs or changes it from the author's plain words. The stored conversation
+is the `copilot_thread` / `copilot_message` tables ([SCHEMA.md](SCHEMA.md); the names are those of schema 9).
+All routes are under `/api/v1/studio/stores/{s}`.
 
-- **Availability and opt-in.** `GET /stores/{s}/copilot` reports `available`, `live`, the enabled `providers`, their
-  `behaviour` and a `reason`. `POST /stores/{s}/copilot/threads {workflow, provider, model}` starts a thread for
-  one workflow: the provider must be named (`400` at `provider` otherwise) and pass `hostcli.problems` (`409
-  live_off` when `[workflows] live_models` is off, `provider_unavailable` …). No setting is changed.
-- **Turns.** `POST …/threads/{t}/messages {text, mode: discuss|propose, target?, workflow}` stores the author's
-  message and a pending answer (`202`; `409 copilot_busy` while one is answered) and answers in the background.
-  `workflow` is the Designer's working copy and the base of a proposal; `target` the selected node path or
-  `data:<id>`. Each answer is a fresh session of the thread's CLI started in an empty folder under
-  `<state>/workflow-sandbox/` (`HostAgentModel._turn`, origin `agentsys`). Studio offers it no tool, but does not
-  sandbox it: what it may do itself is the CLI's own behaviour (`hostcli.behaviour`, shown with the choice: Codex
-  read-only sandbox, Antigravity plan mode, OpenCode its own configured permissions). It gets the guide (what
-  Studio can do, and that Agents have no tools, so evidence is a run input), the actions (task handlers: ports,
-  grants, outcomes, `effect`), Waits, Ends and types of the release, the callable workflows, the project's Agents,
-  the working copy with its Agents named (`agent:<Name>` for the latest revision, `agent:<Name>@r<N>` for an older
-  pin), the selection and the last 24 messages (with the newest design that could not be applied and its
-  problems). The propose mode documents every node kind, Loop slots (`initial`, `current`, `feedback` per repeat
-  target), deterministic routing (chained Branches on the checkers' Booleans, no "combine" Agent, no retry the
-  author did not ask for) and how to change a graph without rebuilding it, with `copilot.PATTERNS` (each one a
-  valid design, `test_studio_copilot_patterns.py`). It answers one JSON object: `{reply, questions, ready}` (discuss) or `{reply,
-  assumptions, design: {agents, workflow}}` (propose). A design's Agent nodes name Agents (`agent:<Name>`): a listed
-  Agent that does not exist is created, a listed existing one is changed (`instructions`, `interface`), an unlisted
-  name pins the latest revision of that project Agent, `@r<N>` that revision, and a literal `agent.<rev>` is kept.
-  Beyond the validator, a step that reads data a later step of its scope writes (accepted for an optional port, but
-  never there) is `reads_later_output`, and an older pin moved outside the selected step is a `pin_moved` warning.
-  A design that cannot be realised at all keeps its `diagnostics` and `design` in the answer's `meta`
-  (`unrealised`). A pending answer that
-  no task of this process answers reads as `failed` (interrupted by a restart).
+- **Options.** `GET discussions` lists the enabled `providers` (`available` and a `reason` as `/bootstrap` reports
+  them, `behaviour`, `liveAgents`), the app's `default`, and `liveRuns` / `liveReason` (whether new Agents can bind
+  a live Model). `[workflows] live_models` does not gate a discussion; no setting is changed.
+- **Threads.** `GET workflows/{def}/discussions` lists one workflow's threads; `POST discussions/threads {workflow}`
+  starts one (no agent is chosen up front), `GET discussions/threads/{t}` reads it. A thread titled
+  `Copilot · …` (v9) reads `Discussion · …`, and a stored answer's role `copilot` reads `agent`.
+- **Turns.** `POST discussions/threads/{t}/messages {text, mode: discuss|propose, target?, workflow, model_choice?}`
+  stores the author's message and a pending answer (`202`; `409 discussion_busy` while one is answered) and answers
+  in the background. `model_choice` is `{provider, model, variant}` as in every discussion: none (or the one in use)
+  keeps the thread's session (`SessionService.session_for_model`); another one gets a session of that agent, model
+  and variant (origin `agentsys`: not listed in the wiki's session pickers). A malformed choice is `400`, an agent
+  the app does not enable `409 provider_unavailable`, one that cannot start now `503 PROVIDER_UNAVAILABLE`; nothing
+  is stored then. Each turn is a job of the app's agent runner
+  (`jobs.enqueue_turn`) in the thread's own empty folder `<state>/workflow-sandbox/discussions/<thread>`, read-only
+  where the CLI has such a mode and with no skills; its job id is in the answer's `meta.job` while it runs (stream,
+  `POST /api/v1/jobs/{id}/cancel` → `failed` with `CANCELLED`, permission requests as in any discussion), and the
+  answer's `choice`, `session` and `attempts[].observed` (the model and variant the CLI reported) stay in `meta`.
+  `POST discussions/messages/{m}/retry {model_choice?, session?: "new"}` answers a failed answer again in place.
+  Studio offers the agent no tool, but does not sandbox it: what it may do itself is the CLI's own behaviour
+  (`hostcli.behaviour`, shown under the picker: Codex read-only sandbox, Antigravity plan mode, OpenCode its own
+  configured permissions). `workflow` is the Designer's working copy and the base of a proposal; `target` the
+  selected node path or `data:<id>`. The prompt carries the guide (what Studio can do, and that Agents have no
+  tools, so evidence is a run input), the actions (task handlers: ports, grants, outcomes, `effect`), Waits, Ends
+  and types of the release, the callable workflows, the project's Agents, the working copy with its Agents named
+  (`agent:<Name>` for the latest revision, `agent:<Name>@r<N>` for an older pin), the selection and the last 24
+  messages (with the newest design that could not be applied and its problems), whichever agent wrote them. The
+  propose mode documents every node kind, Loop slots (`initial`, `current`, `feedback` per repeat target),
+  deterministic routing (chained Branches on the checkers' Booleans, no "combine" Agent, no retry the author did
+  not ask for) and how to change a graph without rebuilding it, with `discussion.PATTERNS` (each one a valid
+  design, `test_studio_discussion_patterns.py`). It answers one JSON object: `{reply, questions, ready}` (discuss)
+  or `{reply, assumptions, design: {agents, workflow}}` (propose). A design's Agent nodes name Agents
+  (`agent:<Name>`): a listed Agent that does not exist is created, a listed existing one is changed
+  (`instructions`, `interface`), an unlisted name pins the latest revision of that project Agent, `@r<N>` that
+  revision, and a literal `agent.<rev>` is kept. Beyond the validator, a step that reads data a later step of its
+  scope writes (accepted for an optional port, but never there) is `reads_later_output`, and an older pin moved
+  outside the selected step is a `pin_moved` warning. A design that cannot be realised at all keeps its
+  `diagnostics` and `design` in the answer's `meta` (`unrealised`). A pending answer that no task of this process
+  answers reads as `failed` (interrupted by a restart).
 - **Preview and repair.** The server realises the design inside a savepoint it rolls back (Agents created or
   applied with `quickagent`, handlers resolved, `service.validate_component` on the whole graph) and, while there
   are errors, sends them back to the CLI (at most `REPAIRS` = 2 times). The proposal keeps the design, the base and
   its digest, the `identities` of every Agent it names (each name's latest revision, or none; each `@r<N>`), a diff
   in words, the diagnostics, `callers` (the interface change from
   `grammar.interface_of` and the workflows whose frozen revisions call this one, `service.reverse_dependencies`) and
-  `users` (other workflows that pin a changed Agent).
-- **Apply.** `POST …/messages/{m}/apply {workflow, agents: live|local}` is refused when `workflow` is not the
+  `users` (other workflows that pin a changed Agent), and `agent`: the agent and model that answered it. Each time
+  a thread is read, every proposal's `live` is computed again for its own `agent` (`live_for`: that agent and model
+  when `hostcli.problems` allows live workflow calls with it now, else none, with `liveReason`), so it follows
+  `POST /studio/live` without a restart; a v9 proposal's agent is its stored `live`, else the answer's choice, else
+  the thread's. The Designer reads the options and the shown thread again on `studio-live-changed` and on focus;
+  its live / local choice belongs to each proposal card. Its loads of a thread are dropped when another thread is
+  selected meanwhile, and the composer's draft and `model_choice` are stored per thread.
+- **Apply.** `POST discussions/messages/{m}/apply {workflow, agents: live|local}` is refused when `workflow` is not the
   proposal's base (`409 stale_proposal`), when any Agent identity drifted (`409 stale_revision`: a newer revision,
   or an Agent of a new name made since, which is never overwritten), when the proposal is discarded
   (`proposal_closed`) or has errors (`422 invalid`); otherwise it freezes the Agents at once (new ones on the
-  thread's provider and model, or the shared local Model) and returns the resolved body, kept in `meta.applied`:
+  proposal's own agent and model, checked again now — the default when live; `409 live_off` otherwise — or the shared local
+  Model) and returns the resolved body, kept in `meta.applied`:
   applied again on its base it returns the same body with `replayed` and freezes nothing. The Designer reads the
   palette with its pins and commits it as one undoable change only if the working copy is still the base after
   those awaits; otherwise, or after a lost reply, **Put into working copy** replays it once the working copy is the
   base again. The workflow is not saved, frozen, run or deployed, and no frozen revision is edited; an Undo of the
-  graph does not remove the frozen Agents. A store of schema 8 gets the Copilot's tables at `init` (Initialize),
-  nothing else changing (`test_studio_copilot_upgrade.py`). `POST …/discard` closes a proposal.
+  graph does not remove the frozen Agents. A store of schema 8 gets the discussion's tables at `init` (Initialize),
+  nothing else changing; a v9 thread continues as it is (`test_studio_discussion_upgrade.py`). `POST
+  discussions/messages/{m}/discard` closes a proposal.
 
 ## Composition
 

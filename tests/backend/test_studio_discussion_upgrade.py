@@ -1,15 +1,15 @@
-"""An existing store of schema 8 (made by the build before the Copilot) with a wiki-reader project in it: a reader and
-two checkers frozen as Agents, a workflow wiring them, a completed run. It shows *migration required* until it is
+"""An existing store of schema 8 (made by the build before the Designer's discussions) with a wiki-reader project in
+it: a reader and two checkers frozen as Agents, a workflow wiring them, a completed run. It shows *migration required* until it is
 initialized (the Designer's Initialize, or `python -m backend.app.studio --server auto init`), and `initialize` then
 adds migration 009 without changing a row of it: the same definitions, revisions, pins and run, the workflow still
-runs, and the Copilot works on it. No CLI is called."""
+runs, and the discussion works on it. No CLI is called."""
 import copy
 import shutil
 import sqlite3
 
 import pytest
 
-from backend.app.studio import copilot, service, store
+from backend.app.studio import discussion, service, store
 from studio_support import Studio
 
 TWO = "two checks must both pass; on a failure the problems are returned (no retry)"
@@ -32,7 +32,7 @@ def _dump(path):
 def _wiki_reader(st):
     st.new_project("Wiki reader")
     draft = st.draft("workflow", "Answer from the wiki")
-    out = st.w(copilot.realise, st.actor, st.project, draft["definition"], copy.deepcopy(copilot.PATTERNS[TWO]),
+    out = st.w(discussion.realise, st.actor, st.project, draft["definition"], copy.deepcopy(discussion.PATTERNS[TWO]),
                service.empty_body("workflow"), None)
     assert service.errors_of(out["diagnostics"]) == []
     st.save(draft, out["body"])
@@ -84,14 +84,13 @@ def test_a_store_of_schema_8_upgrades_to_9_keeping_everything(tmp_path, monkeypa
     try:
         # the frozen workflow still runs as before
         assert set(_ask(new, rev)) == set(first)
-        # and the Copilot works on it: a conversation, a preview of a change made from the working copy
-        monkeypatch.setattr(copilot, "_refusal", lambda provider: [])
-        t = new.w(copilot.create_thread, new.actor, {"workflow": def_id, "provider": "opencode", "requestId": "t1"})
-        assert new.r(copilot.list_threads, new.actor, def_id)["threads"][0]["thread"] == t["thread"]
-        agents = new.r(copilot._agents, new.actor, project)
-        shown = new.r(copilot._named, project, body, agents)
+        # and the discussion works on it: a conversation, a preview of a change made from the working copy
+        t = new.w(discussion.create_thread, new.actor, {"workflow": def_id, "requestId": "t1"})
+        assert new.r(discussion.list_threads, new.actor, def_id)["threads"][0]["thread"] == t["thread"]
+        agents = new.r(discussion._agents, new.actor, project)
+        shown = new.r(discussion._named, project, body, agents)
         assert shown["nodes"]["Accuracy"]["handler"] == "agent:Accuracy check"
-        res = new.w(copilot.preview, new.actor, project, def_id, {"agents": [], "workflow": shown}, body, None)
+        res = new.w(discussion.preview, new.actor, project, def_id, {"agents": [], "workflow": shown}, body, None)
         assert service.errors_of(res["diagnostics"]) == [] and res["body"] == body and res["agents"] == []
     finally:
         new.close()

@@ -24,7 +24,7 @@ from ..deps import AppContext, require_auth, require_auth_mutating
 from ..errors import ApiError
 from ..workflows.routes import _spawn
 from . import host as hostmod
-from . import access, copilot, debug, forks, machine, observations, quickagent, release, runs, service, store
+from . import access, debug, discussion, forks, machine, observations, quickagent, release, runs, service, store
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/studio")
@@ -394,59 +394,78 @@ def apply_agent(name: str, def_id: str, request: Request, body: dict[str, Any] =
     return h.session.write(quickagent.apply_agent, _actor(request, h), def_id, body)
 
 
-# --------------------------------------------------------------------------- the Designer's Copilot
-@router.get("/stores/{name}/copilot")
-def copilot_status(name: str, ctx: AppContext = Depends(require_auth)):
-    """Whether the Copilot can answer on this host (live model calls allowed, the agent CLIs enabled)."""
+# --------------------------------------------------------------------------- the Designer's agent discussions
+@router.get("/stores/{name}/discussions")
+async def discussion_options(name: str, ctx: AppContext = Depends(require_auth)):
+    """The agents a discussion can choose (enabled and available now) and whether the Agents a design creates may
+    bind a live Model on this host."""
     _host(ctx, name)
-    return copilot.availability(ctx)
+    return await discussion.options(ctx)
 
 
-@router.get("/stores/{name}/workflows/{def_id}/copilot")
-def copilot_threads(name: str, def_id: str, request: Request, ctx: AppContext = Depends(require_auth)):
+@router.get("/stores/{name}/workflows/{def_id}/discussions")
+def discussion_threads(name: str, def_id: str, request: Request, ctx: AppContext = Depends(require_auth)):
     h = _host(ctx, name)
-    return h.session.read(copilot.list_threads, _actor(request, h), def_id)
+    return h.session.read(discussion.list_threads, _actor(request, h), def_id)
 
 
-@router.post("/stores/{name}/copilot/threads", status_code=201)
-def copilot_thread_new(name: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
-                       ctx: AppContext = Depends(require_auth_mutating)):
-    """Start a conversation about a workflow with the agent CLI the author chose ({workflow, provider, model})."""
-    h = _host(ctx, name)
-    return h.session.write(copilot.create_thread, _actor(request, h), body)
-
-
-@router.get("/stores/{name}/copilot/threads/{thread_id}")
-def copilot_thread(name: str, thread_id: str, request: Request, ctx: AppContext = Depends(require_auth)):
-    h = _host(ctx, name)
-    return h.session.read(copilot.thread_view, _actor(request, h), thread_id)
-
-
-@router.post("/stores/{name}/copilot/threads/{thread_id}/messages", status_code=202)
-async def copilot_message(name: str, thread_id: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+@router.post("/stores/{name}/discussions/threads", status_code=201)
+def discussion_thread_new(name: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
                           ctx: AppContext = Depends(require_auth_mutating)):
-    """The author's message ({text, mode: discuss | propose, target?, workflow: the working copy}); the Copilot
-    answers in the background (read the thread until the answer is no longer pending)."""
+    """Start a discussion about a workflow ({workflow}); each message chooses its agent."""
+    h = _host(ctx, name)
+    return h.session.write(discussion.create_thread, _actor(request, h), body)
+
+
+@router.get("/stores/{name}/discussions/threads/{thread_id}")
+def discussion_thread(name: str, thread_id: str, request: Request, ctx: AppContext = Depends(require_auth)):
+    h = _host(ctx, name)
+    return h.session.read(discussion.thread_view, _actor(request, h), thread_id)
+
+
+@router.post("/stores/{name}/discussions/threads/{thread_id}/messages", status_code=202)
+async def discussion_message(name: str, thread_id: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+                             ctx: AppContext = Depends(require_auth_mutating)):
+    """The author's message ({text, mode: discuss | propose, target?, workflow: the working copy, model_choice?:
+    {provider, model, variant}}); the agent answers in the background, as a job of the app's agent runner (the
+    answer's `job_id` streams on /jobs/{id}/events until it is no longer pending)."""
     h, actor = await _host_actor(ctx, name, request)
-    got = await asyncio.to_thread(h.session.write, copilot.add_turn, actor, thread_id, body)
+    got = await asyncio.to_thread(h.session.read, discussion.check_turn, actor, thread_id, body)
+    choice = await discussion.choose(ctx, got["last"], body.get("model_choice"), "Studio discussion")
+    got = await asyncio.to_thread(h.session.write, discussion.add_turn, actor, thread_id, body, choice)
     if not got.get("replayed"):
-        copilot.RUNNING.add(got["answer"])
-        _spawn(ctx, copilot.answer(ctx, h.session, actor, got["answer"]))
+        discussion.RUNNING.add(got["answer"])
+        _spawn(ctx, discussion.answer(ctx, h.session, actor, got["answer"]))
     return got
 
 
-@router.post("/stores/{name}/copilot/messages/{msg_id}/apply", status_code=201)
-def copilot_apply(name: str, msg_id: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
-                  ctx: AppContext = Depends(require_auth_mutating)):
+@router.post("/stores/{name}/discussions/messages/{msg_id}/retry", status_code=202)
+async def discussion_retry(name: str, msg_id: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+                           ctx: AppContext = Depends(require_auth_mutating)):
+    """Ask a failed answer again ({model_choice?: another agent, model or reasoning level; session?: "new" for a new
+    session of the same choice}; none: what it was asked with, in the same session)."""
+    h, actor = await _host_actor(ctx, name, request)
+    got = await asyncio.to_thread(h.session.read, discussion.check_retry, actor, msg_id)
+    last = got["last"] and ({**got["last"], "session": None} if body.get("session") == "new" else got["last"])
+    choice = await discussion.choose(ctx, last, body.get("model_choice"), "Studio discussion")
+    got = await asyncio.to_thread(h.session.write, discussion.retry_turn, actor, msg_id, choice)
+    discussion.RUNNING.add(got["answer"])
+    _spawn(ctx, discussion.answer(ctx, h.session, actor, got["answer"]))
+    return got
+
+
+@router.post("/stores/{name}/discussions/messages/{msg_id}/apply", status_code=201)
+def discussion_apply(name: str, msg_id: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
+                     ctx: AppContext = Depends(require_auth_mutating)):
     """Freeze a proposal's Agents and return its workflow body for the working copy ({workflow, agents?})."""
     h = _host(ctx, name)
-    return h.session.write(copilot.apply, _actor(request, h), msg_id, body)
+    return h.session.write(discussion.apply, _actor(request, h), msg_id, body)
 
 
-@router.post("/stores/{name}/copilot/messages/{msg_id}/discard")
-def copilot_discard(name: str, msg_id: str, request: Request, ctx: AppContext = Depends(require_auth_mutating)):
+@router.post("/stores/{name}/discussions/messages/{msg_id}/discard")
+def discussion_discard(name: str, msg_id: str, request: Request, ctx: AppContext = Depends(require_auth_mutating)):
     h = _host(ctx, name)
-    return h.session.write(copilot.discard, _actor(request, h), msg_id)
+    return h.session.write(discussion.discard, _actor(request, h), msg_id)
 
 
 # --------------------------------------------------------------------------- drafts and revisions

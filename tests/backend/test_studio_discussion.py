@@ -1,5 +1,5 @@
-"""The Designer's Copilot (`studio/copilot.py`): a blank project, a plain-words request discussed with the host's
-agent CLI, a design generated from the conversation (an invalid one sent back with its diagnostics), previewed with
+"""The Designer's agent discussion (`studio/discussion.py`): a blank project, a plain-words request discussed with
+the app's agent, a design generated from the conversation (an invalid one sent back with its diagnostics), previewed with
 nothing stored, applied into the working copy (its Agents frozen), frozen and run; then a selected step refined, a
 stale working copy and a stale Agent refused, the callers of a changed interface reported, a failed or interrupted
 answer reported. The CLI is the fake opencode of tests/fakes (replies queued, prompts recorded): no live call."""
@@ -9,7 +9,7 @@ import json
 import os
 from pathlib import Path
 
-from backend.app.studio import copilot
+from backend.app.studio import discussion
 from test_studio_routes import Http, init
 
 LIVE = {"provider": "opencode", "model": "fake/alpha"}
@@ -81,19 +81,19 @@ async def _blank(api, settings, live=True):
 
 async def _wait(h, thread, n):
     for _ in range(400):
-        t = await h.ok("get", f"/copilot/threads/{thread}")
+        t = await h.ok("get", f"/discussions/threads/{thread}")
         if len(t["messages"]) >= n and t["messages"][n - 1]["status"] != "pending":
             return t, t["messages"][n - 1]
         await asyncio.sleep(0.05)
     raise AssertionError(t)
 
 
-async def _say(h, thread, text, mode="discuss", workflow=None, target=None, targets=None):
+async def _say(h, thread, text, mode="discuss", workflow=None, target=None, choice=LIVE, targets=None):
     sel = {"targets": targets} if targets is not None else {"target": target}
-    r = await h.ok("post", f"/copilot/threads/{thread}/messages",
-                   {"text": text, "mode": mode, "workflow": workflow, **sel, "requestId": h.key("m")},
-                   status=(202,))
-    t = await h.ok("get", f"/copilot/threads/{thread}")
+    r = await h.ok("post", f"/discussions/threads/{thread}/messages",
+                   {"text": text, "mode": mode, "workflow": workflow, **sel, "model_choice": choice,
+                    "requestId": h.key("m")}, status=(202,))
+    t = await h.ok("get", f"/discussions/threads/{thread}")
     return await _wait(h, thread, next(i for i, m in enumerate(t["messages"]) if m["message"] == r["answer"]) + 1)
 
 
@@ -107,44 +107,44 @@ async def _agents(h, p):
 
 
 async def _thread(h, root):
-    return (await h.ok("post", "/copilot/threads", {"workflow": root, **LIVE, "requestId": h.key("t")}))["thread"]
+    return (await h.ok("post", "/discussions/threads", {"workflow": root, "requestId": h.key("t")}))["thread"]
 
 
-async def test_the_copilot_is_an_explicit_choice_the_host_settings_decide(api, settings):
-    h, p, root = await _blank(api, settings, live=False)
-    off = await h.ok("get", "/copilot")
-    assert off["available"] is False and "live_models" in off["reason"]
-    r = await api.post(f"{h.base}/copilot/threads", json={"workflow": root, **LIVE})
-    assert r.status_code == 409 and r.json()["error"]["code"] == "live_off"
-    settings.workflows = {"live_models": True}
-    on = await h.ok("get", "/copilot")
-    assert on["available"] and "opencode" in on["providers"] and on["behaviour"]["opencode"]
-    r = await api.post(f"{h.base}/copilot/threads", json={"workflow": root})
-    assert r.status_code == 400 and r.json()["error"]["location"] == "provider"  # never a silent default
-    r = await api.post(f"{h.base}/copilot/threads", json={"workflow": root, "provider": "nope"})
-    assert r.status_code == 409 and r.json()["error"]["code"] == "provider_unavailable"
-    assert _turns() == []  # nothing was called
+async def test_the_reasoning_level_is_saved_with_the_discussion_and_an_earlier_threads_level_is_kept(api, settings):
+    """A v11 thread (the reasoning level saved on the thread, its messages without a choice) continues with that level
+    on every turn; a level chosen in a discussion is saved with it and listed."""
+    from backend.app.studio import routes, service
 
+    h, p, root = await _blank(api, settings)
+    hst = routes._host(api.c._transport.app.state.ctx, "author-a")
+    actor = hst.session.read(service.principal_for_token, None)
 
-async def test_copilot_sends_the_saved_reasoning_level_on_every_turn(api, settings):
-    h, _, root = await _blank(api, settings)
-    thread = await h.ok('post', '/copilot/threads', {'workflow': root, **LIVE, 'variant': 'high', 'requestId': h.key('t')})
-    for prompt in ('How should we start?', 'What next?'):
-        flag = _state() / 'opencode_last_variant'
+    def old(db):
+        seq = service.tick(db)
+        db.execute("INSERT INTO copilot_thread(thread_id,project_id,def_id,title,provider,model,created_by,created_seq,"
+                   "updated_seq,variant) VALUES('ct_v11',?,?,'Copilot · Wiki answers','opencode','fake/alpha',?,?,?,"
+                   "'high')", (p, root, actor, seq, seq))
+    hst.session.write(old)
+    assert (await h.ok("get", "/discussions/threads/ct_v11"))["variant"] == "high"
+    for prompt in ("How should we start?", "What next?"):
+        flag = _state() / "opencode_last_variant"
         flag.unlink(missing_ok=True)
-        _queue({'reply': 'Start with an input.', 'questions': [], 'ready': True})
-        _, answer = await _say(h, thread['thread'], prompt)
-        assert answer['status'] == 'done', answer
-        assert flag.read_text() == 'high'
-    saved = await h.ok('get', f'/workflows/{root}/copilot')
-    assert saved['threads'][0]['variant'] == 'high'
-
+        _queue({"reply": "Start with an input.", "questions": [], "ready": True})
+        _, answer = await _say(h, "ct_v11", prompt, choice=None)
+        assert answer["status"] == "done", answer
+        assert flag.read_text() == "high"
+    t = await _thread(h, root)
+    _queue({"reply": "Low effort.", "questions": [], "ready": True})
+    _, answer = await _say(h, t, "Quick one", choice={"provider": "opencode", "model": "fake/alpha", "variant": "low"})
+    assert answer["status"] == "done", answer
+    saved = {x["thread"]: x for x in (await h.ok("get", f"/workflows/{root}/discussions"))["threads"]}
+    assert saved["ct_v11"]["variant"] == "high" and saved[t]["variant"] == "low"
 
 async def test_a_blank_project_is_designed_from_plain_words_applied_frozen_and_run(api, settings):
     h, p, root = await _blank(api, settings)
     t = await _thread(h, root)
     start = await _working_copy(h, root)
-    # 1. plain words, no workflow: the Copilot discusses, says what is impossible and asks
+    # 1. plain words, no workflow: the agent discusses, says what is impossible and asks
     _queue({"reply": "I can design that. The Agents cannot search your wiki themselves: you paste the relevant pages "
                      "when you run it.", "questions": ["Who should double-check: another Agent, or you?"], "ready": False})
     _, a1 = await _say(h, t, WIKI, workflow=start)
@@ -176,10 +176,10 @@ async def test_a_blank_project_is_designed_from_plain_words_applied_frozen_and_r
     # 4. Apply: refused on another working copy, then the Agents are frozen and the body comes back resolved
     other = copy.deepcopy(start)
     other["nodes"]["End"]["handler"] = "core.text-end@1"
-    r = await api.post(f"{h.base}/copilot/messages/{a3['message']}/apply", json={"workflow": other})
+    r = await api.post(f"{h.base}/discussions/messages/{a3['message']}/apply", json={"workflow": other})
     assert r.status_code == 409 and r.json()["error"]["code"] == "stale_proposal"
     assert await _agents(h, p) == {}
-    ap = await h.ok("post", f"/copilot/messages/{a3['message']}/apply", {"workflow": start, "requestId": "ap1"})
+    ap = await h.ok("post", f"/discussions/messages/{a3['message']}/apply", {"workflow": start, "requestId": "ap1"})
     made = await _agents(h, p)
     assert set(made) == {"Answerer", "Fact checker", "Editor"}
     assert all(len(a["revisions"]) == 1 for a in made.values())  # revision 1 is the designed one
@@ -190,12 +190,12 @@ async def test_a_blank_project_is_designed_from_plain_words_applied_frozen_and_r
     assert view["liveModel"] == LIVE and "Name the document" in view["body"]["instructions"]
     # applying it again on the same base (a lost reply, a failed refresh, an Undo before the graph was placed)
     # returns the same body and freezes nothing more; on another base it is stale
-    again = await h.ok("post", f"/copilot/messages/{a3['message']}/apply", {"workflow": start, "requestId": "ap2"})
+    again = await h.ok("post", f"/discussions/messages/{a3['message']}/apply", {"workflow": start, "requestId": "ap2"})
     assert again["replayed"] is True and again["body"] == ap["body"] and again["agents"] == ap["agents"]
     assert {k: len(v["revisions"]) for k, v in (await _agents(h, p)).items()} == {k: 1 for k in made}
-    r = await api.post(f"{h.base}/copilot/messages/{a3['message']}/apply", json={"workflow": ap["body"]})
+    r = await api.post(f"{h.base}/discussions/messages/{a3['message']}/apply", json={"workflow": ap["body"]})
     assert r.status_code == 409 and r.json()["error"]["code"] == "stale_proposal"
-    t1 = await h.ok("get", f"/copilot/threads/{t}")
+    t1 = await h.ok("get", f"/discussions/threads/{t}")
     assert t1["messages"][-1]["proposalStatus"] == "applied"
     # 5. the applied design is the working copy the Designer freezes: it runs, answering through the CLI
     v = await h.ok("get", f"/definitions/{root}")
@@ -233,7 +233,7 @@ async def _applied(api, settings):
     start = await _working_copy(h, root)
     _queue(design())
     _, a = await _say(h, t, WIKI, mode="propose", workflow=start)
-    ap = await h.ok("post", f"/copilot/messages/{a['message']}/apply", {"workflow": start})
+    ap = await h.ok("post", f"/discussions/messages/{a['message']}/apply", {"workflow": start})
     return h, p, root, t, ap["body"]
 
 
@@ -258,7 +258,7 @@ async def test_a_selected_step_is_refined_and_the_agent_changes_at_its_next_revi
     texts = [d["text"] for d in prop["diff"]]
     assert any(x.startswith("Add Hold: Wait core.approval@1") for x in texts)
     assert any(x == "Change Check: Agent Fact checker r1 → Agent Fact checker r2; routes: done → Hold" for x in texts)
-    ap = await h.ok("post", f"/copilot/messages/{a['message']}/apply", {"workflow": body})
+    ap = await h.ok("post", f"/discussions/messages/{a['message']}/apply", {"workflow": body})
     after = await _agents(h, p)
     fc = after["Fact checker"]["revisions"]
     assert len(fc) == 2 and ap["body"]["nodes"]["Check"]["handler"] == f"agent.{fc[1]['revision']}"
@@ -276,7 +276,7 @@ async def test_several_selected_steps_are_discussed_and_refined_together(api, se
     assert "selected these 3 parts of the workflow together" in pr
     assert "- the step Check:" in pr and "- the step Edit:" in pr and '- the data verdict: {"type": "Text"}' in pr
     assert "The author has selected the step" not in pr
-    view = await h.ok("get", f"/copilot/threads/{t}")
+    view = await h.ok("get", f"/discussions/threads/{t}")
     asked = view["messages"][-2]
     assert asked["targets"] == ["Check", "Edit", "data:verdict"] and asked["target"] is None
     # refined together: both Agents change at their next revision in one proposal
@@ -288,14 +288,14 @@ async def test_several_selected_steps_are_discussed_and_refined_together(api, se
     prop = b["proposal"]
     assert prop["valid"] and prop["targets"] == ["Check", "Edit"] and prop["target"] is None
     assert sorted((x["name"], x["change"]) for x in prop["agents"]) == [("Editor", "changed"), ("Fact checker", "changed")]
-    ap = await h.ok("post", f"/copilot/messages/{b['message']}/apply", {"workflow": body})
+    ap = await h.ok("post", f"/discussions/messages/{b['message']}/apply", {"workflow": body, "requestId": "sel1"})
     after = await _agents(h, p)
     assert len(after["Fact checker"]["revisions"]) == 2 and len(after["Editor"]["revisions"]) == 2
     assert ap["body"]["nodes"]["Answer"]["handler"] == body["nodes"]["Answer"]["handler"]
     # one selection or the other, never both; a bounded list
     for bad in ({"target": "Check", "targets": ["Edit"]}, {"targets": "Check"}, {"targets": ["a\nb"]},
-                {"targets": [f"n{i}" for i in range(copilot.TARGETS + 1)]}):
-        r = await api.post(f"{h.base}/copilot/threads/{t}/messages", json={"text": "x", "workflow": body, **bad})
+                {"targets": [f"n{i}" for i in range(discussion.TARGETS + 1)]}):
+        r = await api.post(f"{h.base}/discussions/threads/{t}/messages", json={"text": "x", "workflow": body, **bad})
         assert r.status_code == 400 and r.json()["error"]["location"] in ("target", "targets"), bad
 
 
@@ -329,11 +329,11 @@ async def test_a_stale_agent_and_the_callers_of_a_changed_interface(api, setting
     ed = (await _agents(h, p))["Editor"]
     rev = ed["revisions"][-1]["revision"]
     await h.ok("post", f"/agents/{ed['definition']}/apply", {"baseRevision": rev, "instructions": "Other.", "requestId": "x1"})
-    r = await api.post(f"{h.base}/copilot/messages/{a['message']}/apply", json={"workflow": body})
+    r = await api.post(f"{h.base}/discussions/messages/{a['message']}/apply", json={"workflow": body})
     assert r.status_code == 409 and r.json()["error"]["code"] == "stale_revision", r.text
     assert len((await _agents(h, p))["Editor"]["revisions"]) == 2
-    assert (await h.ok("get", f"/copilot/threads/{t}"))["messages"][-1]["proposalStatus"] == "open"
-    dis = await h.ok("post", f"/copilot/messages/{a['message']}/discard")
+    assert (await h.ok("get", f"/discussions/threads/{t}"))["messages"][-1]["proposalStatus"] == "open"
+    dis = await h.ok("post", f"/discussions/messages/{a['message']}/discard")
     assert dis["proposalStatus"] == "discarded"
 
 
@@ -354,15 +354,16 @@ async def test_a_failed_an_unparsable_and_an_interrupted_answer(api, settings):
     _, c = await _say(h, t3, "design it", mode="propose", workflow=start)
     assert c["status"] == "done" and c["proposal"]["valid"] is False
     assert {d["code"] for d in c["proposal"]["diagnostics"]} >= {"unknown_agent"}
-    assert len(c["meta"]["attempts"]) == copilot.REPAIRS + 1
-    r = await api.post(f"{h.base}/copilot/messages/{c['message']}/apply", json={"workflow": start})
+    assert len(c["meta"]["attempts"]) == discussion.REPAIRS + 1
+    r = await api.post(f"{h.base}/discussions/messages/{c['message']}/apply", json={"workflow": start})
     assert r.status_code == 422 and r.json()["error"]["code"] == "invalid"
     # an answer pending when the server stopped is reported as interrupted (no task answers it any more)
-    r = await h.ok("post", f"/copilot/threads/{t3}/messages", {"text": "hello [[sleep:2]]", "workflow": start}, status=(202,))
-    busy = await api.post(f"{h.base}/copilot/threads/{t3}/messages", json={"text": "again", "workflow": start})
-    assert busy.status_code == 409 and busy.json()["error"]["code"] == "copilot_busy"
-    copilot.RUNNING.discard(r["answer"])
-    m = next(x for x in (await h.ok("get", f"/copilot/threads/{t3}"))["messages"] if x["message"] == r["answer"])
+    r = await h.ok("post", f"/discussions/threads/{t3}/messages", {"text": "hello [[sleep:2]]", "workflow": start,
+                                                                   "model_choice": LIVE}, status=(202,))
+    busy = await api.post(f"{h.base}/discussions/threads/{t3}/messages", json={"text": "again", "workflow": start})
+    assert busy.status_code == 409 and busy.json()["error"]["code"] == "discussion_busy"
+    discussion.RUNNING.discard(r["answer"])
+    m = next(x for x in (await h.ok("get", f"/discussions/threads/{t3}"))["messages"] if x["message"] == r["answer"])
     assert m["status"] == "failed" and "interrupted" in m["error"]
 
 
@@ -384,7 +385,7 @@ async def test_apply_refuses_any_drift_of_the_agents_the_preview_saw(api, settin
     assert ids["summariser"] is None and ids["answerer"]["number"] == 1
     # 1. an Agent of that name is made in the meantime: Apply would have turned it into the design's Summariser
     other = await h.ok("post", f"/projects/{p}/agents", {"name": "Summariser", "requestId": "na1"})
-    r = await api.post(f"{h.base}/copilot/messages/{a['message']}/apply", json={"workflow": body})
+    r = await api.post(f"{h.base}/discussions/messages/{a['message']}/apply", json={"workflow": body})
     assert r.status_code == 409 and r.json()["error"]["code"] == "stale_revision"
     assert "Summariser" in r.json()["error"]["message"] or "summariser" in r.json()["error"]["message"]
     s = (await _agents(h, p))["Summariser"]
@@ -397,7 +398,7 @@ async def test_apply_refuses_any_drift_of_the_agents_the_preview_saw(api, settin
     fc = (await _agents(h, p))["Fact checker"]
     await h.ok("post", f"/agents/{fc['definition']}/apply", {"baseRevision": fc["revisions"][-1]["revision"],
                                                              "instructions": "Other.", "requestId": "x1"})
-    r = await api.post(f"{h.base}/copilot/messages/{b['message']}/apply", json={"workflow": body})
+    r = await api.post(f"{h.base}/discussions/messages/{b['message']}/apply", json={"workflow": body})
     assert r.status_code == 409 and r.json()["error"]["code"] == "stale_revision"
     assert "at r2 now" in r.json()["error"]["message"]
     assert len((await _agents(h, p))["Fact checker"]["revisions"]) == 2
@@ -416,7 +417,7 @@ async def test_a_design_that_cannot_be_previewed_keeps_its_problems_and_can_be_r
     assert m["unrealised"] is True and m["design"]["agents"][0]["name"] == "Answerer"
     assert m["diagnostics"] and m["diagnostics"][0]["code"] == "missing_interface"
     assert await _agents(h, p) == {}
-    # Ask Copilot to fix: the next request carries that design and its problems
+    # Ask the agent to fix: the next request carries that design and its problems
     _queue(design())
     _, b = await _say(h, t, "Fix these problems of your last design: " + m["diagnostics"][0]["message"], mode="propose",
                       workflow=start)

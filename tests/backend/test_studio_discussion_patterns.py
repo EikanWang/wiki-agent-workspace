@@ -1,12 +1,12 @@
-"""The shapes the Copilot is taught (`copilot.PROPOSE`, `copilot.PATTERNS`) are what the platform runs: every pattern
+"""The shapes the discussion's agent is taught (`discussion.PROPOSE`, `discussion.PATTERNS`) are what the platform runs: every pattern
 realises with no error, a task (action) node and the control flow of the patterns run with the deterministic local
-Model, and the Copilot's own checks catch what the validator lets pass (a step reading what a later step writes, an
+Model, and the discussion's own checks catch what the validator lets pass (a step reading what a later step writes, an
 older pin moved by an unrelated change). No CLI is called."""
 import copy
 
 import pytest
 
-from backend.app.studio import copilot, service
+from backend.app.studio import discussion, service
 from studio_support import Studio
 
 
@@ -23,26 +23,26 @@ def _wf(st, name=None):
 
 
 def _preview(st, design, base=None, target=None, def_id=None):
-    return st.w(copilot.preview, st.actor, st.project, def_id or _wf(st), copy.deepcopy(design),
+    return st.w(discussion.preview, st.actor, st.project, def_id or _wf(st), copy.deepcopy(design),
                 base or service.empty_body("workflow"), None, target)
 
 
-@pytest.mark.parametrize("name", list(copilot.PATTERNS))
-def test_every_pattern_the_copilot_is_shown_is_a_valid_design(st, name):
-    res = _preview(st, copilot.PATTERNS[name])
+@pytest.mark.parametrize("name", list(discussion.PATTERNS))
+def test_every_pattern_the_agent_is_shown_is_a_valid_design(st, name):
+    res = _preview(st, discussion.PATTERNS[name])
     assert service.errors_of(res["diagnostics"]) == [], res["diagnostics"]
-    assert [a["change"] for a in res["agents"]] == ["new"] * len(copilot.PATTERNS[name]["agents"])
+    assert [a["change"] for a in res["agents"]] == ["new"] * len(discussion.PATTERNS[name]["agents"])
 
 
 def test_the_prompt_explains_actions_slots_routing_and_keeping_the_graph(st):
-    caps = st.r(copilot._capabilities, st.actor, st.project, "none")
+    caps = st.r(discussion._capabilities, st.actor, st.project, "none")
     tasks = {h["handler"]: h for h in caps["handlers"] if h["kind"] == "task"}
     # an action is listed with its ports, outcomes and effect; a granted input says so
     assert tasks["core.add@1"]["effect"] == "none" and tasks["core.add@1"]["outcomes"] == {"done": ["value"]}
     assert tasks["core.add@1"]["inputs"] == {"left": "Integer", "right": "Integer"}
     w = tasks["core.authorized-write@1"]
     assert w["effect"] == "write" and w["inputs"]["approval"] == {"type": "Boolean", "grant": "approve"}
-    text = copilot.PROPOSE % {"pick": copilot.PICK}
+    text = discussion.PROPOSE % {"pick": discussion.PICK}
     for phrase in ('"feedback": {"<repeat target>"', "budget_exhausted", "Never add an Agent to compute",
                    "revise and check again only when they ask", "agent:<Name>@r<N>", "keep everything else as it is",
                    '"effect"', "never receives a value a later step produces"):
@@ -52,7 +52,7 @@ def test_the_prompt_explains_actions_slots_routing_and_keeping_the_graph(st):
 def test_a_task_action_and_the_patterns_control_flow_run(st):
     """The two-check pattern with a deterministic action between: Add counts the words of nothing (left + right),
     the Branches route on the checkers' Booleans, the joins give the End one value; the local Model answers."""
-    d = copy.deepcopy(copilot.PATTERNS["two checks must both pass; on a failure the problems are returned (no retry)"])
+    d = copy.deepcopy(discussion.PATTERNS["two checks must both pass; on a failure the problems are returned (no retry)"])
     wf = d["workflow"]
     wf["data"] |= {"one": {"type": "Integer", "literal": 1}, "two": {"type": "Integer"}}
     wf["nodes"]["Write"]["next"] = {"done": {"node": "Count"}}
@@ -67,7 +67,7 @@ def test_a_task_action_and_the_patterns_control_flow_run(st):
     assert service.errors_of(res["diagnostics"]) == []
     assert "Add Count: Action core.add@1 (done → Accuracy)" in [x["text"] for x in res["diff"]]
     # realised for real, saved and frozen, then run
-    out = st.w(copilot.realise, st.actor, st.project, def_id, d, service.empty_body("workflow"), None)
+    out = st.w(discussion.realise, st.actor, st.project, def_id, d, service.empty_body("workflow"), None)
     st.save(draft, out["body"])
     rev = st.freeze(draft)["revision"]
     rid = st.launch(rev, {"question": st.input("question", "Text", "Q?"), "notes": st.input("notes", "Text", "N.")})
@@ -79,15 +79,15 @@ def test_a_task_action_and_the_patterns_control_flow_run(st):
 
 def test_a_step_reading_what_a_later_step_writes_is_an_error_of_the_design(st):
     """What a live design did: the Writer got an optional notes port bound to the Reviewer's output, no Loop, no slot.
-    The validator accepts an optional port with nothing on its path; the Copilot does not."""
-    d = copy.deepcopy(copilot.PATTERNS["steps one after another"])
+    The validator accepts an optional port with nothing on its path; the discussion does not."""
+    d = copy.deepcopy(discussion.PATTERNS["steps one after another"])
     d["agents"][0]["interface"]["inputs"]["earlier_problems"] = {"type": "Text", "required": False}
     d["workflow"]["nodes"]["Write"]["in"]["earlier_problems"] = "acc_problems"
     res = _preview(st, d)
     bad = [x for x in res["diagnostics"] if x["code"] == "reads_later_output"]
     assert len(bad) == 1 and bad[0]["path"] == "nodes.Write.in.earlier_problems" and "slot" in bad[0]["repair"]
     # inside a Loop as well: a step of the round never reads what a later step of the same round writes
-    d = copy.deepcopy(copilot.PATTERNS["revise until both checks pass, at most 3 rounds (the notes reach the next round through slots)"])
+    d = copy.deepcopy(discussion.PATTERNS["revise until both checks pass, at most 3 rounds (the notes reach the next round through slots)"])
     d["agents"][0]["interface"]["inputs"]["style_now"] = {"type": "Text", "required": False}
     d["workflow"]["nodes"]["Revise"]["nodes"]["Write"]["in"]["style_now"] = "sty_problems"
     bad = [x for x in _preview(st, d)["diagnostics"] if x["code"] == "reads_later_output"]
@@ -95,17 +95,17 @@ def test_a_step_reading_what_a_later_step_writes_is_an_error_of_the_design(st):
 
 
 def test_pins_are_shown_by_name_and_revision_and_an_older_pin_is_kept_or_flagged(st):
-    d = copy.deepcopy(copilot.PATTERNS["steps one after another"])
+    d = copy.deepcopy(discussion.PATTERNS["steps one after another"])
     def_id = _wf(st, "Pinned")
-    r1 = st.w(copilot.realise, st.actor, st.project, def_id, d, service.empty_body("workflow"), None)
+    r1 = st.w(discussion.realise, st.actor, st.project, def_id, d, service.empty_body("workflow"), None)
     base1 = r1["body"]
     # the Writer gets r2 elsewhere (an unrelated change): this workflow still pins r1
     writer = next(a for a in r1["agents"] if a["name"] == "Writer")
     from backend.app.studio import quickagent
     st.w(quickagent.apply_agent, st.actor, writer["definition"], {"baseRevision": writer["revision"],
                                                                   "instructions": "Write it shorter."})
-    agents = st.r(copilot._agents, st.actor, st.project)
-    shown = st.r(copilot._named, st.project, base1, agents)
+    agents = st.r(discussion._agents, st.actor, st.project)
+    shown = st.r(discussion._named, st.project, base1, agents)
     assert shown["nodes"]["Write"]["handler"] == "agent:Writer@r1"
     assert shown["nodes"]["Accuracy"]["handler"] == "agent:Accuracy check"
     # an unrelated edit that keeps the pin as shown keeps r1 exactly
@@ -132,9 +132,9 @@ def test_pins_are_shown_by_name_and_revision_and_an_older_pin_is_kept_or_flagged
 
 
 def test_the_revision_loop_pattern_runs_and_carries_the_notes_in_its_slots(st):
-    d = copy.deepcopy(copilot.PATTERNS["revise until both checks pass, at most 3 rounds (the notes reach the next round through slots)"])
+    d = copy.deepcopy(discussion.PATTERNS["revise until both checks pass, at most 3 rounds (the notes reach the next round through slots)"])
     draft = st.draft("workflow", "Revised")
-    out = st.w(copilot.realise, st.actor, st.project, draft["definition"], d, service.empty_body("workflow"), None)
+    out = st.w(discussion.realise, st.actor, st.project, draft["definition"], d, service.empty_body("workflow"), None)
     assert service.errors_of(out["diagnostics"]) == []
     st.save(draft, out["body"])
     rid = st.launch(st.freeze(draft)["revision"], {"question": st.input("question", "Text", "Q?"),

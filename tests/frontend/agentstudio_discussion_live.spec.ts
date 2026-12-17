@@ -3,7 +3,7 @@ import { login, newStore } from './agentstudio_helpers';
 import { writeFileSync } from 'node:fs';
 
 test.use({ viewport: { width: 1680, height: 1100 }, trace: 'off' });
-test('Copilot: build a document reader from informal requirements and refine it without selecting a step', async ({page,request}, info) => {
+test('Discussion: build a document reader from informal requirements and refine it without selecting a step', async ({page,request}, info) => {
   test.skip(!process.env.WAW_REAL_AGENT || !process.env.READER_DESIGN_MODEL, 'Explicit live design test only');
   test.setTimeout(1500000);
   await request.post('/e2e/reset-ui-state');
@@ -14,26 +14,26 @@ test('Copilot: build a document reader from informal requirements and refine it 
   await panel.getByTestId('as-new-project').fill('WIKI READER');
   await panel.getByTestId('as-new-project-go').click();
   const wf = view.getByTestId('as-workflow').first();
-  await wf.getByTestId('as-d-copilot').click();
-  const cp = wf.getByTestId('as-cp');
-  await cp.getByTestId('as-cp-provider').selectOption('opencode');
-  await cp.getByTestId('as-cp-model').selectOption('__custom__');
-  await cp.getByTestId('as-cp-model-id').fill(process.env.READER_DESIGN_MODEL!);
-  await cp.getByTestId('as-cp-start').click();
-  const replies = cp.locator('[data-testid="as-cp-msg"][data-role="copilot"]');
+  await wf.getByTestId('as-d-discuss').click();
+  const cp = wf.getByTestId('as-dc');
+  // the standard picker: the agent, then the model (any id: Other…)
+  if (await cp.getByTestId('model-choice-provider').count()) await cp.getByTestId('model-choice-provider').selectOption('opencode');
+  await cp.getByTestId('model-choice-model').selectOption('__custom__');
+  await cp.getByTestId('model-choice-input').fill(process.env.READER_DESIGN_MODEL!);
+  const replies = cp.locator('[data-testid="as-dc-msg"][data-role="agent"]');
   async function ask(words: string, mode: 'discuss'|'propose') {
     const count = await replies.count();
-    await cp.getByTestId('as-cp-text').fill(words);
-    await cp.getByTestId(`as-cp-${mode}`).click();
+    await cp.getByTestId('chat-input').fill(words);
+    await cp.getByTestId(mode === 'discuss' ? 'chat-send' : 'as-dc-propose').click();
     await expect(replies).toHaveCount(count+1,{timeout:15000});
     const reply = replies.nth(count);
     await expect(reply).not.toHaveAttribute('data-status','pending',{timeout:350000});
     writeFileSync(info.outputPath(`reply-${count}.txt`),await reply.innerText(),{mode:0o600});
     await expect(reply).toHaveAttribute('data-status','done');
     if(mode==='discuss')return;
-    const proposal=reply.getByTestId('as-cp-proposal');
+    const proposal=reply.getByTestId('as-dc-proposal');
     await expect(proposal).toHaveAttribute('data-valid','true');
-    await proposal.getByTestId('as-cp-apply').click();
+    await proposal.getByTestId('as-dc-apply').click();
     await expect(proposal).toHaveAttribute('data-status','applied',{timeout:15000});
     await expect(wf.getByTestId('ncv-diagnostics')).toHaveAttribute('data-count','0');
   }

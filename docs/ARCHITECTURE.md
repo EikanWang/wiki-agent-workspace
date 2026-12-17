@@ -166,8 +166,10 @@ backend/app/
                    schema for the reused engine plus the Studio ledger migrations/001-009, STRICT, digest-pinned; status,
                    reset), service.py (principals and grants, request receipts, projects, drafts with generations,
                    immutable revisions and their pins, frozen inputs, capability packs, source collections),
-                   copilot.py (the Designer's Copilot: threads with the host's agent CLI, discuss / propose turns
-                   in a fresh CLI session in an empty scratch folder (the CLI's own behaviour, hostcli.behaviour), a
+                   discussion.py (the Designer's agent discussion: threads whose discuss / propose turns are jobs of
+                   the app's agent runner, each with the agent / model / reasoning level chosen for it
+                   (SessionService.session_for_model), in the thread's empty scratch folder (the CLI's own
+                   behaviour, hostcli.behaviour), a
                    design realised and validated in a rolled-back savepoint and repaired from its diagnostics, Apply
                    against the working copy's digest and the Agent identities the preview saw, replayable),
                    quickagent.py (the Designer's ＋ New Agent and its inspector's Apply: a project Agent, its
@@ -675,7 +677,8 @@ frontend/src/
                    library and without openSkill offers no Open bound Skill);
                    studio/: StudioDesigner (the workflow workspace: design / run bars, definitions, the canvas kept
                    mounted, and a resizable side panel beside it with tabs for the canvas's inspector (NativeCanvas's
-                   `side` prop portals it there), Diagnostics, Runs & history, Interact, Copilot (StudioCopilot),
+                   `side` prop portals it there), Diagnostics, Runs & history, Interact, Discussion (StudioDiscussion:
+                   DiscussionPanel's MessageView, ModelChoice, useJobStream),
                    StudioDebugPanes for a selected run and contextual component editors; Edit child nests a
                    child workflow's own Designer in place of the caller, which stays mounted, with a caller bar),
                    StudioEditors (one form per component kind; ModelChoice / ModelPicker through their `source` prop),

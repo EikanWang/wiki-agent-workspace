@@ -3,7 +3,8 @@
 JSONL events. Session records are written under $CODEX_HOME like the real CLI
 (session_index.jsonl + sessions/.../rollout-*.jsonl with a session_meta line).
 
-Prompt directives: [[fail:msg]] [[auth]] [[sleep:N]] [[edit:rel:::old:::new]] — else echo.
+Prompt directives: [[fail:msg]] [[auth]] [[sleep:N]] [[edit:rel:::old:::new]] — else echo (or the next of the
+answers queued in $FAKE_AGENT_STATE/codex_replies.json, a JSON list of strings).
 """
 import json
 import os
@@ -120,6 +121,12 @@ def main(argv):
         emit({"type": "turn.failed", "error": {"message": msg}})
         return 1
     text = f"echo: {user_msg}"
+    queued = STATE / "codex_replies.json"
+    if queued.exists():  # scripted answers, one per turn in order
+        replies = json.loads(queued.read_text())
+        if replies:
+            text = replies.pop(0)
+            queued.write_text(json.dumps(replies))
     if "[[edit:" in user_msg:
         if sandbox == "read-only":
             emit({"type": "item.completed", "item": {"id": "item_0", "type": "command_execution", "command": "apply_patch", "status": "failed"}})

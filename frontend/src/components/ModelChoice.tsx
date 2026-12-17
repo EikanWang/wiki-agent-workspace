@@ -131,10 +131,14 @@ export default function ModelChoice({ value, onChange, session, provider, provid
     if (value?.agent_system) { onChange(v === baseProvider ? null : { provider: v }); return; }
     set({ provider: v, model: undefined, variant: undefined });
   };
-  const agentMenu = (provs && provs.length > 1) || (systems && teams.length > 0) || projects ? (
+  // the agent in use may not be available any more (logged out, uninstalled): it is shown as such, and the menu
+  // is offered even with a single available agent, so the author can switch to it
+  const gone = !!provs && !value?.agent_system && !provs.includes(prov);
+  const agentMenu = (provs && (provs.length > 1 || gone)) || (systems && teams.length > 0) || projects ? (
     <select value={value?.agent_system ? `sys:${value.agent_system}` : prov} onChange={(e) => pickAgent(e.target.value)}
       onFocus={() => { if (systems) void agentSystems(true).then(setTeams).catch(() => undefined); if (projects) void refreshProjects(); }} data-testid="model-choice-provider"
       title={projects ? "Choose an agent, team or Studio project workflow" : systems ? "Choose an agent or team" : undefined}>
+      {gone && <option value={prov} disabled>{prov} (unavailable)</option>}
       {systems && teams.length > 0 ? <optgroup label="Agents">{(provs ?? [prov]).map((p) => <option key={p} value={p}>{p}</option>)}</optgroup>
         : (provs ?? [prov]).map((p) => <option key={p} value={p}>{p}</option>)}
       {systems && teams.length > 0 && (

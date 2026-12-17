@@ -1540,41 +1540,43 @@ transaction. A replayed operation or a duplicate delivery of the same merge find
 
 ### `copilot_thread`
 
-A conversation with the Designer's Copilot (`009_copilot`; see [AGENT_STUDIO.md](AGENT_STUDIO.md#copilot)). It
-belongs to one workflow of a project and names the agent CLI the author chose to answer it. The conversation is
-kept: a follow-up, a reload or a restart continues it.
+A Designer discussion (`009_copilot`; see [AGENT_STUDIO.md](AGENT_STUDIO.md#designer-discussion)); the table and
+migration keep the names schema 9 gave them, and the UI calls it a discussion. It belongs to one workflow of a
+project. Each message chooses its agent, model and reasoning level (kept in the answer's `meta`); the thread's
+`provider` and `model` follow the last choice. The conversation is kept: a follow-up, a reload or a restart continues
+it.
 
 | Column | Type | Meaning |
 |---|---|---|
 | `thread_id` | TEXT PK | Thread id (`ct_…`). |
 | `project_id` | TEXT FK → `project` | Project. |
 | `def_id` | TEXT FK → `definition` | The workflow the conversation is about (the Designer it was started in). |
-| `title` | TEXT | Title (`Copilot · <workflow>`). |
-| `provider` | TEXT | The agent CLI that answers (one the host enables). |
-| `model` | TEXT | The model identifier asked for (empty: the provider's default). |
-| `variant` | TEXT | Copilot reasoning level for this conversation (`011_copilot_variant`); empty uses the default, including for existing threads. |
+| `title` | TEXT | Title (`Discussion · <workflow>`; a v9 thread's `Copilot · <workflow>` reads as `Discussion · <workflow>`). |
+| `provider` | TEXT | The agent of the last answer (empty: none yet; the next message uses the app's default unless it chooses one). A v9 thread's answers continue with it. |
+| `model` | TEXT | The model of the last answer (empty: the agent's default). |
+| `variant` | TEXT | The reasoning level of the last answer (`011_copilot_variant`; empty: the model's default). A thread made before it continues with the level it saved. |
 | `created_by` | TEXT | Principal that started it (a thread is listed to its author only). |
 | `created_seq` | INTEGER | Clock value. |
 | `updated_seq` | INTEGER | Clock value of the last message. |
 
 ### `copilot_message`
 
-One message of a Copilot thread: the author's, then the Copilot's answer to it (pending while the CLI answers).
+One message of a Designer discussion: the author's, then the agent's answer to it (pending while its job runs).
 
 | Column | Type | Meaning |
 |---|---|---|
 | `msg_id` | TEXT PK | Message id (`cm_…`). |
 | `thread_id` | TEXT FK → `copilot_thread` | Thread. |
 | `seq` | INTEGER | Position in the thread (UNIQUE with the thread). |
-| `role` | TEXT | `author` or `copilot`. |
+| `role` | TEXT | `author` or `copilot` (the agent's answer; the API reports it as `agent`). |
 | `mode` | TEXT | `discuss` (an answer in words) or `propose` (an answer with a design). |
-| `text` | TEXT | The author's words, or the Copilot's reply. |
+| `text` | TEXT | The author's words, or the agent's reply. |
 | `target` | TEXT NULL | What the author had selected: a node path or `data:<id>`, several selected together one per line; none: the whole workflow. |
 | `status` | TEXT | `pending`, `done` or `failed` (a pending answer no task answers any more reads as failed: interrupted). |
 | `error` | TEXT NULL | Why an answer failed. |
 | `proposal` | TEXT (JSON) NULL | A propose answer's design, its base working copy and digest, the base revisions of the Agents it changes, the diff, the diagnostics, the callers and the other users of a changed Agent. |
 | `proposal_status` | TEXT NULL | `open`, `applied` or `discarded`. |
-| `meta` | TEXT (JSON) | The base working copy of a pending answer, the questions and assumptions of the reply, whether it was ready to design, each attempt's observed provider and model, and what Apply froze. |
+| `meta` | TEXT (JSON) | The base working copy of a pending answer; `choice` (`{provider, model, variant}` the answer runs with), `session` (the agent session), `job` (the running job, removed when it ends), `at` (when it was asked), `errorCode` (`CANCELLED` or `FAILED`); the questions and assumptions of the reply, whether it was ready to design, each attempt's observed provider, model and variant (`attempts`), and what Apply froze. |
 | `created_seq` | INTEGER | Clock value. |
 
 ### `workflow_machine`

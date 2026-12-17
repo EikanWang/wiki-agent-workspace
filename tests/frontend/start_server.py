@@ -163,12 +163,25 @@ def add_ui_state_reset(app) -> None:
 
     app.router.routes.insert(0, Route("/e2e/studio-store", studio_store, methods=["GET"]))
 
-    async def agent_replies(request):  # the answers of the fake opencode's next turns (a live workflow leaf's JSON)
+    async def agent_replies(request):  # the answers of the fake opencode's (?provider=codex: codex's) next turns
         replies = await request.json()
-        (Path(os.environ["FAKE_AGENT_STATE"]) / "opencode_replies.json").write_text(json.dumps(replies))
+        who = "codex" if request.query_params.get("provider") == "codex" else "opencode"
+        (Path(os.environ["FAKE_AGENT_STATE"]) / f"{who}_replies.json").write_text(json.dumps(replies))
         return JSONResponse({"queued": len(replies)})
 
     app.router.routes.insert(0, Route("/e2e/agent-replies", agent_replies, methods=["POST"]))
+
+    async def agent_last(request):  # what the fake CLIs were last run with (model, reasoning level, session)
+        st = Path(os.environ["FAKE_AGENT_STATE"])
+        turns = st / "opencode_turns.jsonl"
+        last = json.loads(turns.read_text().splitlines()[-1]) if turns.exists() and turns.read_text().strip() else {}
+        read = (lambda f: (st / f).read_text() if (st / f).exists() else None)
+        return JSONResponse({"opencode": {"model": last.get("model"), "variant": last.get("variant"), "session": last.get("session"),
+                                          "turns": len(turns.read_text().splitlines()) if turns.exists() else 0},
+                             "codex": {"model": read("codex_last_model"), "effort": read("codex_last_effort"),
+                                       "sandbox": read("codex_last_sandbox")}})
+
+    app.router.routes.insert(0, Route("/e2e/agent-last", agent_last, methods=["GET"]))
 
 
 def add_test_release(app) -> None:

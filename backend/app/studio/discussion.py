@@ -1,23 +1,29 @@
-"""The Designer's Copilot: a conversation with one of this host's agent CLIs about the workflow open in a Designer
-(a root workflow or a child opened with Edit child), which designs it from the author's plain words or changes any
-part of it — data, Agents, actions, control flow, Waits, the End — and the project Agents it uses.
+"""The Designer's agent discussion: a conversation with one of the app's agents about the workflow open in a
+Designer (a root workflow or a child opened with Edit child), which designs it from the author's plain words or
+changes any part of it — data, Agents, actions, control flow, Waits, the End — and the project Agents it uses.
 
-- **Opt-in.** A thread names the provider and model the author chose (`create_thread`); nothing is called before.
-  Every call is refused unless the host allows live models (`[workflows] live_models`) and enables that provider
-  (`hostcli.problems`), like a live Agent. Nothing here changes a setting.
-- **What the CLI gets, and what it may do.** Each turn is a fresh session of the CLI, started in an empty scratch
-  folder under `<state dir>/workflow-sandbox/` (`HostAgentModel._turn`). What Studio sends it is the prompt only: the
-  conversation so far (stored in the store's `copilot_message` table, so a follow-up, a reload or a restart continues
-  it), the working copy, the selection, the project's Agents (names, instructions, ports) and the capabilities of the
-  release. What the CLI itself may do beyond answering (its own tools, files outside that folder, the network) is
-  that CLI's own behaviour under its configuration on this host, as for a live Agent (`hostcli.behaviour`, reported
-  by `availability`): Studio offers it no tool, but does not sandbox it.
+- **A standard agent discussion.** Every message is the author's explicit send, answered by the agent, model and
+  reasoning level they choose for it (`model_choice` {provider, model, variant}, as in every other discussion of the
+  app; none: what the discussion used last, else the app's default agent). The turn is an ordinary job of the app's
+  agent runner (`jobs.enqueue_turn`) in a session of that agent (`SessionService.session_for_model`: the same session
+  while the choice stays, a new one when it changes), streamed, cancelled and retried like any discussion's. Only the
+  agents the app enables and finds available answer (`/bootstrap`); `[workflows] live_models` does not gate a
+  discussion, it gates live workflow runs — the Agents a design creates bind a live Model only when it allows that
+  agent (`live_for`), else the project's local test Model.
+- **What the agent gets, and what it may do.** The turn runs in this discussion's own empty scratch folder under
+  `<state dir>/workflow-sandbox/discussions/` (Codex and Antigravity in their read-only modes; OpenCode keeps its own
+  configured permissions, `hostcli.behaviour`; a permission it asks for is relayed as in any discussion). What Studio
+  sends is the prompt only: the conversation so far (kept in the store, so a follow-up, a reload, a restart or another
+  agent continues it), the working copy, the selection, the project's Agents (names, instructions, ports) and the
+  capabilities of the release. What the CLI itself may do beyond answering (its own tools, files outside that folder,
+  the network) is that CLI's own behaviour under its configuration on this host: Studio offers it no tool, but does
+  not sandbox it.
 - **Discuss / propose.** A `discuss` turn answers in prose and asks about what is unclear. A `propose` turn returns
   a design: the whole workflow body (schema 4, its Agent nodes naming project Agents by name, `agent:<Name>`) and the
   Agents to create or change. The server realises it in a transaction it rolls back (the Agents made, the handlers
-  resolved, the whole graph validated with the release's own validator) and, while it has errors, asks the CLI again
-  with them (at most `REPAIRS` times). The proposal keeps the base it was made from, the diff, the diagnostics, the
-  callers of this workflow whose call no longer fits, and the other workflows that use a changed Agent.
+  resolved, the whole graph validated with the release's own validator) and, while it has errors, asks the agent
+  again with them (at most `REPAIRS` times). The proposal keeps the base it was made from, the diff, the diagnostics,
+  the callers of this workflow whose call no longer fits, and the other workflows that use a changed Agent.
 - **Apply.** Only the author applies a proposal (`apply`): refused when the working copy changed since
   (`stale_proposal`), when an Agent the design names is not what it was at the preview (a newer revision, or an
   Agent of that name made since: `stale_revision`) or when it has errors. The new and changed Agents are frozen at
@@ -25,6 +31,9 @@ part of it — data, Agents, actions, control flow, Waits, the End — and the p
   and the resolved body is returned for the Designer to put into its working copy as one undoable change; it is
   kept with the proposal, so applying it again on the same base returns the same body and freezes nothing more (a
   lost reply or a failed refresh is recovered). Nothing is saved, frozen or run for the workflow itself.
+
+The conversations are the store's `copilot_thread` / `copilot_message` rows (schema 9, names kept from it): a turn's
+agent, model, reasoning level, session and jobs are in the messages' `meta`, so the v9 tables serve unchanged.
 """
 
 from __future__ import annotations
@@ -34,7 +43,6 @@ import copy
 import json
 import logging
 import time
-import uuid
 from pathlib import Path
 from typing import Any
 
@@ -50,42 +58,90 @@ TARGETS = 40  # nodes and data a message can be about together
 HISTORY = 24  # earlier messages in a prompt
 REPAIRS = 2  # how often an invalid design is sent back with its diagnostics
 AGENT_LIMIT = 12
-TIMEOUT = 300.0
+TIMEOUT = 600.0
 # the messages a turn of this process is answering now: a pending message not in it was interrupted (a restart)
 RUNNING: set[str] = set()
+ANSWERER = "copilot"  # the stored role of the agent's messages (the v9 table's value)
 
 
 def _now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
-# --------------------------------------------------------------------------- availability
-def availability(ctx: Any) -> dict[str, Any]:
-    """Whether the Copilot can answer on this host, and with which agent CLIs (what each may do in its session)."""
+class Cancelled(Exception):
+    """The author cancelled the turn's job."""
+
+
+# --------------------------------------------------------------------------- the agents
+def live_for(ctx: Any, provider: str | None, model: str | None) -> dict[str, Any] | None:
+    """The live Model {provider, model} the Agents a design creates may bind (this host runs live workflow calls
+    with that agent), else None (they bind the project's local test Model)."""
     from .impls import hostcli
 
-    live, providers = hostcli.live_on(ctx), hostcli.enabled(ctx)
-    reason = None
-    if not live:
-        reason = ("live model calls are off on this host ([workflows] live_models = false): the Copilot answers through "
-                  "one of the host's agent CLIs, so it is unavailable until the host's settings allow it")
-    elif not providers:
-        reason = "this host enables no agent CLI"
-    return {"available": live and bool(providers), "live": live, "providers": providers, "reason": reason,
-            "behaviour": {p: hostcli.behaviour(p) for p in providers}}
+    if not provider or hostcli.problems({"provider": provider}, ""):
+        return None
+    return {"provider": provider, "model": model or ""}
 
 
-def _refusal(provider: str) -> list[dict[str, Any]]:
+def _live_reason(provider: str | None) -> str | None:
     from .impls import hostcli
 
-    return hostcli.problems({"provider": provider}, "")
+    if not provider:
+        return "no agent is known for this proposal"
+    probs = hostcli.problems({"provider": provider}, "")
+    return probs[0]["message"] if probs else None
+
+
+def _proposal_agent(p: dict[str, Any], meta: dict[str, Any], t) -> dict[str, Any] | None:
+    """The agent and model that made a proposal (its new Agents may answer with them live): kept with the proposal;
+    an earlier one's is its live Model, else the answer's choice, else (v9) the thread's agent."""
+    for x in (p.get("agent"), p.get("live"), meta.get("choice")):
+        if isinstance(x, dict) and x.get("provider"):
+            return {"provider": x["provider"], "model": x.get("model") or ""}
+    if t is not None and t["provider"]:
+        return {"provider": t["provider"], "model": t["model"] or ""}
+    return None
+
+
+def _proposal_view(p: dict[str, Any] | None, meta: dict[str, Any], t) -> dict[str, Any] | None:
+    """A proposal as the author sees it now: `agent` made it, `live` is whether its new Agents can answer with that
+    agent live on this host *now* (the host's live setting can change at any time; Apply checks it again)."""
+    if not p:
+        return p
+    agent = _proposal_agent(p, meta, t)
+    live = live_for(None, agent["provider"], agent["model"]) if agent else None
+    agents = [{**a, "live": bool(live)} if a.get("change") == "new" else a for a in p.get("agents") or []]
+    return {**p, "agents": agents, "agent": agent, "live": live,
+            "liveReason": None if live else _live_reason((agent or {}).get("provider"))}
+
+
+async def options(ctx: Any) -> dict[str, Any]:
+    """The agents a discussion can choose (the app's enabled agents and whether each is available now), the app's
+    default, and whether designed Agents of each may bind a live Model (live workflow runs on this host)."""
+    from .impls import hostcli
+
+    out = []
+    names = list((getattr(ctx.providers, "adapters", None) or {}).keys()) if ctx.providers is not None else []
+    for name in names:
+        try:
+            caps = await ctx.providers.capabilities(name)
+            ok, why = bool(caps.available), caps.error
+        except Exception as exc:  # noqa: BLE001 - a provider that cannot say is unavailable
+            ok, why = False, str(exc)
+        out.append({"name": name, "available": ok, "reason": None if ok else (why or f"{name} is unavailable"),
+                    "behaviour": hostcli.behaviour(name), "liveAgents": live_for(ctx, name, None) is not None})
+    dflt = ctx.providers.default_provider() if ctx.providers is not None else None
+    live = hostcli.live_on(ctx)
+    return {"providers": out, "default": dflt, "liveRuns": live,
+            "liveReason": None if live else ("live workflow runs are off on this host ([workflows] live_models = "
+                                             "false): the Agents a design creates use the project's local test Model")}
 
 
 # --------------------------------------------------------------------------- threads and messages
 def _thread(db, actor: str, thread_id: str, cap: str = "read"):
     row = db.execute("SELECT * FROM copilot_thread WHERE thread_id=?", (thread_id,)).fetchone()
     if row is None:
-        raise missing("Copilot conversation not found")
+        raise missing("discussion not found")
     service.require_cap(db, actor, row["project_id"], cap)
     from . import access
     access.require_visible(db, actor, row["project_id"], row["def_id"])
@@ -99,23 +155,66 @@ def _targets(x: Any) -> list[str]:
     return [t for t in x.split("\n") if t] if isinstance(x, str) else []
 
 
-def _message_view(row) -> dict[str, Any]:
+def _selection(target: Any, targets: Any) -> str | None:
+    """A message's `target` (one node path or data:<id>) or `targets` (several selected together), kept one per line."""
+    if target is not None and not (isinstance(target, str) and 0 < len(target) <= 300 and "\n" not in target):
+        raise bad("target is a node path or data:<id>", location="target")
+    if targets is None:
+        return target
+    if target is not None:
+        raise bad("give target or targets, not both", location="targets")
+    if not (isinstance(targets, list) and len(targets) <= TARGETS
+            and all(isinstance(x, str) and 0 < len(x) <= 300 and "\n" not in x for x in targets)):
+        raise bad(f"targets lists at most {TARGETS} node paths or data:<id>", location="targets")
+    return "\n".join(dict.fromkeys(targets)) or None
+
+
+def _message_view(row, t=None) -> dict[str, Any]:
+    meta = loads(row["meta"]) or {}
     tg = _targets(row["target"])
-    out = {"message": row["msg_id"], "seq": row["seq"], "role": row["role"], "mode": row["mode"], "text": row["text"],
-           "target": tg[0] if len(tg) == 1 else None, "targets": tg, "status": row["status"], "error": row["error"],
-           "meta": loads(row["meta"]),
-           "proposal": loads(row["proposal"]), "proposalStatus": row["proposal_status"]}
+    out = {"message": row["msg_id"], "seq": row["seq"], "role": "author" if row["role"] == "author" else "agent",
+           "mode": row["mode"], "text": row["text"], "target": tg[0] if len(tg) == 1 else None, "targets": tg,
+           "status": row["status"], "error": row["error"], "meta": meta,
+           "proposal": _proposal_view(loads(row["proposal"]), meta, t), "proposalStatus": row["proposal_status"]}
     if out["status"] == "pending" and row["msg_id"] not in RUNNING:
         out |= {"status": "failed", "error": "the answer was interrupted (the server restarted): send it again"}
+    # the fields every discussion of the app shows a message with (DiscussionPanel's MessageView)
+    choice = meta.get("choice") or {}
+    seen = (meta.get("attempts") or [{}])[-1].get("observed") or {}
+    out |= {"id": row["msg_id"], "content": out["text"], "created_at": meta.get("at"),
+            "job_id": meta.get("job") if out["status"] == "pending" else None, "session_id": meta.get("session"),
+            "error_code": meta.get("errorCode") or ("FAILED" if out["status"] == "failed" else None),
+            "error_message": out["error"], "choice": choice or None,
+            "turn_model": ({"model": seen.get("model") or choice.get("model"), "variant": seen.get("variant") or choice.get("variant"),
+                            "reported": bool(seen.get("reported"))} if out["role"] == "agent" and (seen or choice) else None)}
     return out
+
+
+def _last_choice(msgs: list[dict[str, Any]], t) -> dict[str, Any] | None:
+    """The agent, model and reasoning level the discussion used last (an earlier thread: the provider, model and
+    reasoning level it named)."""
+    for m in reversed(msgs):
+        if m["role"] == "agent" and m["meta"].get("choice"):
+            c = m["meta"]["choice"]
+            return {"provider": c.get("provider"), "model": c.get("model") or None, "variant": c.get("variant") or None,
+                    "session": m["meta"].get("session")}
+    if t["provider"]:
+        return {"provider": t["provider"], "model": t["model"] or None, "variant": t["variant"] or None, "session": None}
+    return None
+
+
+def _title(title: str) -> str:
+    return "Discussion · " + title.removeprefix("Copilot · ") if title.startswith("Copilot · ") else title  # (v9's)
 
 
 def thread_view(db, actor: str, thread_id: str) -> dict[str, Any]:
     t = _thread(db, actor, thread_id)
-    msgs = [_message_view(r) for r in db.execute("SELECT * FROM copilot_message WHERE thread_id=? ORDER BY seq",
-                                                 (thread_id,))]
-    return {"thread": t["thread_id"], "project": t["project_id"], "workflow": t["def_id"], "title": t["title"],
-            "provider": t["provider"], "model": t["model"], "variant": t["variant"], "messages": msgs}
+    msgs = [_message_view(r, t) for r in db.execute("SELECT * FROM copilot_message WHERE thread_id=? ORDER BY seq",
+                                                    (thread_id,))]
+    last = _last_choice(msgs, t)
+    return {"thread": t["thread_id"], "project": t["project_id"], "workflow": t["def_id"], "title": _title(t["title"]),
+            "provider": (last or {}).get("provider"), "model": (last or {}).get("model"),
+            "variant": (last or {}).get("variant"), "session": (last or {}).get("session"), "messages": msgs}
 
 
 def list_threads(db, actor: str, def_id: str) -> dict[str, Any]:
@@ -123,14 +222,17 @@ def list_threads(db, actor: str, def_id: str) -> dict[str, Any]:
     service.require_cap(db, actor, d["project_id"], "read")
     from . import access
     access.require_visible(db, actor, d["project_id"], def_id)
-    rows = db.execute("SELECT t.*, (SELECT count(*) FROM copilot_message m WHERE m.thread_id=t.thread_id) AS n "
-                      "FROM copilot_thread t WHERE def_id=? AND created_by=? ORDER BY updated_seq DESC", (def_id, actor))
-    return {"workflow": def_id, "threads": [{"thread": r["thread_id"], "title": r["title"], "provider": r["provider"],
-                                             "model": r["model"], "variant": r["variant"], "messages": r["n"]} for r in rows]}
+    rows = db.execute("SELECT t.*, (SELECT count(*) FROM copilot_message m WHERE m.thread_id=t.thread_id) AS n, "
+                      "(SELECT text FROM copilot_message m WHERE m.thread_id=t.thread_id AND m.role='author' "
+                      "ORDER BY seq LIMIT 1) AS first FROM copilot_thread t WHERE def_id=? AND created_by=? "
+                      "ORDER BY updated_seq DESC", (def_id, actor))
+    return {"workflow": def_id, "threads": [{"thread": r["thread_id"], "title": _title(r["title"]), "provider": r["provider"] or None,
+                                             "model": r["model"] or None, "variant": r["variant"] or None, "messages": r["n"], "first": r["first"] or ""}
+                                            for r in rows]}
 
 
 def create_thread(db, actor: str, body: dict[str, Any]) -> dict[str, Any]:
-    """A new conversation about the workflow `workflow`, answered by the CLI the author chose ({provider, model})."""
+    """A new discussion about the workflow `workflow`. Its agent is chosen per message (`add_turn`)."""
     def_id = body.get("workflow")
     d = definition(db, def_id) if isinstance(def_id, str) else None
     if d is None or d["kind"] != "workflow":
@@ -138,28 +240,15 @@ def create_thread(db, actor: str, body: dict[str, Any]) -> dict[str, Any]:
     service.require_cap(db, actor, d["project_id"], "edit")
     from . import access
     access.require_visible(db, actor, d["project_id"], def_id)
-    provider, model = body.get("provider"), body.get("model") or ""
-    if not isinstance(provider, str) or not provider:
-        raise bad("choose the agent CLI that answers (provider)", location="provider")
-    if not isinstance(model, str) or len(model) > 120 or any(c.isspace() for c in model):
-        raise bad("model is a model identifier without spaces (empty: the provider's default)", location="model")
-    from ..sessions import clean_model
-    variant = body.get("variant", "")
-    if not isinstance(variant, str) or len(variant) > 40:
-        raise bad("invalid reasoning level", location="variant")
-    _, variant = clean_model(model, variant)
-    probs = _refusal(provider)
-    if probs:
-        raise conflict(probs[0]["message"], probs[0]["code"], diagnostics=probs)
 
     def make():
         tid = "ct_" + service.new_id()[:14]
         seq = service.tick(db)
         db.execute("INSERT INTO copilot_thread(thread_id,project_id,def_id,title,provider,model,created_by,created_seq,"
-                   "updated_seq,variant) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                   (tid, d["project_id"], def_id, f"Copilot · {d['name']}", provider, model, actor, seq, seq, variant or ""))
+                   "updated_seq) VALUES(?,?,?,?,?,?,?,?,?)",
+                   (tid, d["project_id"], def_id, f"Discussion · {d['name']}", "", "", actor, seq, seq))
         return thread_view(db, actor, tid)
-    return service.receipt(db, actor, "copilot.thread:" + def_id, body.get("requestId"), service.strip_key(body), make)
+    return service.receipt(db, actor, "discussion.thread:" + def_id, body.get("requestId"), service.strip_key(body), make)
 
 
 def _body_of(x: Any) -> dict[str, Any]:
@@ -170,54 +259,103 @@ def _body_of(x: Any) -> dict[str, Any]:
     return {k: v for k, v in x.items() if k not in ("id", "revision", "title")}
 
 
-def add_turn(db, actor: str, thread_id: str, body: dict[str, Any]) -> dict[str, Any]:
-    """The author's message and the Copilot's pending answer. `workflow` is the working copy the author looks at (the
-    base of a proposal), `target` the selected node path or `data:<id>`, or `targets` several of them selected
-    together (none: the whole workflow)."""
+def _busy(db, thread_id: str) -> bool:
+    return any(r[0] in RUNNING for r in db.execute("SELECT msg_id FROM copilot_message WHERE thread_id=? AND "
+                                                   "status='pending'", (thread_id,)))
+
+
+def check_turn(db, actor: str, thread_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Validate a message before an agent session is chosen for it: the thread (editable), the text, mode and target(s);
+    the discussion's last choice (the default of `model_choice`)."""
     t = _thread(db, actor, thread_id, "edit")
     text, mode = body.get("text"), body.get("mode", "discuss")
-    target, targets = body.get("target"), body.get("targets")
+    target = body.get("target")
     if mode not in MODES:
         raise bad("mode is discuss or propose", location="mode")
     if not isinstance(text, str) or not text.strip():
         if mode == "discuss":
             raise bad("write a message", location="text")
-        text = ""
-    if len(text) > TEXT_LIMIT:
+    elif len(text) > TEXT_LIMIT:
         raise bad(f"a message has at most {TEXT_LIMIT} characters", location="text")
-    if target is not None and not (isinstance(target, str) and 0 < len(target) <= 300 and "\n" not in target):
-        raise bad("target is a node path or data:<id>", location="target")
-    if targets is not None:
-        if target is not None:
-            raise bad("give target or targets, not both", location="targets")
-        if not (isinstance(targets, list) and len(targets) <= TARGETS
-                and all(isinstance(x, str) and 0 < len(x) <= 300 and "\n" not in x for x in targets)):
-            raise bad(f"targets lists at most {TARGETS} node paths or data:<id>", location="targets")
-        target = "\n".join(dict.fromkeys(targets)) or None
+    _selection(target, body.get("targets"))
+    _body_of(body.get("workflow"))
+    if _busy(db, thread_id):
+        raise conflict("the agent is still answering the last message", "discussion_busy")
+    msgs = [_message_view(r, t) for r in db.execute("SELECT * FROM copilot_message WHERE thread_id=? ORDER BY seq",
+                                                    (thread_id,))]
+    return {"last": _last_choice(msgs, t)}
+
+
+def add_turn(db, actor: str, thread_id: str, body: dict[str, Any], choice: dict[str, Any]) -> dict[str, Any]:
+    """The author's message and the agent's pending answer. `workflow` is the working copy the author looks at (the
+    base of a proposal), `target` the selected node path or `data:<id>`, or `targets` several of them selected
+    together (none: the whole workflow); `choice` is the agent, model, reasoning level and session that answer
+    (chosen by the route)."""
+    t = _thread(db, actor, thread_id, "edit")
+    text, mode = body.get("text"), body.get("mode", "discuss")
+    target = _selection(body.get("target"), body.get("targets"))
+    text = text.strip() if isinstance(text, str) else ""
     base = _body_of(body.get("workflow"))
-    if db.execute("SELECT 1 FROM copilot_message WHERE thread_id=? AND status='pending'", (thread_id,)).fetchone() \
-            and any(r[0] in RUNNING for r in db.execute("SELECT msg_id FROM copilot_message WHERE thread_id=? AND "
-                                                        "status='pending'", (thread_id,))):
-        raise conflict("the Copilot is still answering the last message", "copilot_busy")
-    probs = _refusal(t["provider"])
-    if probs:
-        raise conflict(probs[0]["message"], probs[0]["code"], diagnostics=probs)
 
     def make():
+        if _busy(db, thread_id):
+            raise conflict("the agent is still answering the last message", "discussion_busy")
         n = db.execute("SELECT coalesce(max(seq),0) FROM copilot_message WHERE thread_id=?", (thread_id,)).fetchone()[0]
         seq = service.tick(db)
         ids = []
-        for i, (role, txt, status) in enumerate((("author", text.strip(), "done"), ("copilot", "", "pending"))):
+        pick = {k: choice.get(k) for k in ("provider", "model", "variant")}
+        for i, (role, txt, status) in enumerate((("author", text, "done"), (ANSWERER, "", "pending"))):
             mid = "cm_" + service.new_id()[:14]
-            meta = {"base": base} if role == "copilot" else {}
+            meta = {"at": _now_iso(), "choice": pick}
+            if role == ANSWERER:
+                meta |= {"base": base, "session": choice.get("session")}
             db.execute("INSERT INTO copilot_message(msg_id,thread_id,seq,role,mode,text,target,status,meta,created_seq) "
                        "VALUES(?,?,?,?,?,?,?,?,?,?)", (mid, thread_id, n + 1 + i, role, mode, txt, target, status,
                                                        service.canonical(meta), seq))
             ids.append(mid)
-        db.execute("UPDATE copilot_thread SET updated_seq=? WHERE thread_id=?", (seq, thread_id))
-        return {"thread": thread_id, "author": ids[0], "answer": ids[1]}
-    return service.receipt(db, actor, "copilot.turn:" + thread_id, body.get("requestId"),
+        db.execute("UPDATE copilot_thread SET updated_seq=?, provider=?, model=?, variant=? WHERE thread_id=?",
+                   (seq, pick["provider"] or "", pick["model"] or "", pick.get("variant") or "", thread_id))
+        return {"thread": t["thread_id"], "author": ids[0], "answer": ids[1]}
+    return service.receipt(db, actor, "discussion.turn:" + thread_id, body.get("requestId"),
                            {**service.strip_key(body), "workflow": service.digest_of(base)}, make)
+
+
+def _failed(db, actor: str, msg_id: str):
+    row = db.execute("SELECT * FROM copilot_message WHERE msg_id=?", (msg_id,)).fetchone()
+    if row is None or row["role"] == "author":
+        raise missing("discussion message not found")
+    t = _thread(db, actor, row["thread_id"], "edit")
+    if _message_view(row)["status"] != "failed":
+        raise conflict("only an answer that failed is asked again", "not_failed")
+    if _busy(db, row["thread_id"]):
+        raise conflict("the agent is still answering the last message", "discussion_busy")
+    return row, t
+
+
+def check_retry(db, actor: str, msg_id: str) -> dict[str, Any]:
+    """Validate a retry; the default of its `model_choice`: what the failed answer was asked with."""
+    row, t = _failed(db, actor, msg_id)
+    meta = loads(row["meta"]) or {}
+    c = meta.get("choice")
+    if c and c.get("provider"):
+        return {"last": {**c, "session": meta.get("session")}}
+    msgs = [_message_view(r) for r in db.execute("SELECT * FROM copilot_message WHERE thread_id=? ORDER BY seq",
+                                                 (row["thread_id"],))]
+    return {"last": _last_choice(msgs, t)}
+
+
+def retry_turn(db, actor: str, msg_id: str, choice: dict[str, Any]) -> dict[str, Any]:
+    """Answer a failed message again (the same question and base), with `choice` (the author may pick another agent,
+    model or reasoning level)."""
+    row, _ = _failed(db, actor, msg_id)
+    pick = {k: choice.get(k) for k in ("provider", "model", "variant")}
+    meta = {k: v for k, v in (loads(row["meta"]) or {}).items() if k in ("base",)}
+    meta |= {"at": _now_iso(), "choice": pick, "session": choice.get("session")}
+    db.execute("UPDATE copilot_message SET status='pending', text='', error=NULL, proposal=NULL, proposal_status=NULL, "
+               "meta=? WHERE msg_id=?", (service.canonical(meta), msg_id))
+    db.execute("UPDATE copilot_thread SET updated_seq=?, provider=?, model=?, variant=? WHERE thread_id=?",
+               (service.tick(db), pick["provider"] or "", pick["model"] or "", pick.get("variant") or "", row["thread_id"]))
+    return {"thread": row["thread_id"], "answer": msg_id}
 
 
 def _finish(db, msg_id: str, status: str, text: str, error: str | None, proposal: Any, meta: dict[str, Any]) -> None:
@@ -225,14 +363,20 @@ def _finish(db, msg_id: str, status: str, text: str, error: str | None, proposal
     if row is None:
         return
     m = dict(loads(row["meta"]) or {}, **meta)
+    m.pop("job", None)
     db.execute("UPDATE copilot_message SET status=?, text=?, error=?, proposal=?, proposal_status=?, meta=? WHERE msg_id=?",
                (status, text, error, service.canonical(proposal) if proposal is not None else None,
                 "open" if proposal is not None else None, service.canonical(m), msg_id))
     db.execute("UPDATE copilot_thread SET updated_seq=? WHERE thread_id=?", (service.tick(db), row["thread_id"]))
 
 
+def _note(db, msg_id: str, meta: dict[str, Any]) -> None:
+    db.execute("UPDATE copilot_message SET meta=json_patch(meta, json(?)) WHERE msg_id=? AND status='pending'",
+               (service.canonical(meta), msg_id))
+
+
 # --------------------------------------------------------------------------- the prompt
-GUIDE = """You are the Copilot of Agent Studio's Designer. The author describes in their own words what they want an
+GUIDE = """You help the author design a workflow in Agent Studio's Designer. The author describes in their own words what they want an
 automated workflow to do. They need not know any of Studio's terms (nodes, ports, handlers, data, JSON): never ask
 them for those. You translate their words into a design that works, discuss what is ambiguous in plain language, and
 remember what they told you earlier in this conversation (it is below).
@@ -504,7 +648,7 @@ def _history(db, thread_id: str, before: int) -> list[str]:
                       (thread_id, before, HISTORY)).fetchall()
     out = []
     # the newest design that could not be applied is shown whole, so that a repair starts from it
-    broken = next((r["msg_id"] for r in rows if r["role"] == "copilot" and r["status"] == "done" and (
+    broken = next((r["msg_id"] for r in rows if r["role"] != "author" and r["status"] == "done" and (
         (loads(r["meta"]) or {}).get("unrealised") or (r["proposal_status"] == "open" and not (loads(r["proposal"]) or {}).get("valid", True)))), None)
     for r in reversed(rows):
         if r["role"] == "author":
@@ -512,7 +656,7 @@ def _history(db, thread_id: str, before: int) -> list[str]:
             out.append(f"AUTHOR ({r['mode']}{', about ' + about if about else ''}): {_short(r['text'])}")
         elif r["status"] == "done":
             p = loads(r["proposal"])
-            line = f"COPILOT: {_short(r['text'])}"
+            line = f"ASSISTANT: {_short(r['text'])}"
             meta = loads(r["meta"]) or {}
             if meta.get("questions"):
                 line += "\n  (asked: " + " | ".join(_short(q, 300) for q in meta["questions"]) + ")"
@@ -525,7 +669,7 @@ def _history(db, thread_id: str, before: int) -> list[str]:
                          + "; ".join(f"{e.get('path')}: {e.get('message')}" for e in errs[:30]) + ")")
             out.append(line)
         elif r["status"] == "failed":
-            out.append("COPILOT: (no answer: " + _short(r["error"] or "", 300) + ")")
+            out.append("ASSISTANT: (no answer: " + _short(r["error"] or "", 300) + ")")
     return out
 
 
@@ -588,8 +732,9 @@ def build_prompt(db, actor: str, msg_id: str) -> tuple[str, dict[str, Any]]:
     words = q["text"] if q is not None and q["text"] else (
         "Generate the design from our conversation so far." if ans["mode"] == "propose" else "")
     parts += ["", "The author's message:", words]
+    meta = loads(ans["meta"]) or {}
     return "\n".join(parts), {"thread": dict(t), "base": base, "mode": ans["mode"], "agents": agents,
-                              "targets": targets}
+                              "targets": targets, "choice": {**(meta.get("choice") or {}), "session": meta.get("session")}}
 
 
 def _node_at(body: dict[str, Any], path: str) -> Any:
@@ -785,7 +930,7 @@ def realise(db, actor: str, project: str, def_id: str, design: dict[str, Any], b
     if expect is not None:
         why = _drift(expect, ids)
         if why:
-            raise conflict(f"{why}: ask the Copilot again (Regenerate)", "stale_revision")
+            raise conflict(f"{why}: ask the agent again (Regenerate)", "stale_revision")
     report: list[dict[str, Any]] = []
     handlers: dict[str, str] = {}  # agent name (lower) -> handler
     moved: dict[str, str] = {}  # the latest handler of a changed Agent -> its new handler
@@ -1014,41 +1159,98 @@ class _savepoint:
         self.db = db
 
     def __enter__(self):
-        self.db.execute("SAVEPOINT copilot_preview")
+        self.db.execute("SAVEPOINT discussion_preview")
 
     def __exit__(self, *exc):
-        self.db.execute("ROLLBACK TO copilot_preview")
-        self.db.execute("RELEASE copilot_preview")
+        self.db.execute("ROLLBACK TO discussion_preview")
+        self.db.execute("RELEASE discussion_preview")
         return False
 
 
 # --------------------------------------------------------------------------- one turn
-async def _ask(ctx: Any, provider: str, model: str, variant: str, prompt: str) -> tuple[str, dict[str, Any]]:
-    """One fresh session of the CLI started in an empty scratch folder (the host asks Codex and Antigravity for their
-    read-only modes; OpenCode keeps its own configured permissions, `hostcli.behaviour`): its answer and who answered."""
+async def choose(ctx: Any, last: dict[str, Any] | None, body: Any, title: str) -> dict[str, Any]:
+    """The agent session that answers a message: `body` is the message's `model_choice` ({provider, model, variant};
+    none: the discussion's last session, else its last choice, else the app's default agent). The same session while
+    the choice is the same, a new one otherwise (`SessionService.session_for_model`, so other discussions keep
+    theirs). Refused as in any discussion: an agent the app does not enable or cannot start now, a malformed model."""
+    from ..agents.base import ProviderError
+    from ..errors import ApiError
     from ..models import AgentSession
     from ..sessions import ModelChoiceIn, SessionService
-    from ..workflows.adapters import TransientError
+
+    if body is not None and not isinstance(body, dict):
+        raise bad("model_choice is {provider, model, variant}", location="model_choice")
+    try:
+        pick = ModelChoiceIn(**{k: body.get(k) for k in ("provider", "model", "variant") if body.get(k)}) if body else None
+    except Exception:  # noqa: BLE001 - pydantic's own message is about its fields
+        raise bad("model_choice is {provider, model, variant} (short identifiers)", location="model_choice") from None
+    svc = SessionService(ctx)
+    base = None
+    if last and last.get("session"):
+        try:
+            base = svc.get(last["session"])
+        except ApiError:
+            base = None
+    try:
+        if pick is None and base is not None:
+            sess = base
+        else:
+            if pick is None and last and last.get("provider"):
+                pick = ModelChoiceIn(provider=last["provider"], model=last.get("model"), variant=last.get("variant"))
+            sess = await svc.session_for_model(base, pick or ModelChoiceIn(), title)
+        caps = await ctx.providers.capabilities(sess.provider)
+    except ProviderError as exc:
+        raise ApiError(409, "provider_unavailable", exc.message, location="model_choice.provider") from None
+    if not caps.available:
+        raise ApiError(503, "PROVIDER_UNAVAILABLE", caps.error or f"{sess.provider} is unavailable",
+                       location="model_choice.provider")
+    if sess is not base:
+        with ctx.db.write() as s:
+            row = s.get(AgentSession, sess.id)
+            if row is not None:
+                row.origin = "agentsys"  # (design turns: not offered in the app's session pickers)
+    return {"provider": sess.provider, "model": sess.model, "variant": sess.variant, "session": sess.id}
+
+
+def _scratch(ctx: Any, thread_id: str) -> Path:
+    cwd = Path(ctx.settings.state_dir) / "workflow-sandbox" / "discussions" / thread_id
+    cwd.mkdir(parents=True, exist_ok=True)
+    return cwd
+
+
+async def _ask(ctx: Any, session: Any, msg_id: str, sid: str, prompt: str, cwd: Path) -> tuple[str, dict[str, Any]]:
+    """One turn of the discussion's session, as an ordinary job of the app's agent runner (streamed on
+    /jobs/{id}/events, cancelled with /jobs/{id}/cancel, its permission requests relayed): its answer and who answered."""
+    from ..models import Job, JobEvent
     from ..workflows.native.hostmodel import HostAgentModel
 
-    probs = _refusal(provider)
-    if probs:
-        raise TransientError(probs[0]["message"])
-    sandbox = Path(ctx.settings.state_dir) / "workflow-sandbox"
+    if ctx.jobs is None:
+        raise RuntimeError("this host runs no agent jobs")
+    done: asyncio.Future = asyncio.get_running_loop().create_future()
+
+    async def on_complete(job_id: str) -> None:
+        with ctx.db.read() as s:
+            job = s.get(Job, job_id)
+            ev = s.query(JobEvent).filter_by(job_id=job_id, type="completed").order_by(JobEvent.seq.desc()).first()
+            text = (json.loads(ev.payload_json).get("text") or "") if ev else ""
+            res = (job.status, job.error_code, job.error_message, text) if job else ("failed", None, "the job is gone", "")
+        if not done.done():
+            done.set_result(res)
+
+    jid = ctx.jobs.enqueue_turn(session_id=sid, thread_id=None, prompt=prompt, agent_message_id=None, kind="turn",
+                                context={"_cwd": str(cwd), "_read_only": True, "_skill_list": []},
+                                on_complete=on_complete)
+    await asyncio.to_thread(session.write, _note, msg_id, {"job": jid})
     try:
-        choice = ModelChoiceIn(provider=provider, model=model or None, variant=variant or None)
-        sess = await SessionService(ctx).session_for_model(None, choice, "Studio Copilot")
-    except service.ApiError as exc:
-        raise TransientError(f"{provider}: {exc.message}") from exc
-    with ctx.db.write() as s:
-        row = s.get(AgentSession, sess.id)
-        if row is not None:
-            row.origin = "agentsys"  # (hidden from the session pickers, like a workflow's model call)
-    cwd = sandbox / uuid.uuid4().hex[:12]
-    cwd.mkdir(parents=True, exist_ok=True)
-    m = HostAgentModel(ctx, sandbox)
-    jid, text = await m._turn(sess.id, prompt, cwd, TIMEOUT)
-    return text, {**m._observed(jid), "session": sess.id, "job": jid}
+        status, code, msg, text = await asyncio.wait_for(done, TIMEOUT)
+    except TimeoutError:
+        await ctx.jobs.cancel(jid)
+        raise RuntimeError(f"the agent took longer than {int(TIMEOUT)} s") from None
+    if status == "cancelled":
+        raise Cancelled(msg or "cancelled")
+    if status != "completed":
+        raise RuntimeError(f"{code}: {msg}" if code and msg else msg or f"the agent turn {status}")
+    return text, {**HostAgentModel(ctx, cwd)._observed(jid), "job": jid}
 
 
 def _parse(text: str) -> dict[str, Any] | None:
@@ -1063,27 +1265,33 @@ def _strs(x: Any, n: int = 10) -> list[str]:
 
 
 async def answer(ctx: Any, session: Any, actor: str, msg_id: str) -> None:
-    """Answer the pending message `msg_id` (in the background): the CLI's reply, a proposal realised and checked."""
+    """Answer the pending message `msg_id` (in the background): the agent's reply, a proposal realised and checked."""
     RUNNING.add(msg_id)
     try:
         await _answer(ctx, session, actor, msg_id)
+    except Cancelled:
+        await asyncio.to_thread(session.write, _finish, msg_id, "failed", "", "cancelled", None, {"errorCode": "CANCELLED"})
     except Exception as exc:  # noqa: BLE001 - every failure is the message's own result
-        log.warning("copilot turn failed: %r", exc)
+        log.warning("discussion turn failed: %r", exc)
         msg = getattr(exc, "message", None) or str(exc) or type(exc).__name__
-        await asyncio.to_thread(session.write, _finish, msg_id, "failed", "", msg[:2000], None, {})
+        await asyncio.to_thread(session.write, _finish, msg_id, "failed", "", msg[:2000], None, {"errorCode": "FAILED"})
     finally:
         RUNNING.discard(msg_id)
 
 
 async def _answer(ctx: Any, session: Any, actor: str, msg_id: str) -> None:
     prompt, info = await asyncio.to_thread(session.read, build_prompt, actor, msg_id)
-    t = info["thread"]
+    t, choice = info["thread"], info["choice"]
+    if not choice.get("session"):
+        raise RuntimeError("no agent session was chosen for this message: send it again")
+    cwd = _scratch(ctx, t["thread_id"])
     attempts: list[dict[str, Any]] = []
     ask = prompt
     for attempt in range(REPAIRS + 2):
-        text, seen = await _ask(ctx, t["provider"], t["model"], t["variant"], ask)
+        text, seen = await _ask(ctx, session, msg_id, choice["session"], ask, cwd)
         got = _parse(text)
-        attempts.append({"at": _now_iso(), "observed": {k: seen.get(k) for k in ("provider", "model", "variant", "reported")}})
+        attempts.append({"at": _now_iso(), "job": seen.get("job"),
+                         "observed": {k: seen.get(k) for k in ("provider", "model", "variant", "reported")}})
         if got is None:
             if info["mode"] == "discuss" and text.strip() and attempt == 0 and "{" not in text:
                 got = {"reply": text.strip()}
@@ -1091,7 +1299,7 @@ async def _answer(ctx: Any, session: Any, actor: str, msg_id: str) -> None:
                 ask = prompt + "\n\nYour last answer was not one JSON object of the form asked for. Answer again with exactly that JSON object."
                 continue
             else:
-                raise ValueError("the Copilot's answer was not the JSON object it was asked for")
+                raise ValueError("the agent's answer was not the JSON object it was asked for")
         reply = str(got.get("reply") or "").strip()[:TEXT_LIMIT]
         meta = {"questions": _strs(got.get("questions"), 5), "ready": bool(got.get("ready")),
                 "assumptions": _strs(got.get("assumptions")), "attempts": attempts}
@@ -1099,7 +1307,7 @@ async def _answer(ctx: Any, session: Any, actor: str, msg_id: str) -> None:
             await asyncio.to_thread(session.write, _finish, msg_id, "done", reply or "(no answer)", None, None, meta)
             return
         design = got["design"]
-        live = {"provider": t["provider"], "model": t["model"]}
+        live = live_for(ctx, choice.get("provider"), choice.get("model"))
 
         def check(db):
             return preview(db, actor, t["project_id"], t["def_id"], design, info["base"], live, info["targets"])
@@ -1130,7 +1338,8 @@ async def _answer(ctx: Any, session: Any, actor: str, msg_id: str) -> None:
                                for a in res["agents"]],
                     "diagnostics": res["diagnostics"], "diff": res["diff"], "callers": res["callers"],
                     "users": res["users"], "valid": not errs, "live": live,
-                    "target": info["targets"][0] if len(info["targets"]) == 1 else None, "targets": info["targets"]}
+                    "target": info["targets"][0] if len(info["targets"]) == 1 else None, "targets": info["targets"],
+                    "agent": {"provider": choice.get("provider"), "model": choice.get("model") or ""}}
         await asyncio.to_thread(session.write, _finish, msg_id, "done", reply or "Here is the design.", None, proposal, meta)
         return
 
@@ -1138,8 +1347,8 @@ async def _answer(ctx: Any, session: Any, actor: str, msg_id: str) -> None:
 # --------------------------------------------------------------------------- apply / discard
 def _proposal_row(db, actor: str, msg_id: str):
     row = db.execute("SELECT * FROM copilot_message WHERE msg_id=?", (msg_id,)).fetchone()
-    if row is None or row["role"] != "copilot":
-        raise missing("Copilot message not found")
+    if row is None or row["role"] == "author":
+        raise missing("discussion message not found")
     t = _thread(db, actor, row["thread_id"], "edit")
     if row["proposal"] is None:
         raise conflict("this answer proposes no change", "no_proposal")
@@ -1148,8 +1357,9 @@ def _proposal_row(db, actor: str, msg_id: str):
 
 def apply(db, actor: str, msg_id: str, body: dict[str, Any]) -> dict[str, Any]:
     """Freeze the proposal's new and changed Agents and return the resolved workflow body for the Designer's working
-    copy (`workflow`: that working copy now; it must be the proposal's base). `agents`: `live` (default: the
-    Copilot's provider and model) or `local` (the project's local test Model) for the Agents it creates. An applied
+    copy (`workflow`: that working copy now; it must be the proposal's base). `agents`: `live` (the agent
+    and model that made it, when this host runs live workflow calls with it: the default then) or `local` (the
+    project's local test Model: the default otherwise) for the Agents it creates. An applied
     proposal asked again on its base returns the same result (`replayed`) and freezes nothing: a lost reply, a
     failed refresh or an Undo before the graph was placed is recovered without a second set of Agents."""
     row, t = _proposal_row(db, actor, msg_id)
@@ -1158,7 +1368,7 @@ def apply(db, actor: str, msg_id: str, body: dict[str, Any]) -> dict[str, Any]:
     def make():
         p = loads(row["proposal"])
         if service.digest_of(now) != p["baseDigest"]:
-            raise conflict("the workflow changed since this proposal was made: ask the Copilot again (Regenerate)",
+            raise conflict("the workflow changed since this proposal was made: ask the agent again (Regenerate)",
                            "stale_proposal")
         if row["proposal_status"] == "applied":
             done = (loads(row["meta"]) or {}).get("applied") or {}
@@ -1166,14 +1376,21 @@ def apply(db, actor: str, msg_id: str, body: dict[str, Any]) -> dict[str, Any]:
                 return dict(done["result"], replayed=True)
         if row["proposal_status"] != "open":
             raise conflict(f"this proposal was {row['proposal_status']} already", "proposal_closed")
-        mode = body.get("agents", "live")
+        # live or not is decided now, for this proposal's own agent and model (the host's setting may have changed
+        # since the preview; another proposal of the discussion may come from another agent)
+        agent = _proposal_agent(p, loads(row["meta"]) or {}, t)
+        live = live_for(None, agent["provider"], agent["model"]) if agent else None
+        mode = body.get("agents") or ("live" if live else "local")
         if mode not in ("live", "local"):
             raise bad("agents is live or local", location="agents")
+        if mode == "live" and not live:
+            raise conflict(f"{_live_reason((agent or {}).get('provider'))}: this proposal's new Agents can only use the "
+                           "local test Model now (agents: local)", "live_off")
         res = realise(db, actor, t["project_id"], t["def_id"], p["design"], p["base"],
-                      p["live"] if mode == "live" else None, p.get("identities"), p.get("targets") or p.get("target"))
+                      live if mode == "live" else None, p.get("identities"), p.get("targets") or p.get("target"))
         errs = service.errors_of(res["diagnostics"])
         if errs:
-            raise rejected("the design has errors now: nothing was applied (ask the Copilot to fix them)", "invalid",
+            raise rejected("the design has errors now: nothing was applied (ask the agent to fix them)", "invalid",
                            errs)
         out = {"message": msg_id, "body": res["body"], "agents": res["agents"], "diff": res["diff"],
                "diagnostics": res["diagnostics"], "callers": res["callers"], "users": res["users"]}
@@ -1182,7 +1399,7 @@ def apply(db, actor: str, msg_id: str, body: dict[str, Any]) -> dict[str, Any]:
                                                                       "change": a["change"]} for a in res["agents"]],
                                                           "result": out}), msg_id))
         return out
-    return service.receipt(db, actor, "copilot.apply:" + msg_id, body.get("requestId"),
+    return service.receipt(db, actor, "discussion.apply:" + msg_id, body.get("requestId"),
                            {**service.strip_key(body), "workflow": service.digest_of(now)}, make)
 
 

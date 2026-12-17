@@ -281,20 +281,14 @@
   .as-resources .wf-view .agentsys-inspector { width: 280px; }
 }
 
-/* the Designer's Copilot (StudioCopilot.tsx) */
-.as-cp { display: flex; flex-direction: column; gap: 6px; max-width: 980px; }
-.as-cp h4 { margin: 0; }
-.as-cp-choose label { min-width: 0; max-width: 100%; }
-.as-cp-choose select { max-width: min(42ch, 100%); }
-.as-cp-log { display: flex; flex-direction: column; gap: 8px; max-height: 46vh; overflow: auto; }
-.as-cp-msg { border: 1px solid var(--border, #ccc); border-radius: 6px; padding: 6px 8px; }
-.as-cp-msg.author { align-self: flex-end; max-width: 80%; background: var(--bg-soft, rgba(127, 127, 127, 0.08)); }
-.as-cp-msg.copilot { align-self: flex-start; max-width: 95%; }
-.as-cp-text { white-space: pre-wrap; }
-.as-cp-proposal { margin-top: 6px; border-top: 1px dashed var(--border, #ccc); padding-top: 6px; }
-.as-cp-proposal ul { margin: 2px 0 6px 18px; padding: 0; }
-.as-cp-compose { display: flex; flex-direction: column; gap: 4px; }
-.as-cp-compose textarea { width: 100%; box-sizing: border-box; resize: vertical; }
+/* the Designer's discussion (StudioDiscussion.tsx): ChatView's layout, fitted into the dock */
+.as-dc.chat-view { height: 100%; padding: 4px 8px; max-width: 1100px; }
+.as-dc .chat-title { font-size: 1.05em; margin: 0; }
+.as-dc-turn { display: flex; flex-direction: column; gap: 4px; }
+.as-dc-note { align-self: flex-end; }
+.as-dc-extras { margin-left: 12px; }
+.as-dc-proposal { margin-top: 6px; border-top: 1px dashed var(--border, #ccc); padding-top: 6px; }
+.as-dc-proposal ul { margin: 2px 0 6px 18px; padding: 0; }
 
 /* Technical details (studio/TechDetails.tsx): machine ids and raw data, closed by default */
 .as-tech { margin: 4px 0; }

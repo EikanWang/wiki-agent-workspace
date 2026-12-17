@@ -3,7 +3,7 @@
    or, with a run selected, the run bar (run id, pinned revision, state, check verdict, Into, Over, Out, Continue,
    Stop, Follow live). The canvas's palette is the one searchable list of stencils and the project's reusable
    definitions (kind, revision, permitted usage); with a run selected the left column lists its invocations. The centre is the shared native canvas — mounted once and kept: a selected run is replayed on the same graph — with
-   the side panel on its right: tabs for its inspector, the diagnostics, the runs, the interaction, the Copilot, the
+   the side panel on its right: tabs for its inspector, the diagnostics, the runs, the interaction, the Discussion, the
    debugger panes of a selected run (StudioDebugPanes) and the editor of a definition opened from the left, so the
    canvas, its selection and its viewport stay where they were. */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -28,7 +28,7 @@ import { MachineChip } from "./StudioMachine";
 import StudioData, { useStudioValues } from "./StudioData";
 import { StudioInteractionPanel } from "../StudioInteractionPanel";
 import AgentInspector, { type Applied } from "./StudioAgentInspector";
-import StudioCopilot, { canonicalJson, type CopilotApplied } from "./StudioCopilot";
+import StudioDiscussion, { canonicalJson, type DiscussionApplied } from "./StudioDiscussion";
 
 export interface DesignerProps { store: string; project: string; projectName: string; item: Item; items: Item[]; onChanged: () => void; onOpen: (definition: string) => void; shown?: boolean;
   linkedRun?: string;
@@ -39,12 +39,12 @@ interface Crumb { definition: string; name: string; back: () => void }
 /** What the caller bar of an edited child shows: the trail of callers, the call site, the revision the site pins
     (null: the call names no revision) and, when the child has a newer one, its explicit adoption at the site. */
 interface Caller { trail: Crumb[]; site: string; pinned: number | null; newest: number | null; adopt: (() => void) | null; adoptHint: string; unsaved: boolean; msg: Msg }
-type DockTab = "inspector" | "diagnostics" | "runs" | "interact" | "copilot" | "component" | "debugger";
+type DockTab = "inspector" | "diagnostics" | "runs" | "interact" | "discussion" | "component" | "debugger";
 /** What the author was looking at, per workflow, while the Designer was closed (a return, or a reload, restores it).
     `side`: kept since the dock is the side panel (an older record's bottom-dock tab and state are not restored). */
 type Kept = { sel: string | null; dock: DockTab; open: boolean; focus: string | null; side?: true };
 /** Tabs that keep their place when a node is clicked on the canvas (the selection is what they work with). */
-const KEEP_TAB = new Set<DockTab>(["copilot", "interact", "debugger"]);
+const KEEP_TAB = new Set<DockTab>(["discussion", "interact", "debugger"]);
 const memo = new Map<string, Kept>();
 /** The step modes the server's debugger accepts on `/commands` (`{command: "step", mode}`); none: Into / Over / Out
     are shown disabled. */
@@ -92,7 +92,7 @@ export default function StudioDesigner(p: DesignerProps) {
 
 function Designer({ store, project, projectName, item, items, onChanged, onOpen, shown = true, caller, capi, skill, agent, linkedRun }: DesignerProps & { capi: CanvasApi; skill: React.MutableRefObject<CanvasApi["openSkill"]>; agent: React.MutableRefObject<CanvasApi["newAgent"]> }) {
   const key = `${store}|${item.definition}`;
-  const stored = memo.get(key) ?? readPersistentState<(Omit<Kept, "dock"> & { dock: DockTab | "library" | "messages" }) | null>(`studio.designer.${key}`, null);
+  const stored = memo.get(key) ?? readPersistentState<(Omit<Kept, "dock"> & { dock: DockTab | "library" | "messages" | "copilot" }) | null>(`studio.designer.${key}`, null);
   const kept = stored?.side ? stored : stored && { ...stored, dock: "inspector" as const, open: true };
   const [st, setSt] = useState<{ src: Source; view: DefView; reg: NRegistry } | null>(null);
   const [view, setView] = useState<DefView | null>(null);
@@ -111,7 +111,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   const [runView, setRunView] = useState<RunView | null>(null);
   const [verdicts, setVerdicts] = useState<Verdict[]>([]);
   const [follow, setFollow] = useState(true);
-  const [dock, setDock] = useState<DockTab>(kept?.dock === "messages" ? "interact" : kept?.dock === "library" ? "inspector" : kept?.dock ?? "inspector");
+  const [dock, setDock] = useState<DockTab>(kept?.dock === "messages" ? "interact" : kept?.dock === "library" ? "inspector" : kept?.dock === "copilot" ? "discussion" : kept?.dock ?? "inspector");
   const [tools, setTools] = useState<HTMLDivElement | null>(null);
   // the canvas's inspector is drawn in the side panel's first tab
   const [slot, setSlot] = useState<HTMLDivElement | null>(null);
@@ -275,11 +275,11 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
     writePersistentState(`studio.designer.${key}`, { ...m, dock: m.dock === "component" || m.dock === "debugger" ? "inspector" : m.dock });
   }, [key, sel, dock, dockOpen]);
   const ready = !!st && !!ed;
-  // what the Copilot discusses: the marked nodes (Shift+ or Ctrl+click) and then the selected node or data
+  // what the discussion is about: the marked nodes (Shift+ or Ctrl+click) and then the selected node or data
   const picked = !ed ? [] : [...new Set([...ed.marks, ...(sel ? [sel] : [])])].filter((k) => k.startsWith("data:") || !!nodeAt(ed.def, k));
-  // Apply in the Copilot: the palette is read with the Agent revisions the new graph pins, then the graph is one
+  // Apply in the discussion: the palette is read with the Agent revisions the new graph pins, then the graph is one
   // undoable change of the working copy (nodes without a position are laid out by the canvas)
-  const copilotApplied = async (a: CopilotApplied, base: Record<string, unknown>) => {
+  const discussionApplied = async (a: DiscussionApplied, base: Record<string, unknown>) => {
     const e = edNow.current;
     if (!e || e.readOnly) throw new Error(e?.readOnly ?? "the Designer is still loading");
     const unchanged = () => !!edNow.current && canonicalJson(asBody(edNow.current.def)) === canonicalJson(base);
@@ -293,7 +293,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
     if (!unchanged()) throw new Error("the working copy changed while the design was applied: its Agents are frozen, the graph was not put in (undo your edit and choose Put into working copy, or ask again)");
     edNow.current!.commit(next);
     const made = a.agents.filter((x) => x.change === "new").length, chg = a.agents.length - made;
-    setMsg({ text: a.replayed ? "Copilot design put into the working copy (its Agents were frozen when it was applied; Undo restores the graph)" : `Copilot design applied to the working copy${made ? `: ${made} new Agent${made > 1 ? "s" : ""}` : ""}${chg ? `${made ? "," : ":"} ${chg} Agent${chg > 1 ? "s" : ""} changed` : ""}, frozen now (Undo restores the graph, not the Agents; save or freeze the workflow when it is right)` });
+    setMsg({ text: a.replayed ? "Design put into the working copy (its Agents were frozen when it was applied; Undo restores the graph)" : `Design applied to the working copy${made ? `: ${made} new Agent${made > 1 ? "s" : ""}` : ""}${chg ? `${made ? "," : ":"} ${chg} Agent${chg > 1 ? "s" : ""} changed` : ""}, frozen now (Undo restores the graph, not the Agents; save or freeze the workflow when it is right)` });
   };
   // the focus comes back when the Designer is shown again (it stays mounted while another component is edited)
   useEffect(() => {
@@ -540,7 +540,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
         <button role="tab" aria-selected={dockOpen && dock === "diagnostics"} className={dockOpen && dock === "diagnostics" ? "active" : ""} onClick={() => openDock("diagnostics")} data-testid="as-tab-diagnostics"><span data-testid="ncv-diagnostics" data-state={ed.diag.state} data-count={errors.length}>Diagnostics ({ed.diag.state === "pending" ? "…" : ed.diag.error ? "!" : errors.length})</span></button>
         <button role="tab" aria-selected={dockOpen && dock === "runs"} className={dockOpen && dock === "runs" ? "active" : ""} onClick={() => openDock("runs")} data-testid="as-tab-runs">Runs &amp; history</button>
         <button role="tab" aria-selected={dockOpen && dock === "interact"} className={dockOpen && dock === "interact" ? "active" : ""} onClick={() => openDock("interact")} data-testid="as-tab-interact">Interact</button>
-        <button role="tab" aria-selected={dockOpen && dock === "copilot"} className={dockOpen && dock === "copilot" ? "active" : ""} onClick={() => openDock("copilot")} data-testid="as-tab-copilot">Copilot</button>
+        <button role="tab" aria-selected={dockOpen && dock === "discussion"} className={dockOpen && dock === "discussion" ? "active" : ""} onClick={() => openDock("discussion")} data-testid="as-tab-discussion">Discussion</button>
         {running && <button role="tab" aria-selected={dockOpen && dock === "debugger"} className={dockOpen && dock === "debugger" ? "active" : ""} onClick={() => openDock("debugger")} data-testid="as-tab-debugger">Debugger</button>}
         {openItem && <button role="tab" aria-selected={dockOpen && dock === "component"} className={dockOpen && dock === "component" ? "active" : ""} onClick={() => openDock("component")} data-testid="as-tab-component">{openItem.name}</button>}
         <span className="as-dock-tools">
@@ -556,14 +556,14 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
         <StudioInteractionPanel store={store} project={project} workflow={item.name} scope={item.definition} revisions={[...st.view.revisions].sort((a, b) => b.number - a.number).map((r) => ({ revision: r.revision, label: `r${r.number}` }))} onOpenRun={(r, _op, _cursor, node) => { pickRun(r); if (node) setRunSel(node); openDock("runs"); }} />
       </div>
       {/* kept mounted: an answer being written, the composer's text and the conversation survive a tab switch */}
-      <div className="as-dock-body" hidden={!dockOpen || dock !== "copilot"}>
-        <StudioCopilot store={store} definition={item.definition} name={item.name} selection={running ? [] : picked} shown={shown && dockOpen && dock === "copilot"} onApply={copilotApplied}
+      <div className="as-dock-body" hidden={!dockOpen || dock !== "discussion"}>
+        <StudioDiscussion store={store} definition={item.definition} name={item.name} selection={running ? [] : picked} shown={shown && dockOpen && dock === "discussion"} onApply={discussionApplied}
           current={() => { const e = edNow.current!; return { body: asBody(e.def), empty: blankGraph(e.def), readOnly: e.readOnly }; }} />
       </div>
       {debugRun && debugRun === run && <div className="as-dock-body" hidden={!dockOpen || !running || dock !== "debugger"}>
         <StudioDebugPanes key={run} store={store} run={run} onPinned={setPinned} stamp={`${rv?.status ?? ""}|${rv?.gate?.gate ?? ""}|${(rv?.waits ?? []).length}`} done={!!rv && TERMINAL.has(rv.status)} />
       </div>}
-      <div className="as-dock-body" hidden={!dockOpen || dock === "inspector" || dock === "interact" || dock === "copilot" || dock === "debugger"}>
+      <div className="as-dock-body" hidden={!dockOpen || dock === "inspector" || dock === "interact" || dock === "discussion" || dock === "debugger"}>
         {dock === "diagnostics" && (
           <div role="region" aria-label="Diagnostics" data-testid="as-d-diagnostics" data-state={ed.diag.state} data-count={errors.length}>
             {ed.diag.state === "pending" ? <div className="small muted">checking…</div> : ed.diag.error ? <div className="small error-text">{ed.diag.error}</div>
@@ -643,12 +643,12 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
           </span>
           <span className="as-d-group">
             {/* on a workflow with nothing designed yet it is the suggested start */}
-            <button className={`btn small${blankGraph(ed.def) && !ed.readOnly ? " primary" : ""}`} aria-pressed={dockOpen && dock === "copilot"} onClick={() => openDock("copilot")} data-testid="as-d-copilot"
+            <button className={`btn small${blankGraph(ed.def) && !ed.readOnly ? " primary" : ""}`} aria-pressed={dockOpen && dock === "discussion"} onClick={() => openDock("discussion")} data-testid="as-d-discuss"
               data-suggested={blankGraph(ed.def) && !ed.readOnly ? "true" : "false"}
-              title="Describe what this workflow should do in your own words: discuss it with an agent, then let it generate or change the design">✦ Copilot</button>
+              title="Describe what this workflow should do in your own words: discuss it with an agent, then let it generate or change the design">✦ Discuss</button>
             {ed.marks.length > 0 && <>
-              <button className="btn small" onClick={() => openDock("copilot")} data-testid="as-d-discuss-sel" data-count={picked.length}
-                title={`Discuss these with the Copilot (their design, how they fit together) or ask it to refine them: ${picked.map((k) => k.replace(/^data:/, "")).join(", ")}`}>💬 Discuss {picked.length} selected</button>
+              <button className="btn small" onClick={() => openDock("discussion")} data-testid="as-d-discuss-sel" data-count={picked.length}
+                title={`Discuss these with an agent (their design, how they fit together) or ask it to refine them: ${picked.map((k) => k.replace(/^data:/, "")).join(", ")}`}>💬 Discuss {picked.length} selected</button>
               <button className="btn small" onClick={() => ed.clearMarks()} data-testid="as-d-unmark" aria-label="Unmark all nodes" title="Unmark all nodes">✕</button>
             </>}
           </span>

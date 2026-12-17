@@ -1939,7 +1939,7 @@ which close with Escape.
   **Settings → Advanced** shows the technical details: the store name, its database file
   (`agent-studio/<store>.sqlite3` in the state directory), the schema, and why a workspace cannot open.
 - **Remove a project or workspace.** Select the project and choose **Settings → Remove project…**. Project
-  administrators can confirm once runs and Copilot have finished. This removes access for everyone and discards
+  administrators can confirm once runs and discussions have finished. This removes access for everyone and discards
   unsaved edits. The project cannot be reopened; its stored records remain until the workspace is reset or removed.
   After removing the last project, the owner can choose **Remove workspace…** in the same panel. Confirm to
   permanently delete that workspace and its records and return to the default workspace. The default workspace
@@ -2050,9 +2050,9 @@ which close with Escape.
   - Switch between **Designer** and **Library** in the Studio header. Each keeps its current editor, including
     unfinished changes. Return to Designer to resume at the same canvas position, selection and keyboard focus.
   - The **side panel** (the dock) on the right of the canvas holds one tab at a time: **Inspector** (the selected
-    node, or the workflow's overview), **Diagnostics**, **Runs & history**, **Interact**, **Copilot**, the name of a
+    node, or the workflow's overview), **Diagnostics**, **Runs & history**, **Interact**, **Discussion**, the name of a
     definition opened from the left, and with a run selected the **Debugger**. **Validate** opens Diagnostics. Clicking
-    a node on the canvas, or placing one, shows the Inspector again, except while Copilot, Interact or the Debugger is
+    a node on the canvas, or placing one, shows the Inspector again, except while Discussion, Interact or the Debugger is
     open (they work with the selection). Drag the bar between the canvas and the panel, or focus it and press the arrow
     keys, to resize it (Home restores the default width); the canvas always keeps its room. **Focus** gives the panel
     the whole designer, for example to read the Debugger. **Restore** brings back the canvas exactly as it was. **▸**
@@ -2061,34 +2061,37 @@ which close with Escape.
     positions, selection, keyboard focus and draft.
   - Click a diagnostic to select the node it points at and show it in the Inspector. An incomplete draft can be saved and reopened, but it cannot
     be frozen or run until its diagnostics are gone.
-  - **✦ Copilot: describe what you want, and let an agent design it.** On a new project's empty workflow, **✦ Copilot** in
-    the design bar is highlighted: it opens the **Copilot** tab of the side panel (in every Designer, a child opened with
-    **Edit child** included). You need no workflow, nodes or Studio terms: write what you want in your own words, for
-    example *"I want to ask questions about our wiki. Show me where the answer came from. If the documents disagree,
-    tell me. Have somebody double-check the facts and the wording before I see it."*
-    - **Opt in first.** Choose the agent CLI that answers, then pick one of its models, keep **Default**, or choose
-      **Other…** to enter a model ID. When available, choose a **Reasoning** level for Copilot's replies or leave
-      it at **Default**. Follow-ups keep that choice. Switching agents resets both choices; switching models clears
-      a level the new model doesn't offer. Choose **Start Copilot**
-      to use that selection for this conversation. If the host does not allow live model
-      calls, the tab says so and the Copilot is unavailable. By starting, you agree that each message goes to that CLI
-      with this workflow, the selected or marked steps, the conversation so far and the project's Agents (names, instructions,
-      ports). What the CLI may do on its own is shown under the choice: Codex runs in its read-only sandbox and
-      Antigravity in plan mode, but OpenCode keeps its own configured permissions (its tools may read files, run
-      commands or use the web if your OpenCode configuration allows it). Each session starts in an empty scratch
-      folder. The conversation is kept in the workspace (a reload or a restart keeps it).
-    - **Discuss** talks it through: the Copilot answers, says what is unclear or not possible, and asks a few plain
-      questions. It remembers the conversation (a reload or a restart keeps it), so follow-ups like *"another agent is
-      fine"* work.
+  - **✦ Discuss: describe what you want, and let an agent design it.** On a new project's empty workflow, **✦ Discuss** in
+    the design bar is highlighted: it opens the **Discussion** tab of the side panel (in every Designer, a child opened with
+    **Edit child** included). It is a discussion like every other one of the app: the same messages, composer, agent
+    / model / reasoning picker, Cancel and Retry. You need no workflow, nodes or Studio terms: write what you want in
+    your own words, for example *"I want to ask questions about our wiki. Show me where the answer came from. If the
+    documents disagree, tell me. Have somebody double-check the facts and the wording before I see it."*
+    - **Choose who answers, per message.** Under the message box, pick the agent (only those this host can start now
+      are offered), its model and its reasoning level, as in any discussion. With nothing picked, the discussion's
+      last agent and model answer (a new discussion: the app's default agent). Another choice applies to that
+      message and is kept from then on; each answer shows the agent, model and reasoning it ran with. No setting is
+      changed, and the discussion works whether or not the host runs live workflow calls. Each message goes to that
+      agent with this workflow, the selected or marked steps, the conversation so far and the project's Agents (names,
+      instructions, ports). What the agent may do on its own is shown by **ⓘ what … may do**: Codex runs in its
+      read-only sandbox and Antigravity in plan mode, but OpenCode keeps its own configured permissions (its tools may
+      read files, run commands or use the web if your OpenCode configuration allows it). Each discussion runs in an
+      empty scratch folder. The discussion is kept in the workspace (a reload or a restart keeps it), and its agent
+      sessions are not listed among your wiki's sessions. If its last agent is no longer available, the tab says so:
+      choose another.
+    - **Send** talks it through: the agent answers, says what is unclear or not possible, and asks a few plain
+      questions. It remembers the conversation, so follow-ups like *"another agent is fine"* work — even when another
+      agent or model answers the next message. A running answer can be cancelled; a failed one is retried (with the
+      agent, model and reasoning picked now).
     - **Generate workflow** (on an empty workflow) or **Propose change** asks for a design: of what you typed, or, with
       the box empty, of the conversation so far. With a node selected, **about *node*** is ticked: the message is
-      about that step, and the Copilot changes what is around it so everything still fits (untick it for the whole
-      workflow). The Copilot can design or change any part: inputs and data, Agents (new ones, or the instructions
-      and ports of an existing one), Branches, a Loop, approval and question Waits, calls of other workflows, the End.
+      about that step, and the agent changes what is around it so everything still fits (untick it for the whole
+      workflow). It can design or change any part: inputs and data, Agents (new ones, or the instructions and ports
+      of an existing one), Branches, a Loop, approval and question Waits, calls of other workflows, the End.
     - **Several steps together.** Shift+click or Ctrl+click (⌘+click) nodes on the canvas to mark them (click a
       marked one again to unmark it). Or hold the left mouse button on an empty part of the canvas (also the space
       past the diagram, or the empty body of an open Loop, to take nodes inside it) and drag a rectangle: on release, the nodes wholly inside it are marked instead of the earlier marks (hold Shift or Ctrl
-      while you drag to add them to the marks). A Loop taken whole is marked as one node, with its body. The design bar then shows **💬 Discuss *n* selected**. It opens the Copilot
+      while you drag to add them to the marks). A Loop taken whole is marked as one node, with its body. The design bar then shows **💬 Discuss *n* selected**. It opens the Discussion
       about the marked nodes and the selected node or data, listed under **about *n* selected**. **✕** unmarks them
       all. Every message is about all of them together until you untick it. With a selection, one click asks:
       **Explain** (what they do and how they work together), **Review design** (what is unclear, missing, redundant
@@ -2099,9 +2102,9 @@ which close with Escape.
     - **Review the proposal.** It lists the Agents it creates or changes (with their instructions), every change of
       the graph in words, the problems the validator still finds, what a caller of this workflow would see differently
       (and which workflows call it) and the other workflows that use a changed Agent (they keep the revision they
-      pin). A design with errors cannot be applied: **Ask Copilot to fix** sends the problems back. When a design
+      pin). A design with errors cannot be applied: **Ask the agent to fix** sends the problems back. When a design
       cannot even be previewed (an Agent without ports, say), its problems are listed under the answer, with the
-      same **Ask Copilot to fix**. Older Agent revisions that a step pins are shown to the Copilot as
+      same **Ask the agent to fix**. Older Agent revisions that a step pins are shown to the agent as
       `agent:<Name>@r<N>` and kept unless you ask for that step to change (a warning names a pin it moved).
     - **Apply to draft** freezes the new and changed Agents at once (a changed one gets its next revision; a frozen
       one is never edited) and puts the graph into your working copy as one change: **Undo** restores the graph only,
@@ -2111,15 +2114,25 @@ which close with Escape.
       runs, or the graph could not be put in (a lost connection), your edit is kept and the proposal shows **Put into
       working copy** whenever the working copy is again what it was made on: it places the same graph and freezes
       nothing again.
-      Choose whether new Agents answer with the Copilot's model (live) or the local test model. Nothing is saved,
-      frozen or run for you: save, validate, freeze and run as usual. **Discard** closes a proposal.
+      Each proposal remembers the agent and model that made it. When the host runs live workflow calls with that
+      agent, its card offers **New Agents answer with** *agent · model (live)* or *the local test model* (a choice
+      of that card only: another proposal, made by another agent, offers its own); otherwise the card says the new
+      Agents use the local test model, and why. The tab follows **Live model calls** at once when it is switched in
+      **Runs & history** (or when you come back to the window after it was switched elsewhere), without a reload;
+      if it was switched off meanwhile, Apply with *live* is refused, nothing is frozen, and the card then offers
+      the local test model. Nothing is saved, frozen or run for you: save, validate, freeze and run as usual.
+      **Discard** closes a proposal.
     - **Limits.** Agents here have no tools: they cannot search a wiki, browse or open files. A design that needs
-      documents asks for them as an input that you paste when you run it, and the Copilot says so. Its answers come
+      documents asks for them as an input that you paste when you run it, and the agent says so. Its answers come
       from a model: read the proposal before you apply it. It can use this host's deterministic actions (with what
       each reads, writes and changes), and routes on the checkers' yes/no answers rather than asking another model.
-    - **An existing workspace** (made before the Copilot) shows *needs an update* (*migration required* under
-      **Settings → Advanced**) until **Settings → Update** (or `python -m backend.app.studio --server auto init`);
-      that adds the Copilot's tables and changes nothing else.
+    - **Several discussions.** **New discussion** starts another one (the others are kept); the picker at the top
+      lists them by their first words, the agent and model they last ran with and their number of messages (made
+      before this version, too: they continue with the agent and model they had). Each discussion keeps its own
+      unsent text and agent / model / reasoning choice: nothing carries over to another discussion or to a new
+      one, and an answer that finishes after you switched shows only in its own discussion. An existing workspace made before discussions existed shows *needs an update*
+      (*migration required* under **Settings → Advanced**) until **Settings → Update** (or
+      `python -m backend.app.studio --server auto init`); that adds the discussion's tables and changes nothing else.
   - **＋ New Agent** (palette → **Agents**) creates a reusable Agent of this project and places it in one step.
     Click it, press **Enter** on it, or drag it onto the canvas or into a Loop (with a Loop selected it goes inside).
     The new Agent is frozen at r1 and listed under Definitions as `Agent` (then `Agent 2`, …). It has one Text output
@@ -2155,7 +2168,7 @@ which close with Escape.
       the provider's default). Apply makes the Model **Live <provider> <model>** once, and Agents that choose the
       same pair share it. The generated Skill then describes the ports and outcomes in plain words for the model.
       The host owner can switch **Live model calls** on or off in **Runs & history → Launch**, even before freezing.
-      This takes effect immediately across projects, Studio Copilot and native workflows. Restarting restores
+      This takes effect immediately across projects, Studio discussions and native workflows. Restarting restores
       `[workflows] live_models` from `config.toml` (off by default). The provider must be enabled. Each run spends that
       account's credits. The host is checked again at Apply, at launch and at every call, so a run is refused if
       live models were turned off or the provider was disabled since.

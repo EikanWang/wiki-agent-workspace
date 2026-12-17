@@ -300,7 +300,7 @@ def create_agent(db, actor: str, project: str, body: dict[str, Any]) -> dict[str
     """＋ New Agent: a new Agent definition frozen at revision 1 (name: `name`, else the next free `Agent`, `Agent 2`
     …), with one Text output `result` written by `done`, the shared local Model and a generated Skill of its own.
     Given, `interface`, `instructions` and `liveModel` {provider, model} are its first revision's instead (the
-    Copilot creates designed Agents this way)."""
+    Designer's discussion creates designed Agents this way)."""
     service.require_cap(db, actor, project, "edit")
     name = body.get("name")
     if name is not None and not (isinstance(name, str) and service.NAME.fullmatch(name.strip())):
