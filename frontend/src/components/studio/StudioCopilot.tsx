@@ -5,7 +5,8 @@
    frozen at once (an Undo of the graph does not remove them) and the graph goes into this Designer's working copy as
    one undoable change. The workflow itself is not saved, frozen or run. */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError } from "../../api";
+import { ApiError, type ModelList } from "../../api";
+import { providerModels } from "../ModelChoice";
 import { type Diag, requestId, sget, spost, storePath } from "../agentStudioApi";
 import { cap, errText } from "./common";
 
@@ -60,6 +61,16 @@ export default function StudioCopilot({ store, definition, name, current, select
   const [thread, setThread] = useState<Thread | null>(null);
   const [provider, setProvider] = useState("");
   const [model, setModel] = useState("");
+  const [custom, setCustom] = useState(false);
+  const [catalog, setCatalog] = useState<ModelList | null>(null);
+  const [listFailed, setListFailed] = useState(false);
+  useEffect(() => {
+    if (!provider) return;
+    let active = true;
+    providerModels(provider).then(list => { if (active) setCatalog(list); })
+      .catch(() => { if (active) setListFailed(true); });
+    return () => { active = false; };
+  }, [provider]);
   const [text, setText] = useState("");
   const [about, setAbout] = useState(true);
   // a new selection is what the next message is about again
@@ -159,12 +170,26 @@ export default function StudioCopilot({ store, definition, name, current, select
       {!avail.available ? <div className="small error-text" role="alert" data-testid="as-cp-unavailable">The Copilot is unavailable: {avail.reason}</div> : (
         <form className="as-row as-cp-choose" onSubmit={(e) => { e.preventDefault(); if (provider) void start(); }}>
           <label className="small">Answered by{" "}
-            <select value={provider} onChange={(e) => setProvider(e.target.value)} data-testid="as-cp-provider" aria-label="Agent CLI that answers">
+            <select value={provider} disabled={busy} onChange={(e) => {
+              setProvider(e.target.value); setModel(""); setCustom(false); setCatalog(null); setListFailed(false);
+            }} data-testid="as-cp-provider" aria-label="Agent CLI that answers">
               <option value="">Choose an agent CLI…</option>
               {avail.providers.map((p) => <option key={p} value={p}>{p}</option>)}
             </select>
           </label>
-          <label className="small">Model <input value={model} onChange={(e) => setModel(e.target.value)} placeholder="its default" size={16} data-testid="as-cp-model" aria-label="Model" /></label>
+          {provider && <label className="small">Model{" "}
+            <select value={custom ? "__custom__" : model} disabled={busy || (!catalog && !listFailed) || catalog?.can_select_model === false}
+              onChange={(e) => {
+                const other = e.target.value === "__custom__";
+                setCustom(other); setModel(other ? "" : e.target.value);
+              }} data-testid="as-cp-model" aria-label="Model">
+              <option value="">{!catalog && !listFailed ? "Loading models…" : "Default"}{catalog?.default_model ? ` (${catalog.default_model})` : ""}</option>
+              {catalog?.models.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
+              <option value="__custom__">Other…</option>
+            </select>
+          </label>}
+          {custom && <input value={model} disabled={busy} onChange={e => setModel(e.target.value)} placeholder="Model ID" size={24} data-testid="as-cp-model-id" aria-label="Model ID" />}
+          {listFailed && <span className="small muted" role="status">Couldn’t load models. Use Default or enter an ID under Other…</span>}
           <button className="btn small primary" disabled={!provider || busy} data-testid="as-cp-start"
             title="Start a conversation: each message is sent to this agent CLI on this host">Start Copilot</button>
         </form>

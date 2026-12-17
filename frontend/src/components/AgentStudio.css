@@ -272,6 +272,8 @@
 /* the Designer's Copilot (StudioCopilot.tsx) */
 .as-cp { display: flex; flex-direction: column; gap: 6px; max-width: 980px; }
 .as-cp h4 { margin: 0; }
+.as-cp-choose label { min-width: 0; max-width: 100%; }
+.as-cp-choose select { max-width: min(42ch, 100%); }
 .as-cp-log { display: flex; flex-direction: column; gap: 8px; max-height: 46vh; overflow: auto; }
 .as-cp-msg { border: 1px solid var(--border, #ccc); border-radius: 6px; padding: 6px 8px; }
 .as-cp-msg.author { align-self: flex-end; max-width: 80%; background: var(--bg-soft, rgba(127, 127, 127, 0.08)); }
