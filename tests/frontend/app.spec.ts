@@ -6354,9 +6354,20 @@ test("Machines: add a bastion and a machine behind it, check hop by hop, trust h
   await expect(page.getByTestId("machine-caps")).toContainText("CPU");
   // environment: nothing by default; forward the proxy and one variable
   await expect(page.getByTestId("machine-env-summary")).toContainText("Nothing");
-  await page.getByText("Copy OpenCode environment", { exact: true }).click();
-  await page.getByRole("button", { name: "Preview changes" }).click();
+  await page.getByText("Copy agent environment", { exact: true }).click();
+  const env = page.getByTestId("machine-env");
+  const agent = env.getByRole("combobox", { name: "Agent", exact: true });
+  await agent.selectOption("opencode");
+  await expect(env).toContainText("sanitized OpenCode defaults");
+  for (const provider of ["codex", "antigravity"]) {
+    await agent.selectOption(provider);
+    await expect(env.getByRole("button", { name: "Copy proxy…" })).toHaveCount(0);
+    await env.getByRole("button", { name: "Preview changes" }).click();
+    await expect(env).toContainText(`${provider}: forwarding only`);
+    await expect(env).not.toContainText("OpenCode defaults");
+  }
   await page.getByRole("button", { name: "Copy proxy…" }).click();
+  await expect(page.getByTestId("confirm-dialog")).toContainText("antigravity");
   await page.getByRole("button", { name: `Apply to box-${tag}` }).click();
   await expect(page.getByTestId("machine-env-summary")).toContainText(`Applied to box-${tag}`);
   await page.getByTestId("machine-env-edit").click();

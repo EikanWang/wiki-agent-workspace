@@ -10,7 +10,7 @@ from ..errors import ApiError, conflict
 from . import bootstrap, envfwd
 
 
-def server_config():
+def opencode_config():
     # Only conventional config files. Never follow a link or an arbitrary OPENCODE_CONFIG path.
     files = [p for p in bootstrap.opencode_config_files(include_override=False)
              if not p.is_symlink() and not p.parent.is_symlink()]
@@ -37,13 +37,15 @@ def server_config():
     return cfg if cfg.keys() - {'$schema'} else {}
 
 
-def plan(target: DevHost, source: DevHost | None, script: bool):
-    cfg = server_config() if source is None else {}
+def plan(target: DevHost, source: DevHost | None, script: bool, provider: str):
+    cfg = opencode_config() if source is None and provider == 'opencode' else {}
     refs = sorted(set(re.findall(r'\{env:([A-Za-z_][A-Za-z0-9_]*)\}', json.dumps(cfg))))
     choices = {}
     notes = []
     changes = {}
-    if source is None:
+    if provider != 'opencode':
+        notes.append(f'{provider}: forwarding only. Copying provider config files is unsupported.')
+    elif source is None:
         if cfg:
             choices['config'] = (f"Create {target.work_dir}/opencode/opencode.json (0600) if absent: "
                                  + ', '.join(sorted(cfg)) + '. Environment references: ' + (', '.join(refs) or 'none'))
@@ -52,10 +54,16 @@ def plan(target: DevHost, source: DevHost | None, script: bool):
     if target.source != 'ui':
         notes.append('Forwarding is managed in the server config file.')
     else:
-        names = source.env_vars if source else [n for n in refs if not envfwd.LOCAL_ONLY.match(n)]
+        requested = source.env_vars if source else refs
+        # Do not turn an excluded name list into the special empty list meaning "all".
+        other_prefixes = tuple(p.upper() + '_' for p in ('opencode', 'codex', 'antigravity') if p != provider)
+        names = [n for n in requested if not envfwd.LOCAL_ONLY.match(n)
+                 and not n.startswith((*other_prefixes, 'OPENCODE_CONFIG', 'OPENCODE_CLI_CONFIG'))
+                 and n not in ('CODEX_HOME', 'ANTIGRAVITY_HOME')]
         enabled = source.forward_env if source else bool(names)
-        if not source and names != refs:
-            notes.append('Server-local names such as HOME and PATH are excluded from suggested forwarding.')
+        if names != requested:
+            notes.append('Excluded server-local, config override or other agent names: '
+                         + ', '.join(n for n in requested if n not in names))
         if enabled and names:
             if target.forward_env and not target.env_vars:
                 notes.append('Kept all-script forwarding; a name list would restrict it.')
@@ -66,7 +74,7 @@ def plan(target: DevHost, source: DevHost | None, script: bool):
                 if merged != target.env_vars:
                     choices['names'] = 'Forward only these server variables (merged): ' + ', '.join(merged)
                     changes['names'] = dict(forward_env=True, env_vars=merged)
-        all_script = source.forward_env and not names if source else script
+        all_script = source.forward_env and not source.env_vars if source else script
         if all_script:
             if target.env_vars:
                 notes.append('Kept the target name list instead of enabling all script variables.')
@@ -83,7 +91,7 @@ def plan(target: DevHost, source: DevHost | None, script: bool):
                 choices['ca'] = 'Use server CA bundle: ' + source.ca_bundle
                 changes['ca'] = dict(ca_bundle=source.ca_bundle)
     # Bind confirmation to the exact source, destination, forwarding state and sanitized content.
-    revision = hashlib.sha256(repr((target, source, choices, cfg)).encode()).hexdigest()
+    revision = hashlib.sha256(repr((provider, target, source, choices, cfg)).encode()).hexdigest()
     return dict(choices=choices, notes=notes, revision=revision), changes, cfg
 
 

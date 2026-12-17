@@ -1131,12 +1131,18 @@ Bastions have only ✎.
   agent turns there get them. They never appear on a command line (a 0600 file is read and deleted as the command
   starts), and their values show as `****` in run and setup logs. Machines of the config file set this there
   (`forward_env`, `env_vars`, `forward_proxy`, `ca_bundle`).
-- To duplicate settings, open the **target** (for example `arcs0004`) → **Environment → Copy OpenCode
-  environment**. Select another machine or **This server**, then **Preview changes**. Confirm each change
+- To duplicate settings, open the **target** (for example `arcs0004`) → **Environment → Copy agent
+  environment**. Choose an enabled agent, select another machine or **This server**, then **Preview changes**.
+  The menu follows the app's agent list. It marks unavailable server agents and shows target CLI status when
+  the last probe checked that tool. You can prepare forwarding before installing the CLI. Confirm each change
   separately. A machine contributes its saved forwarding rules only: named variables are combined, existing CA
-  bundles are kept, and all-script and named forwarding cannot replace each other. Forwarding applies to every
+  bundles are kept, and all-script and named forwarding cannot replace each other. Named suggestions skip
+  server-local names, agent home/config overrides and other agents' prefixes. All-script forwarding is broader:
+  it uses the shared script, including future additions. Forwarding applies to every
   command on the target and can supply credentials at runtime. Config-file machines manage forwarding there.
-  **This server** also offers proxy forwarding, configured agent script forwarding, and a new 0600
+  **This server** offers proxy and configured agent script forwarding. These rules are shared by all agents.
+  `codex` and `antigravity` support forwarding only; copying their configuration files is unsupported.
+  Only `opencode` with **This server** as source can also create a new 0600
   `<work folder>/opencode/opencode.json` with supported model settings, provider lists, regions and `{env:NAME}`
   references. Forwarding referenced names is a separate choice. Preview works offline; creation requires SSH and
   fails if the file exists. No SSH settings, installs, remote shell environment, login files or keys are cloned.
