@@ -178,6 +178,8 @@ def _pins(db: Any, rev_id: str) -> list[tuple[str, str]]:
 
 
 DOCUMENT_FORMATS = {"HTML": "text/html", "XML": "application/xml", "JSON": "application/json"}
+DOCUMENT_ENDS = {f"core.document-{name.lower()}-end@1": (name, media)
+                 for name, media in {**DOCUMENT_FORMATS, "Markdown": "text/markdown"}.items()}
 
 
 def core_types(db: Any, used: set[str] | None = None) -> dict[str, Any]:
@@ -195,8 +197,16 @@ def core_types(db: Any, used: set[str] | None = None) -> dict[str, Any]:
 
 
 def descriptors(db: Any) -> dict[str, dict[str, Any]]:
-    return {r[0]: json.loads(r[1]) for r in
+    caps = {r[0]: json.loads(r[1]) for r in
             db.execute("SELECT ref, descriptor FROM capability WHERE kind!='type' ORDER BY ref")}
+    types = core_types(db)
+    for ref, (name, media) in DOCUMENT_ENDS.items():
+        if types.get(name) == {"kind": "document", "mediaType": media}:
+            caps[ref] = {"ref": ref, "kind": "end", "impl": "core.documentEnd", "effect": "none",
+                         "label": f"{name} End", "description": f"Returns Text as a {name} document.",
+                         "inputs": {"text": "Text"}, "outputs": {"text": name}, "mediaType": media,
+                         "outcomes": {"end": ["text"]}, "statuses": ["completed"]}
+    return caps
 
 
 def handler_refs(body: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
@@ -283,6 +293,8 @@ def collect(db: Any, kind: str, body: dict[str, Any], pins: list[tuple[str, str]
                 if n.get("kind") in ("task", "end", "wait") and isinstance(h, str):
                     if h in caps and caps[h]["kind"] in ("task", "end", "wait"):
                         cl.caps[h] = caps[h]
+                        if h in DOCUMENT_ENDS:
+                            used.add(DOCUMENT_ENDS[h][0])
         elif k == "agent":
             used.update(interface_types(b.get("interface") or {}))
             cl.agents[rid] = {"body": b, "def_id": def_id, "number": number, "name": name}

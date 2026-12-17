@@ -336,7 +336,8 @@ def _end_types(d: dict[str, Any]) -> dict[str, str]:
     out: dict[str, str] = {}
     for n in all_nodes(d).values():
         if n.get("kind") == "end":
-            for port, did in (n.get("in") or {}).items():
+            # A formatting End reads Text but publishes a document. Apply visibility to the output type.
+            for port, did in (n.get("out") or n.get("in") or {}).items():
                 rec = d["data"].get(did) or {}
                 if rec.get("type"):
                     out[port] = rec["type"]

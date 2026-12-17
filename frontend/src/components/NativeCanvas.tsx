@@ -2117,7 +2117,13 @@ function DataProps({ ed, reg, dkey, ro, fixtures, askDelete, onCommitted, typedL
   if (!d) return null;
   const refs = refsOf(def, d.id), prod = refs.find((r) => r.write), cons = refs.filter((r) => !r.write);
   const origin = typeof d.rec.input === "string" ? "input" : has(d.rec, "literal") ? "literal" : "produced";
-  const change = (f: (rec: DataRec) => void) => { const c = clone(def); f(scopeAt(c, d.scope).data[d.id]); ed.run({ def: c }); };
+  const change = (f: (rec: DataRec, graph: WDef) => void) => { const c = clone(def); f(scopeAt(c, d.scope).data[d.id], c); ed.run({ def: c }); };
+  // A text End's output format and its typed port must change in the same undoable edit.
+  const producer = prod && nodeAt(def, prod.node);
+  const textEnds = producer?.kind === "end" && prod?.port === "text" && typedLiteral
+    ? reg.handlers.filter((h) => h.name === "core.text-end@1" || h.name.startsWith("core.document-") && h.name.endsWith("-end@1")) : [];
+  const formatEnd = textEnds.some((h) => h.name === producer?.handler);
+  const formats = textEnds.map((h) => ({ value: h.outputs![0].type, handler: h.name }));
   const free = entries(def).filter((e) => inside(d.scope, e.loop)).flatMap((e) => portsOf(e.node, reg).ins.filter((p) => !boundTo(e.node, p.name)).map((p) => ({ value: `${e.path}|${p.name}`, label: `${e.path}.${p.name}${p.type ? ` (${p.type})` : ""}`, disabled: !!p.type && p.type !== d.rec.type })));
   const literal = lit ?? (has(d.rec, "literal") ? JSON.stringify(d.rec.literal) : "");
   const mediaOf = (type: string) => reg.types[type]?.kind === "document" ? reg.types[type].mediaType : undefined;
@@ -2128,7 +2134,8 @@ function DataProps({ ed, reg, dkey, ro, fixtures, askDelete, onCommitted, typedL
       <h4>▤ {d.id} <span className="muted small">data node{d.scope ? ` of the Loop ${d.scope}` : ""}</span></h4>
       <NameField value={d.id} label="Data id (label)" test="ncv-data-name" disabled={ro} hint="Renaming is an executable change: the id is renamed in every port, slot, feedback, publication and case that names it."
         onRename={(to) => { const r = renameData(def, ed.layout, dkey, to); if (ed.run(r) && "key" in r) ed.select(`data:${r.key}`); }} />
-      <Pick label="Type" test="ncv-data-type" value={d.rec.type} disabled={ro} none={false} options={Object.keys(reg.types).map((t) => ({ value: t }))} onChange={(v) => change((rec) => {
+      <Pick label={formatEnd ? "Output format" : "Type"} test="ncv-data-type" value={d.rec.type} disabled={ro} none={false} options={formatEnd ? formats : Object.keys(reg.types).map((t) => ({ value: t }))} onChange={(v) => change((rec, graph) => {
+        if (formatEnd && prod) nodeAt(graph, prod.node)!.handler = formats.find((f) => f.value === v)!.handler;
         const next = mediaOf(v);
         if (origin === "literal" && next) {
           if (typeof rec.literal === "string") rec.literal = { mediaType: next, text: rec.literal };
@@ -2136,6 +2143,7 @@ function DataProps({ ed, reg, dkey, ro, fixtures, askDelete, onCommitted, typedL
         }
         rec.type = v;
       })} />
+      {formatEnd && <div className="small muted">Changing the format also updates the End step. Its input stays Text.</div>}
       <Pick label="Origin" test="ncv-data-origin" value={origin} disabled={ro} none={false}
         options={[{ value: "produced", label: "produced by a node" }, { value: "input", label: "run input", disabled: !!d.scope }, { value: "literal", label: "literal (a constant)", disabled: !!d.scope }]}
          onChange={(v) => change((rec) => { if (v === "input") { rec.input = rec.input ?? d.id; delete rec.literal; } else if (v === "literal") { rec.literal = has(rec, "literal") ? rec.literal : mediaType ? { mediaType, text: "" } : ""; delete rec.input; } else { delete rec.input; delete rec.literal; } })} />
