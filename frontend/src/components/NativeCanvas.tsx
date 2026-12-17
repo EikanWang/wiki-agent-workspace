@@ -1374,11 +1374,11 @@ function FocusValues({ summary, children }: { summary: string; children: React.R
   );
 }
 const MENU_EDGE = 8;
-/** The context menu of a node or a data node: arrow keys move between its items, Esc closes it (back to the node),
+/** Canvas and card context menu: arrow keys move between its items, Esc returns focus to the trigger,
     and a click or a wheel elsewhere, a resize or leaving the window closes it. */
-function NodeMenu({ at, isolated, mode, onIsolate, onBack, onClose }: {
-  at: { key: string; x: number; y: number }; isolated: string | null; mode: string;
-  onIsolate: () => void; onBack: () => void; onClose: (refocus: boolean) => void;
+function NodeMenu({ at, children, onClose }: {
+  at: { key: string; x: number; y: number }; children: React.ReactNode;
+  onClose: (refocus: boolean) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
@@ -1405,7 +1405,7 @@ function NodeMenu({ at, isolated, mode, onIsolate, onBack, onClose }: {
       window.removeEventListener("resize", off); window.removeEventListener("blur", off);
     };
   }, [at]);
-  const name = at.key.startsWith("data:") ? at.key.slice(5) : at.key;
+  const name = at.key.startsWith("data:") ? at.key.slice(5) : at.key || "Canvas";
   const keys = (e: React.KeyboardEvent) => {
     const items = [...(ref.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [])];
     const i = items.indexOf(document.activeElement as HTMLButtonElement);
@@ -1422,9 +1422,7 @@ function NodeMenu({ at, isolated, mode, onIsolate, onBack, onClose }: {
     <div ref={ref} className="activity-menu ncv-menu" role="menu" aria-label={`Actions for ${name}`} data-testid="ncv-menu" data-key={at.key} onKeyDown={keys}
       onContextMenu={(e) => e.preventDefault()} style={pos ?? { left: 0, top: 0, visibility: "hidden" }}>
       <div className="muted small" aria-hidden="true">{name}</div>
-      <button role="menuitem" disabled={isolated === at.key} onClick={onIsolate} data-testid="ncv-menu-isolate"
-        title="A temporary view of this node, the data it reads and writes and the nodes connected through that data: nothing else is drawn, and the view (its layout, pan and zoom) is never stored">View data flow only</button>
-      {isolated && <button role="menuitem" onClick={onBack} data-testid="ncv-menu-back" title="Return to the view you had: its pan, zoom and selection">Back to {mode}</button>}
+      {children}
     </div>,
     document.body,
   );
@@ -2788,12 +2786,17 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
     lastHeld.current = held?.node;
     if (iso && held?.node && was !== held.node && geo && !geo.op[held.node]) { setIso(null); setCtx(null); setSeek({ x: iso.back.x, y: iso.back.y, n: Date.now() }); }
   }, [held?.node]);
-  const fit = (most = 2) => {
+  const fittedView = (graph: Geo | null, most: number) => {
     const b = box.current;
-    if (!b || !geo || !b.clientWidth || !b.clientHeight) return;
+    if (!b || !graph || !b.clientWidth || !b.clientHeight) return;
     // Round down to a whole percent: rounding up can put the last node behind a scrollbar.
-    const ratio = Math.min(most, b.clientWidth / geo.width, b.clientHeight / geo.height);
-    setZoom({ zoom: clamp(Math.floor(ratio * 100) / 100), x: 0, y: 0 });
+    const ratio = Math.min(most, b.clientWidth / graph.width, b.clientHeight / graph.height);
+    return { zoom: clamp(Math.floor(ratio * 100) / 100), x: 0, y: 0 };
+  };
+  const fit = (most = 2) => {
+    const fitted = fittedView(geo, most);
+    if (!fitted) return;
+    setZoom(fitted);
     setSeek({ x: 0, y: 0, n: Date.now() });
   };
   const boxOf = (k: string | null) => {
@@ -2836,11 +2839,11 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
     if (opened ? view.x == null && view.y == null && view.zoom == null : fits(0, 0, before.w, before.h) || (p && !fits(p.x, p.y, p.w, p.h))) fit(1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [geo, placed, ed.stamp, visible]);
-  const zoomSel = () => {
+  const zoomSel = (target = selBox) => {
     const b = box.current;
-    if (!b || !selBox) return;
-    const z = clamp(Math.min(b.clientWidth / (selBox.w + 120), b.clientHeight / (selBox.h + 120)));
-    const x = Math.max(0, Math.round((selBox.x - 60) * z)), y = Math.max(0, Math.round((selBox.y - 60) * z));
+    if (!b || !target) return;
+    const z = clamp(Math.min(b.clientWidth / (target.w + 120), b.clientHeight / (target.h + 120)));
+    const x = Math.max(0, Math.round((target.x - 60) * z)), y = Math.max(0, Math.round((target.y - 60) * z));
     setZoom({ zoom: z, x, y });
     setSeek({ x, y, n: Date.now() });
   };
@@ -3035,6 +3038,63 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
     const into = loops.filter((l) => { const b = geo.op[l]; return b && p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h; }).sort((a, b) => b.length - a.length)[0] ?? "";
     put(stencil.slice(4), into, p);
   };
+  const tidy = () => {
+    // Drop manual geometry only in this layer. Full-view data also carries field pins and folding.
+    const next = clone(layout);
+    if (focusing) next.focus = { ...focus, nodes: {}, data: {} };
+    else {
+      next.nodes = {};
+      for (const card of Object.values(next.data ?? {})) {
+        delete card.x; delete card.y; delete card.w; delete card.h;
+      }
+    }
+    const fitted = fittedView(geometry(ed.def, reg, next, mode), 1);
+    if (fitted) {
+      next.view = { ...view, ...fitted };
+      setSeek({ x: 0, y: 0, n: Date.now() });
+    }
+    ed.commit(ed.def, next);
+  };
+  const canvasMenu = () => {
+    if (!ctx || !geo || !visible) return null;
+    const { key, x, y } = ctx;
+    const data = key.startsWith("data:"), id = data ? leaf(key.slice(5)) : key;
+    const related = [...(geo.fold.touch.get(key) ?? [])];
+    const show = related.some((k) => !geo.fold.shown.has(k));
+    const close = (refocus: boolean) => {
+      setCtx(null);
+      if (refocus) {
+        if (key) focusEl(key);
+        else box.current?.focus({ preventScroll: true });
+      }
+    };
+    const item = (label: string, action: () => void, disabled = false, test?: string, title?: string) => (
+      <button role="menuitem" disabled={disabled} data-testid={test} title={title} onClick={() => { close(!key); action(); }}>{label}</button>
+    );
+    const add = (kind: string) => put(kind, "", diagramPoint({ clientX: x, clientY: y }, box.current?.querySelector("svg") ?? null, zoom));
+    return <NodeMenu at={ctx} onClose={close}>
+      {key && item("View data flow only", () => enterIso(key), iso?.key === key, "ncv-menu-isolate", "Temporarily show only this item and its data connections")}
+      {iso && item(`Back to ${MODES[mode]}`, leaveIso, false, "ncv-menu-back")}
+      {key ? <>
+        {item(data ? "Zoom to data" : "Zoom to node", () => { onSel(key); zoomSel(boxOf(key)); })}
+        {!iso && focusing && <>
+          {data && item("Hide data card", () => showData([id], false))}
+          {!data && loopPaths().includes(key) && item(geo.fold.shut.has(key) ? "Expand Loop" : "Fold Loop", () => foldLoop(key))}
+          {!!related.length && item(show ? "Show connected data" : "Hide connected data", () => showData(related, show))}
+        </>}
+        {!iso && !ro && item("Reset size", () => resize(key))}
+      </> : <>
+        {item("Fit to graph", () => fit())}
+        {!iso && !ro && item("Tidy layout", tidy, false, undefined, "Restore automatic positions and sizes in this layout and fit the graph (Undo to restore)")}
+        {!iso && focusing && canFold && item("Fold all", () => focusAll(false))}
+        {!iso && focusing && canExpand && item("Expand all", () => focusAll(true))}
+        {!iso && !ro && <>
+          {inlineOk && item("Add Agent here", () => add(NEW_AGENT))}
+          {item("Add data here", () => add("data"))}
+        </>}
+      </>}
+    </NodeMenu>;
+  };
   const move = (key: string, dx: number, dy: number) => {
     if (!geo || iso || (!dx && !dy)) return;
     const at = (b: Box) => ({ x: b.x + dx, y: b.y + dy });
@@ -3204,7 +3264,7 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
             <button className="btn small" aria-label="Zoom out" onClick={() => setZoom({ zoom: clamp(zoom - 0.1) })} data-testid="ncv-zoom-out">−</button>
             <span className="small" data-testid="ncv-zoom" aria-live="polite">{Math.round(zoom * 100)}%</span>
             <button className="btn small" aria-label="Zoom in" onClick={() => setZoom({ zoom: clamp(zoom + 0.1) })} data-testid="ncv-zoom-in">+</button>
-            <button className="btn small" disabled={!selBox} onClick={zoomSel} data-testid="ncv-zoom-sel">Zoom to selection</button>
+            <button className="btn small" disabled={!selBox} onClick={() => zoomSel()} data-testid="ncv-zoom-sel">Zoom to selection</button>
             <button className="btn small" onClick={() => fit()} data-testid="ncv-fit">Fit to graph</button>
           </span>
           {tools && !replaying ? tools(<>{more}{legend}</>) : !defs ? <>
@@ -3277,10 +3337,21 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
             </div>
           );
         })()}
-        {ctx && <NodeMenu at={ctx} isolated={iso?.key ?? null} mode={MODES[mode]} onIsolate={() => { setCtx(null); enterIso(ctx.key); }} onBack={() => { setCtx(null); leaveIso(); }}
-          onClose={(refocus) => { setCtx(null); if (refocus) focusEl(ctx.key); }} />}
+        {canvasMenu()}
         {childOpen && <ChildView ed={ed} viewer={viewer} ro={ro} onSel={onSel} onCommitted={onCommitted} />}
-        <div className="agentsys-graph-box ncv-box" ref={box} onScroll={onScroll} onDragOver={(e) => { if (!ro) e.preventDefault(); }} onDrop={drop} data-testid="ncv-box" style={childOpen ? { display: "none" } : undefined}>
+        <div className="agentsys-graph-box ncv-box" ref={box} onScroll={onScroll} onDragOver={(e) => { if (!ro) e.preventDefault(); }} onDrop={drop} data-testid="ncv-box" style={childOpen ? { display: "none" } : undefined}
+          tabIndex={0} aria-label="Workflow canvas" aria-haspopup="menu"
+          onContextMenu={(e) => {
+            if (!geo) return;
+            e.preventDefault();
+            setCtx({ key: "", x: e.clientX, y: e.clientY });
+          }}
+          onKeyDown={(e) => {
+            if (!geo || e.target !== e.currentTarget || !(e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))) return;
+            e.preventDefault();
+            const r = e.currentTarget.getBoundingClientRect();
+            setCtx({ key: "", x: r.left + r.width / 2, y: r.top + r.height / 2 });
+          }}>
           {def && geo ? <Sheet def={def} reg={reg} layout={layout} geo={geo} mode={iso ? "combined" : mode} zoom={zoom} sel={sel} marks={replaying ? [] : ed.marks} problems={problems} overlay={overlay} pointer={held} readOnly={ro || !!iso}
             onSel={onSel} onMove={move} onResize={iso ? undefined : resize} onWire={wire} onExpand={(id) => setFolded([id], false)} onMark={ed.mark} onMarks={replaying || iso ? undefined : ed.markMany}
             onOpen={replaying || iso ? undefined : (p) => openCalls(ed, [p])} onToggleCall={replaying || iso ? undefined : (p) => toggleCall(ed, p)}

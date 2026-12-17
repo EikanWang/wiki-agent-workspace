@@ -69,6 +69,40 @@ async function isolate(page: Page, box: Locator, target: Locator) {
 const shownOps = (cv: Locator) => cv.getByTestId("dat-op").evaluateAll((xs) => xs.map((x) => x.getAttribute("data-node")).sort());
 const shownData = (cv: Locator) => cv.getByTestId("dat-node").evaluateAll((xs) => xs.map((x) => x.getAttribute("data-data")).sort());
 
+test("Canvas menu tidies Main flow in one undoable step; node and data menus control clutter", async ({ page }) => {
+  const { call } = await login(page);
+  const store = `tidy-${Date.now().toString(36)}`;
+  const { view, project } = await blankProject(page, store);
+  const id = await draft(call, store, project, "Tidy", { view: { mode: "focus" }, nodes: { A: { x: 70, y: 60 } },
+    focus: { nodes: { A: { x: 40, y: 320, w: 340 } }, shown: ["x"] } });
+  const cv = designerCanvas(await openFlow(page, view, store, "Tidy")), box = cv.getByTestId("ncv-box");
+  const action = (name: string) => menu(page).getByRole("menuitem", { name, exact: true }).click();
+  const a = op(cv, "A");
+  await expect(a).toBeVisible();
+  const before = await a.getAttribute("transform");
+  await box.click({ button: "right", position: { x: 5, y: 5 } });
+  await action("Tidy layout");
+  await expect(a).not.toHaveAttribute("transform", before!);
+  await expect.poll(async () => (await stored(call, store, id)).layout.focus.nodes).toEqual({});
+  const saved = await stored(call, store, id);
+  expect(saved.layout.nodes.A).toEqual({ x: 70, y: 60 });
+  expect(saved.layout.focus.shown).toEqual(["x"]);
+  await page.keyboard.press("Control+z");
+  await expect(a).toHaveAttribute("transform", before!);
+  await focusOnly(a);
+  await page.keyboard.press("Shift+F10");
+  await action("Show connected data");
+  await expect(dat(cv, "a")).toBeVisible();
+  await focusOnly(dat(cv, "a"));
+  await page.keyboard.press("Shift+F10");
+  await action("Hide data card");
+  await expect(dat(cv, "a")).toHaveCount(0);
+  await box.focus();
+  await page.keyboard.press("Shift+F10");
+  await action("Add data here");
+  await expect(cv.getByTestId("dat-node")).toHaveCount(2);
+});
+
 test("View data flow only: a node's, an Agent's and a data card's flow by right-click or keyboard, empty and dismissed cases, and Back restores pan, zoom and selection without touching the layout", async ({ page }) => {
   const { call, errs } = await login(page);
   const store = `dfl-${Date.now().toString(36)}`;

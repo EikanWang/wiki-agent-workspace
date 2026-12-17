@@ -1607,6 +1607,11 @@ profile (see **Runs** below). See
 
   Main flow, **Fold all** / **Expand all**, the zoom buttons, **Zoom to selection** and **Fit to graph** change the
   layout only: they never create a revision.
+- **Right-click empty canvas space** to fit the graph or add an Agent or data card at that spot. **Tidy layout**
+  restores automatic positions and sizes and fits the graph in one undoable step. Main flow has its own layout;
+  Combined, Data and Control share one. Tidy keeps folds and pinned fields. In Main flow, right-click a node to
+  show or hide connected data, a Loop to fold or expand it, or a data card to hide it. You can also focus the
+  canvas or a card and press Shift+F10.
 - **View data flow only.** Right-click a node, a Loop or a data card (or focus it and press the Menu key or
   Shift+F10) and choose **View data flow only**. The canvas then shows just that item and what it is connected to
   through data:
