@@ -2578,7 +2578,7 @@
    "effect": "none",
    "trusted": true,
    "label": "Stop rules",
-   "description": "Records the attempt (an accepted version becomes the best: the last accepted kernel) and applies the stop rules of kbtorch steps compare in order: incorrect -> correctness; counter-mismatch -> implementation_gap when the asm verdict is implementation-gap, else model_gap; asm-mismatch -> implementation_gap; time-mismatch -> prediction_gap; a match -> goal only when it is accepted (correct, not slower than the paired baseline) and R reaches the goal ratio, else knowledge_gap_after for an undetermined parameter, else budget when the case budget is used, else repeat. A model or prediction gap goes to the gap review instead of stopping when the case sets continueGaps and budget is left.",
+   "description": "Records the attempt (an accepted version becomes the best: the last accepted kernel) and applies the stop rules of kbtorch steps compare in order: incorrect -> correctness; counter-mismatch -> implementation_gap when the asm verdict is implementation-gap, else model_gap; asm-mismatch -> implementation_gap; time-mismatch -> prediction_gap; a match -> goal only when it is accepted (correct, not slower than the paired baseline), R reaches the goal ratio and no judged counter tier is not-measured (a missing measurement never confirms the design), else knowledge_gap_after for an undetermined parameter, else budget when the case budget is used, else repeat. A model or prediction gap goes to the gap review instead of stopping when the case sets continueGaps and budget is left.",
    "inputs": {
     "case": "KbCase",
     "state": "KbState",
@@ -2764,7 +2764,7 @@
    "effect": "read",
    "trusted": true,
    "label": "Probe the machine",
-   "description": "Checks the kbtorch checkout `repo` and the case on the machine, that its XPU is an Arc B580 (else blocked not_b580), creates the run directory, copies the cached device-bw table, lists the workloads (bytes per call) and whether unitrace is there for counters. Writes the bytes request. It runs on the run's machine (the workflow's assigned WAW Machine, over SSH, after the assignment's env script) and never on this server: a run without a machine stops blocked (machine_required), an unknown or unreachable machine blocked (machine_unavailable). Every command is in the run's machine trace.",
+   "description": "Checks the kbtorch checkout `repo` and the case on the machine, that its XPU is an Arc B580 (else blocked not_b580), creates the run directory with the run's own copy of the case's public folder (RUN_DIR/cases/<case>/public: every later step builds and times there, never in the checkout), copies the device-bw table (measured with `kbtorch.profile device-bw` when none is cached), checks the case's workloads against `kbtorch.profile list` (bytes per call) and whether unitrace is there for counters. Writes the bytes request. It runs on the run's machine (the workflow's assigned WAW Machine, over SSH, after the assignment's env script) and never on this server: a run without a machine stops blocked (machine_required), an unknown or unreachable machine blocked (machine_unavailable). Every command is in the run's machine trace.",
    "inputs": {
     "case": "KbCase",
     "repo": "Text"
@@ -2777,6 +2777,31 @@
     "done": [
      "machine",
      "ask"
+    ]
+   }
+  },
+  {
+   "ref": "kbench.m-probe@2",
+   "kind": "task",
+   "impl": "kbench.mProbe",
+   "effect": "read",
+   "trusted": true,
+   "label": "Probe the machine",
+   "description": "As m-probe@1, and it outputs the case with the machine's workloads: the case's workloads are those `kbtorch.profile list` lists in the run's copy of the case (or the given ones, each of which must be listed) and the target is the given workload, else the last measured one listed. The later steps read this case. Writes the bytes request. It runs on the run's machine (the workflow's assigned WAW Machine, over SSH, after the assignment's env script) and never on this server: a run without a machine stops blocked (machine_required), an unknown or unreachable machine blocked (machine_unavailable). Every command is in the run's machine trace.",
+   "inputs": {
+    "case": "KbCase",
+    "repo": "Text"
+   },
+   "outputs": {
+    "machine": "KbMachine",
+    "ask": "Text",
+    "case": "KbCase"
+   },
+   "outcomes": {
+    "done": [
+     "machine",
+     "ask",
+     "case"
     ]
    }
   },
@@ -2843,7 +2868,7 @@
    "effect": "read",
    "trusted": true,
    "label": "Measure the baseline",
-   "description": "Copies the baseline into the candidate slot (an existing candidate is saved in the run directory), times the target workload with the runner (runner_baseline.json), collects the baseline's counters and asm with `kbtorch.profile collect` into iter0 (a counter group the machine does not expose is reported as missing, never filled in) and reads case.md. Labelled b580-run. It runs on the run's machine (the workflow's assigned WAW Machine, over SSH, after the assignment's env script) and never on this server: a run without a machine stops blocked (machine_required), an unknown or unreachable machine blocked (machine_unavailable). Every command is in the run's machine trace.",
+   "description": "Copies the baseline into the candidate slot of the run's copy of the case (the checkout is not changed), times the target workload with the runner (runner_baseline.json), collects the baseline's counters and asm with `kbtorch.profile collect` into iter0 (a counter group the machine does not expose is reported as missing, never filled in) and reads case.md. Labelled b580-run. It runs on the run's machine (the workflow's assigned WAW Machine, over SSH, after the assignment's env script) and never on this server: a run without a machine stops blocked (machine_required), an unknown or unreachable machine blocked (machine_unavailable). Every command is in the run's machine trace.",
    "inputs": {
     "case": "KbCase",
     "machine": "KbMachine"
@@ -2920,7 +2945,7 @@
    "effect": "read",
    "trusted": true,
    "label": "Build and disassemble",
-   "description": "Puts the implementation into RUN_DIR/iterN/kernel.h and the candidate slot, builds it, dumps the case's kernels (DumpZEBin) and disassembles them with ocloc into iterN/asm, and records the kernel sha256 and the asm census as the build of the sealed design (a build that does not compile stops blocked build_failed). Nothing is timed. Writes the prediction request. It runs on the run's machine (the workflow's assigned WAW Machine, over SSH, after the assignment's env script) and never on this server: a run without a machine stops blocked (machine_required), an unknown or unreachable machine blocked (machine_unavailable). Every command is in the run's machine trace.",
+   "description": "Puts the implementation into RUN_DIR/iterN/kernel.h and the candidate slot of the run's case copy, builds it, dumps the case's kernels (DumpZEBin) and disassembles them with ocloc into iterN/asm, and records the kernel sha256 and the asm census as the build of the sealed design (a build that does not compile stops blocked build_failed). Nothing is timed. Writes the prediction request. It runs on the run's machine (the workflow's assigned WAW Machine, over SSH, after the assignment's env script) and never on this server: a run without a machine stops blocked (machine_required), an unknown or unreachable machine blocked (machine_unavailable). Every command is in the run's machine trace.",
    "inputs": {
     "case": "KbCase",
     "machine": "KbMachine",
@@ -2945,7 +2970,7 @@
    "effect": "read",
    "trusted": true,
    "label": "Time and check",
-   "description": "After the prediction is sealed: checks the candidate slot is the sealed kernel, runs the full correctness check of every workload (an incorrect version stops blocked candidate_incorrect) and the paired runner on the target workload with compression on and off; the time is judged on the prediction's basis. Writes the asm-check request. It runs on the run's machine (the workflow's assigned WAW Machine, over SSH, after the assignment's env script) and never on this server: a run without a machine stops blocked (machine_required), an unknown or unreachable machine blocked (machine_unavailable). Every command is in the run's machine trace.",
+   "description": "After the prediction is sealed: checks the run's candidate slot is the sealed kernel, runs the full correctness check of every workload (an incorrect version stops blocked candidate_incorrect) and the paired runner on the target workload with compression on and off; the time is judged on the prediction's basis. Writes the asm-check request. It runs on the run's machine (the workflow's assigned WAW Machine, over SSH, after the assignment's env script) and never on this server: a run without a machine stops blocked (machine_required), an unknown or unreachable machine blocked (machine_unavailable). Every command is in the run's machine trace.",
    "inputs": {
     "case": "KbCase",
     "machine": "KbMachine",
@@ -3029,7 +3054,7 @@
    "effect": "read",
    "trusted": true,
    "label": "Verify the delivered tree",
-   "description": "Puts the delivered kernel (the last accepted version, else the SYCL baseline) into RUN_DIR/best and the candidate slot, checks its sha256 there, runs the full check of every workload and the paired runner of the target. A tree that is not the accepted kernel, incorrect or slower than its paired baseline stops blocked final_not_verified. `verify` lists these checks (the Studio's run record replaces kbtorch's RUN_DIR deliverables, so `steps verify` is not run). It runs on the run's machine (the workflow's assigned WAW Machine, over SSH, after the assignment's env script) and never on this server: a run without a machine stops blocked (machine_required), an unknown or unreachable machine blocked (machine_unavailable). Every command is in the run's machine trace.",
+   "description": "Puts the delivered kernel (the last accepted version, else the SYCL baseline) into RUN_DIR/best (the delivered tree) and the candidate slot of the run's case copy (the checkout's is never written), checks its sha256 there, runs the full check of every workload and the paired runner of the target. A tree that is not the accepted kernel, incorrect or slower than its paired baseline stops blocked final_not_verified. `verify` lists these checks (the Studio's run record replaces kbtorch's RUN_DIR deliverables, so `steps verify` is not run). It runs on the run's machine (the workflow's assigned WAW Machine, over SSH, after the assignment's env script) and never on this server: a run without a machine stops blocked (machine_required), an unknown or unreachable machine blocked (machine_unavailable). Every command is in the run's machine trace.",
    "inputs": {
     "case": "KbCase",
     "machine": "KbMachine",

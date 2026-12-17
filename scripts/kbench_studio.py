@@ -188,8 +188,9 @@ MACHINE_NOTE = """
 ## On the machine
 
 You run on the B580 machine itself, in the run's folder there. `machine` names it and holds the kbtorch checkout
-(`repo`), the case (`caseDir`) and the run directory (`runDir`: 04_projection.json, runner_baseline.json, iter0/ with
-the baseline's step files and asm, iterN/ per version). Run kbtorch from `repo` with
+(`repo`), the case (`caseDir`: this run's own copy of the case's public folder, under the run directory) and the
+run directory (`runDir`: 04_projection.json, runner_baseline.json, iter0/ with the baseline's step files and asm,
+iterN/ per version). Work on `caseDir` only, never on the checkout's `cases/`. Run kbtorch from `repo` with
 `PYTHONPATH=<repo>/src:$PYTHONPATH`. Read only `<caseDir>/public/`, `<repo>/src/kbtorch/` and the skills under
 `<repo>/.claude/skills/` (kbtorch-optimize-case, pytorch-perf-optimization); never `cases/*/private/`, another case's
 candidate or the git history of `cases/`. The Studio measures: never time a version yourself, and change nothing
@@ -410,16 +411,20 @@ def root_graph(loop: dict[str, Any], machine: bool = False, bytes_rev: str | Non
 
     if machine:
         g = root_graph(loop)
-        g["data"].update(repo={"type": "Text", "input": "repo"}, machine=T("KbMachine"), bytesAsk=T("Text"),
+        # the launch's case may leave the workloads (and the target) to the machine: the probe lists them there and
+        # every later step reads its case
+        g["data"].update(given={"type": "KbCase", "input": "case"}, case=T("KbCase"),
+                         repo={"type": "Text", "input": "repo"}, machine=T("KbMachine"), bytesAsk=T("Text"),
                          bytes=T("KbBytes"), **({} if bytes_rev else {"bytesAskLeft": T("Text")}))
         for k in ("baselineAsk", "baselineAskLeft", "askLeft", "finalAskLeft"):
             del g["data"][k]
         n = g["nodes"]
         for k in ("NoProjection", "NoBaseline", "NoFinal"):
             del n[k]
-        n["Open"]["next"] = {"done": {"node": "Probe"}}
-        n["Probe"] = {"kind": "task", "handler": "kbench.m-probe@1", "in": {"case": "case", "repo": "repo"},
-                      "out": {"machine": "machine", "ask": "bytesAsk"}, "next": {"done": {"node": "Bytes"}}}
+        g["entry"] = "Probe"
+        n["Probe"] = {"kind": "task", "handler": "kbench.m-probe@2", "in": {"case": "given", "repo": "repo"},
+                      "out": {"machine": "machine", "ask": "bytesAsk", "case": "case"}, "next": {"done": {"node": "Open"}}}
+        n["Open"]["next"] = {"done": {"node": "Bytes"}}
         if bytes_rev:
             n["Bytes"] = {"kind": "agent", "handler": f"agent.{bytes_rev}", "in": {"case": "case", "machine": "machine"},
                           "out": {"bytes": "bytes"}, "next": {"done": {"node": "Projection"}}}
@@ -699,13 +704,13 @@ def fixture_answers(fixture: dict[str, Any]) -> Callable[[dict[str, Any]], Any]:
 def drive(api: Any, rid: str, answer: Callable[[dict[str, Any]], Any], log=print, limit: float = 300) -> dict[str, Any]:
     """Answer each open handoff until the run ends; stop (the run left waiting) at a handoff `answer` has no reply
     for or whose reply is not accepted."""
-    deadline = time.monotonic() + limit
+    deadline, answered = time.monotonic() + limit, set()
     while time.monotonic() < deadline:
         r = api.run(rid)
         if r["status"] in TERMINAL:
             return r
-        ws = api.waits(rid)
-        if not ws:  # a server still running the next node
+        ws = [w for w in api.waits(rid) if w["wait"] not in answered]
+        if not ws:  # a server still running the next node (or still delivering an admitted reply)
             time.sleep(0.2)
             continue
         w = ws[0]
@@ -716,9 +721,12 @@ def drive(api: Any, rid: str, answer: Callable[[dict[str, Any]], Any], log=print
             return r
         state = api.reply(rid, w, value)
         log(f"  {w['node']} ({where}): {state}")
-        if state != "won":
+        # a resent request (same requestId) answers with the recorded admission: won, or admitted while the first one
+        # is still being delivered; either way the run goes on and is followed
+        if state not in ("won", "admitted"):
             log(f"  the reply was not accepted; the handoff stays open: {w['prompt']}")
             return api.run(rid)
+        answered.add(w["wait"])
     raise SystemExit(f"the run did not end within {limit:.0f} s")
 
 
@@ -1044,25 +1052,13 @@ class Archive:
 
 
 def machine_case(args: Any, authors: str) -> dict[str, Any]:
-    """The KbCase of a machine launch: the workloads from --workloads, else the workload table of the case's
-    case.md under --public (the probe checks them against `kbtorch.profile list` on the machine)."""
-    rows: list[tuple[str, bool]] = []
-    if args.workloads:
-        rows = [(w.strip(), True) for w in args.workloads.split(",") if w.strip()]
-    else:
-        md = Path(args.public) / "cases" / args.case / "public" / "case.md"
-        if not md.is_file():
-            raise SystemExit(f"{md} is not here: give --workloads (every workload of the case, comma-separated)")
-        for line in md.read_text().splitlines():
-            cells = [c.strip() for c in line.strip().strip("|").split("|")]
-            if len(cells) >= 2 and re.fullmatch(r"`[\w.+-]+`", cells[0]):
-                rows.append((cells[0].strip("`"), cells[-1].lower().startswith("yes")))
-    if not rows:
-        raise SystemExit("no workloads: give --workloads")
-    target = args.workload or next((w for w, measured in reversed(rows) if measured), rows[-1][0])
-    if target not in [w for w, _ in rows]:
-        raise SystemExit(f"--workload {target} is not one of the case's workloads {[w for w, _ in rows]}")
-    return {"caseId": args.case, "workload": target, "workloads": [w for w, _ in rows],
+    """The KbCase of a machine launch. Its workloads are --workloads (comma-separated) or, when not given, every
+    workload `kbtorch.profile list` lists on the machine; its target is --workload or, when not given, the last
+    measured one listed: the machine's probe resolves them, so only the checkout on the machine is needed."""
+    workloads = [w.strip() for w in (args.workloads or "").split(",") if w.strip()]
+    if args.workload and workloads and args.workload not in workloads:
+        raise SystemExit(f"--workload {args.workload} is not one of --workloads {workloads}")
+    return {"caseId": args.case, "workload": args.workload or "", "workloads": workloads,
             "budget": max(1, min(5, args.budget)), "goalRatio": R_GOAL, "tolerancePct": 0.5,
             "requireLive": authors in ("live-agent", "handoff"), "continueGaps": bool(args.continue_gaps)}
 
@@ -1087,18 +1083,19 @@ def main(argv: list[str] | None = None) -> int:
     how.add_argument("--replay", metavar="RUN_DIR", help="run once, answering every handoff from a finished kbtorch "
                                                          "loop directory (labelled archive, never live)")
     p.add_argument("--public", metavar="KBTORCH", default=str(Path.home() / "project" / "kernelbench-torch"),
-                   help="with --replay: the kbtorch checkout holding cases/<case>/public (the baseline kernel, case.md); "
-                        "with --machine: where the case's workload table is read when --workloads is not given")
+                   help="with --replay: the kbtorch checkout holding cases/<case>/public (the baseline kernel, case.md)")
     m = p.add_argument_group("machine mode (with --server)")
     m.add_argument("--machine", metavar="NAME", help="build the machine project and assign it to this WAW Machine")
     m.add_argument("--env-script", default="", help="the shell script sourced before every command on the machine")
-    m.add_argument("--work-dir", default="", help="the folder runs start in on the machine (default: "
-                                                  "<the machine's work dir>/studio/<run>)")
+    m.add_argument("--work-dir", default="", help="the folder under which each run gets its own folder <run> on the "
+                                                  "machine (default: <the machine's work dir>/studio)")
     m.add_argument("--timeout", type=int, default=1800, help="the limit of one command on the machine, seconds")
     m.add_argument("--repo", help="the kbtorch checkout on the machine (absolute)")
     m.add_argument("--case", help="the kbtorch case id, e.g. add-constant-001")
-    m.add_argument("--workload", help="the target workload (default: the case's largest measured one)")
-    m.add_argument("--workloads", help="every workload of the case, comma-separated (default: case.md's table)")
+    m.add_argument("--workload", help="the target workload (default: the last measured one `kbtorch.profile list` "
+                                      "lists on the machine)")
+    m.add_argument("--workloads", help="the case's workloads, comma-separated (default: every one `kbtorch.profile "
+                                       "list` lists on the machine)")
     m.add_argument("--budget", type=int, default=3, help="iterations (1-5)")
     m.add_argument("--continue-gaps", action="store_true", help="a model or prediction gap goes to the gap review")
     m.add_argument("--launch", action="store_true", help="launch one run and follow it until it ends or waits")

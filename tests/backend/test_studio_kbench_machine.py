@@ -6,13 +6,15 @@ import asyncio
 import hashlib
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 
 import pytest
 
 from backend.app.config import DevHost
-from backend.app.studio.impls import kbench
+from backend.app.studio import machine as smachine
+from backend.app.studio.impls import kbench, kbench_machine
 
 from conftest import FAKES
 from test_machines import make_dev
@@ -44,10 +46,16 @@ a = sys.argv[1:]
 def opt(k, d=None):
     return a[a.index(k) + 1] if k in a else d
 cmd = a[0]
-if cmd == "list":
+cache = Path(os.environ["KBTORCH_CACHE"])
+if cmd == "list" and (cache / "LIST").exists():  # another case's listing (as kbtorch prints it)
+    print((cache / "LIST").read_text(), end="")
+elif cmd == "list":
     print("workload measured sets bytes/call")
     for w in %(workloads)r:
         print(w, True, 3, 134217728 if w == "i32_16M" else 8000)
+elif cmd == "device-bw":
+    (cache / "device_bw.json").write_text(json.dumps({"device": "B580", "bw": 401.0, "measured": True}))
+    print("measured the device-bw table")
 elif cmd == "t-mem":
     slow = Path(os.environ["KBTORCH_CACHE"]) / "SLOW"
     if slow.exists():
@@ -66,6 +74,10 @@ elif cmd == "run":
     Path("dumped_zebin_module_1.elf").write_bytes(b"ELF add_constant_001_candidate")
     Path("dumped_zebin_module_2.elf").write_bytes(b"ELF torch")
 elif cmd == "collect":
+    if (cache / "COLLECT_FAIL").exists():
+        print("unitrace: cannot open the GPU metrics: permission denied (dev.i915.perf_stream_paranoid)",
+              file=sys.stderr)
+        sys.exit(3)
     out = Path(opt("--out")); out.mkdir(parents=True, exist_ok=True)
     side = opt("--side")
     (out / "collect.log").write_text("collected %%s\n" %% side)
@@ -173,12 +185,13 @@ def case(budget=1):
             "tolerancePct": 0.5, "requireLive": False, "continueGaps": False}
 
 
-async def made_project(api, box, handoffs=None, machine="arcs"):
+async def made_project(api, box, handoffs=None, machine="arcs", env=None, work_dir=""):
     c = Asgi(api, asyncio.get_running_loop())
     made = await sync(kb.build, c, "KernelBench on arcs", None, handoffs, machine=True)
     if machine:
         made["assignment"] = (await sync(c.assign, made["definition"], {
-            "machine": machine, "envScript": box["env"], "workDir": "", "timeoutSeconds": 120}))["assignment"]
+            "machine": machine, "envScript": box["env"] if env is None else env, "workDir": work_dir,
+            "timeoutSeconds": 120}))["assignment"]
     return c, made
 
 
@@ -249,7 +262,8 @@ async def test_the_machine_project_runs_end_to_end_on_the_machine(m_app, box):
                  "full check iter1", "runner iter1 compression-off", "collect candidate", "full check final",
                  "runner final"):
         assert want in labels, (want, labels)
-    assert all(x["machine"] == "arcs" and x["command"].startswith(f". {box['env']} && ") for x in calls)
+    guard = smachine.env_guard(box["env"])
+    assert all(x["machine"] == "arcs" and x["command"].startswith(guard) for x in calls)
     assert all(x["rc"] == 0 for x in calls if x["label"] != "read check_full_iter1.json")
     # PYTHONPATH: the checkout's src first, the env script's after it
     assert "PYTHONPATH=" in next(x["command"] for x in calls if x["label"] == "t-mem")
@@ -267,6 +281,8 @@ async def test_the_machine_project_runs_end_to_end_on_the_machine(m_app, box):
 async def test_handoffs_carry_the_kernel_and_the_machine_measures_it(m_app, box):
     api = await m_app()
     c, made = await made_project(api, box, handoffs="handoff")
+    (box["pub"] / "candidate").mkdir()
+    (box["pub"] / "candidate" / "kernel.h").write_text("// the checkout's own candidate\n")
     rid = await launch(c, made, box, {**case(), "requireLive": True})
     sha = None
 
@@ -296,15 +312,25 @@ async def test_handoffs_carry_the_kernel_and_the_machine_measures_it(m_app, box)
         return None
 
     r = await settle(c, rid, answer)
-    assert r["status"] == "completed", r.get("error")  # R = t_proj / 345 us is past the goal
+    # R = t_proj / 345 us is past the goal ratio, but the predicted occupancy was not measured: never the goal
+    assert r["status"] == "partial", r.get("error")
     wd = Path(box["work"]) / "studio" / rid / f"kbench-{CASE}"
     sha = hashlib.sha256((wd / "iter1" / "kernel.h").read_bytes()).hexdigest()
     assert (wd / "iter1" / "kernel.h").read_text().startswith("// FAST")
     assert (wd / "best" / "kernel.h").read_bytes() == (wd / "iter1" / "kernel.h").read_bytes()
-    assert (box["pub"] / "candidate" / "kernel.h").read_text().startswith("// FAST")
+    # the run measured its own copy of the case; the checkout's candidate slot is as it was
+    copy = wd / "cases" / CASE / "public"
+    assert (copy / "candidate" / "kernel.h").read_bytes() == (wd / "best" / "kernel.h").read_bytes()
+    assert (copy / "case.md").exists() and not (wd / "cases" / CASE / "private").exists()
+    assert (box["pub"] / "candidate" / "kernel.h").read_text() == "// the checkout's own candidate\n"
+    calls = (await sync(c.call, "GET", f"/runs/{rid}/machine"))["calls"]
+    for x in calls:
+        if x["label"].startswith(("runner", "full check", "collect", "build")):
+            assert str(copy.parent) in x["command"] and str(box["pub"]) not in x["command"], x["label"]
     rep = (await sync(kb.run_report, c, rid))[1]
     assert rep["live"] is True and rep["delivered"] and rep["bestKernel"] == sha and rep["bestIteration"] == 1
-    assert rep["stopCategory"] == "goal" and rep["candidateUs"] == 345.0 and rep["baselineUs"] == 400.0
+    assert rep["stopCategory"] == "budget" and rep["candidateUs"] == 345.0 and rep["baselineUs"] == 400.0
+    assert "theoretical_occupancy[add_constant_001_candidate] were not measured" in json.dumps(rep)
     assert rep["verify"].startswith("MACHINE VERIFY OK on arcs")
     a = rep["attempts"][0]
     tiers = {t["counter"]: t for t in a["tiers"]}
@@ -312,7 +338,6 @@ async def test_handoffs_carry_the_kernel_and_the_machine_measures_it(m_app, box)
     # occupancy is not measured by this machine: not-measured, never a match
     assert tiers["theoretical_occupancy[add_constant_001_candidate]"]["verdict"] == "not-measured"
     assert a["counterOutcome"] == "not-measured" and a["accepted"]
-    calls = (await sync(c.call, "GET", f"/runs/{rid}/machine"))["calls"]
     assert any(x["label"] == "iter1/kernel.h" and x["node"] for x in calls)
 
 
@@ -416,3 +441,122 @@ def test_tier_without_a_measured_value_is_not_measured():
     t = kbench.tier_result({"counter": "x", "group": "hard", "low": 0, "high": 1}, {}, 0)
     assert t["verdict"] == "not-measured"
 
+
+
+# ====================================================================== the probe and the remote scripts
+def bytes_answer(w):
+    return {"Bytes": {"workload": "i32_16M", "bound": "memory", "bytesRead": BYTES, "bytesWritten": BYTES,
+                      "flops": 0, "peakGflops": 0, "evidence": "read and write once"}}.get(w["node"])
+
+
+async def test_a_missing_device_bw_table_is_measured_on_the_machine(m_app, box):
+    api = await m_app()
+    (Path(box["env"]).parent / "cache" / "device_bw.json").unlink()
+    c, made = await made_project(api, box, handoffs="handoff")
+    rid = await launch(c, made, box, case())
+    await settle(c, rid)
+    assert [w["node"] for w in await sync(c.waits, rid)] == ["Bytes"]
+    calls = (await sync(c.call, "GET", f"/runs/{rid}/machine"))["calls"]
+    assert [x["rc"] for x in calls if x["label"] == "device-bw"] == [0]
+    dev = Path(box["work"]) / "studio" / rid / f"kbench-{CASE}" / "00_device.json"
+    assert json.loads(dev.read_text())["measured"] is True
+
+
+@pytest.mark.parametrize("env", ["missing", "failing"])
+async def test_an_env_script_that_fails_ends_every_command_before_it_runs(m_app, box, env):
+    api = await m_app()
+    path = Path(box["env"]).parent / f"{env}.sh"
+    if env == "failing":
+        path.write_text("echo loading the oneAPI env\nfalse\n")
+    c, made = await made_project(api, box, env=str(path))
+    rid = await launch(c, made, box, case())
+    r = await settle(c, rid)
+    assert r["status"] == "blocked" and "machine_env_failed" in json.dumps(r["error"]), r
+    calls = (await sync(c.call, "GET", f"/runs/{rid}/machine"))["calls"]
+    assert [x["rc"] for x in calls] == [smachine.ENV_FAILED] and "WAW_ENV_FAILED" in calls[0]["stderr"]
+    assert not (Path(box["work"]) / "studio" / rid / f"kbench-{CASE}").exists()
+
+
+async def test_a_checkout_that_is_not_there_ends_the_command(m_app, box):
+    api = await m_app()
+    c, made = await made_project(api, box)
+    gone = dict(box, repo=box["repo"] + "-gone")
+    rid = await launch(c, made, gone, case())
+    r = await settle(c, rid)
+    assert r["status"] == "blocked" and "case_missing" in json.dumps(r["error"]), r
+
+
+async def test_each_run_has_its_own_folder_under_a_custom_work_dir(m_app, box):
+    api = await m_app()
+    custom = Path(box["work"]) / "custom"
+    c, made = await made_project(api, box, handoffs="handoff", work_dir=str(custom))
+    rids = [await launch(c, made, box, case()) for _ in range(2)]
+    for rid in rids:
+        await settle(c, rid)
+        assert (custom / rid / f"kbench-{CASE}" / "00_device.json").exists()
+    assert sorted(p.name for p in custom.iterdir()) == sorted(rids)
+
+
+SILU_LIST = """workload measured sets bytes/call fast-candidate
+bf16_t1_d4096 False 2 24576
+bf16_t512_d11008 True 3 33816576 *
+bf16_t2048_d11008 True 3 135266304
+fast mode: the starred workload is timed first
+"""
+
+
+def test_the_workloads_are_the_rows_kbtorch_lists():
+    rows = kbench_machine.listed_workloads(SILU_LIST)
+    assert [x["name"] for x in rows] == ["bf16_t1_d4096", "bf16_t512_d11008", "bf16_t2048_d11008"]
+    base = {**case(), "caseId": "silu-and-mul-001", "workload": "", "workloads": []}
+    got = kbench_machine.resolve_case(base, rows)
+    assert got["workload"] == "bf16_t2048_d11008" and got["workloads"] == [x["name"] for x in rows]
+    assert kbench_machine.resolve_case({**base, "workload": "bf16_t512_d11008"}, rows)["workload"] == "bf16_t512_d11008"
+    with pytest.raises(Exception, match=re.escape("bf16_{512,2048}")):
+        kbench_machine.resolve_case({**base, "workloads": ["bf16_{512,2048}"]}, rows)
+
+
+async def test_a_case_without_workloads_takes_the_machines(m_app, box):
+    api = await m_app()
+    (Path(box["env"]).parent / "cache" / "LIST").write_text(SILU_LIST.replace("bf16_t2048_d11008", "i32_16M"))
+    c, made = await made_project(api, box, handoffs="handoff")
+    rid = await launch(c, made, box, {**case(), "workload": "", "workloads": []})
+    await settle(c, rid)
+    w = (await sync(c.waits, rid))[0]
+    assert w["node"] == "Bytes" and "i32_16M" in w["prompt"] and "135266304" in w["prompt"], w["prompt"]
+
+
+async def test_a_failed_collect_keeps_its_error(m_app, box):
+    api = await m_app()
+    (Path(box["env"]).parent / "cache" / "COLLECT_FAIL").write_text("")
+    c, made = await made_project(api, box, handoffs="handoff")
+    rid = await launch(c, made, box, case())
+    await settle(c, rid, bytes_answer)
+    calls = (await sync(c.call, "GET", f"/runs/{rid}/machine"))["calls"]
+    got = next(x for x in calls if x["label"] == "collect baseline")
+    assert got["rc"] == 3 and "permission denied" in got["stdout"]
+    console = Path(box["work"]) / "studio" / rid / f"kbench-{CASE}" / "iter0" / "collect.console.log"
+    assert "perf_stream_paranoid" in console.read_text()
+
+
+def test_drive_follows_a_reply_its_retry_found_admitted():
+    """A reply whose request timed out is resent with its requestId: the server answers with the recorded admission
+    (`admitted` while the first is still being delivered), and the run is followed, not left as refused."""
+    class Api:
+        def __init__(self):
+            self.n, self.replies = 0, []
+
+        def run(self, rid):
+            self.n += 1
+            return {"status": "completed" if self.n > 4 else "waiting"}
+
+        def waits(self, rid):
+            return [{"wait": "w1", "node": "Bytes", "round": None, "prompt": "p"}]
+
+        def reply(self, rid, w, value):
+            self.replies.append(w["wait"])
+            return "admitted"
+
+    api = Api()
+    assert kb.drive(api, "r1", lambda w: {"x": 1}, lambda *_: None, 10)["status"] == "completed"
+    assert api.replies == ["w1"]  # the open wait is the one being delivered: not answered twice

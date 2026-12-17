@@ -22,6 +22,7 @@ import ComponentEditor from "./StudioEditors";
 import { canvasNames, cap, errText, type Msg, revLabel, runName, short, Status, TechDetails, type TechRow } from "./common";
 import { ComposeSite } from "./StudioComposition";
 import { RunsPanel, TERMINAL } from "./StudioRuns";
+import { MachineChip } from "./StudioMachine";
 import StudioData, { useStudioValues } from "./StudioData";
 import { StudioInteractionPanel } from "../StudioInteractionPanel";
 import AgentInspector, { type Applied } from "./StudioAgentInspector";
@@ -348,6 +349,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
     setMsg((cur) => (cur === m ? res : cur));
   }, [diagState, ed?.diag.errors]);
   const openDock = (t: DockTab) => { setDock(t); setDockOpen(true); };
+  const [machineFocus, setMachineFocus] = useState(0);
   const pickRun = (r: string | null) => {
     if (r !== run) { lastStop.current = null; setRunSel(null); setPinned(false); setDebugRun(null); setRunView(null); }
     setRun(r); setReplay(!!r); void loadRuns();
@@ -544,6 +546,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
             <button className="btn small" disabled={ed.busy || !!ed.readOnly || ed.diag.state !== "ready" || ed.diag.errors.length > 0 || (!ed.edited && !ed.draft)} onClick={() => void ed.publish()} data-testid="as-d-freeze">Freeze</button>
             <button className="btn small primary" disabled={!st.view.revisions.length} onClick={() => { setRunMode("normal"); openDock("runs"); }} data-testid="as-d-run" title={st.view.revisions.length ? "Launch a run on a frozen revision" : "Freeze the workflow first"}>Run</button>
             <button className="btn small" disabled={!st.view.revisions.length} onClick={() => { setRunMode("debug"); openDock("runs"); }} data-testid="as-d-debug">Debug</button>
+            <MachineChip store={store} definition={item.definition} onOpen={() => { openDock("runs"); setMachineFocus((n) => n + 1); }} />
             {run && <button className="btn small" onClick={() => setReplay(true)} data-testid="as-d-to-run" data-run={run}>Back to {runName(rows, run)}</button>}
           </span>
           <span className="as-d-group">
@@ -673,7 +676,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
           {/* the runs stay mounted while another tab shows: a followed run keeps its event log */}
           <div hidden={dock !== "runs"}>
             <RunsPanel store={store} project={project} replay={running} view={st.view} runs={rows} run={run} ready={!!rv}
-              setRun={(r) => { pickRun(r); vals.reload(); }} mode={runMode} setMode={setRunMode} onView={setRunView} follow={follow} values={vals.values} />
+              setRun={(r) => { pickRun(r); vals.reload(); }} mode={runMode} setMode={setRunMode} onView={setRunView} follow={follow} values={vals.values} machineFocus={machineFocus} />
           </div>
           {openItem && <div hidden={dock !== "component"}>{openItem.kind === "workflow"
             ? <StudioDesigner key={`${store}|${openItem.definition}`} store={store} project={project} projectName={projectName} item={openItem} items={items} onChanged={onChanged} onOpen={onOpen} />

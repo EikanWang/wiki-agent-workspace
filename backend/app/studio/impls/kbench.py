@@ -390,6 +390,16 @@ def compare(desc: dict[str, Any]):
     return run
 
 
+def unmeasured_goal(a: dict[str, Any], c: dict[str, Any]) -> str:
+    """Why an attempt past the goal ratio did not reach the goal: a judged counter tier was not measured (as kbtorch's
+    `steps compare`, a missing measurement never confirms the design)."""
+    if not (a["accepted"] and a["ratio"] >= c["goalRatio"] and a["counterOutcome"] == "not-measured"):
+        return ""
+    gone = [t["counter"] for t in a["tiers"] if t["judged"] and t["verdict"] == "not-measured"]
+    return (f"; R {a['ratio']:.3f} >= {c['goalRatio']} but not the goal: the predicted counters {', '.join(gone)} "
+            "were not measured")
+
+
 @impl("kbench.decide")
 def decide(desc: dict[str, Any]):
     def run(ctx, values):
@@ -409,17 +419,18 @@ def decide(desc: dict[str, Any]):
             reason, why = "implementation_gap", "the asm lacks a design property the prediction depends on"
         elif o == "time-mismatch":
             reason, why = "prediction_gap", f"the time {a['candidateUs']} us is {a['timeOutcome']} of the sealed range"
-        elif a["accepted"] and a["ratio"] >= c["goalRatio"]:
+        elif a["accepted"] and a["ratio"] >= c["goalRatio"] and a["counterOutcome"] != "not-measured":
             reason, why = "goal", f"R {a['ratio']:.3f} >= {c['goalRatio']} on an accepted version"
         elif a["undetermined"]:
             reason, why = "knowledge_gap_after", "the design left a parameter undetermined: " + "; ".join(a["undetermined"])
         elif a["iteration"] >= c["budget"]:
-            reason, why = "budget", f"{c['budget']} iterations used"
+            reason, why = "budget", f"{c['budget']} iterations used" + unmeasured_goal(a, c)
         else:
             reason, why = "repeat", ""
         if reason == "repeat":
             return NativeResult("repeat", {"state": nxt}, note=f"iteration {a['iteration']} {o}"
-                                                               f"{'' if a['accepted'] else ' (not accepted)'}")
+                                                               f"{'' if a['accepted'] else ' (not accepted)'}"
+                                                               + unmeasured_goal(a, c))
         nxt.update(stop=STOP_CATEGORY.get(reason, reason), stopWhy=why)
         if reason in REVIEWABLE and c["continueGaps"] and a["iteration"] < c["budget"]:
             ask = _ask(c, a["iteration"], f"review the {reason.replace('_', '-')} ({why}): continue with a hypothesis "

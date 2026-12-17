@@ -619,9 +619,15 @@ and `retries` (transient retries of one activation, 0..5, default 2: at most `re
 
 A workflow can be **assigned to a machine**: one of the server's Machines (the Machines view or
 `[[development.hosts]]`; a bastion cannot be assigned), reached over SSH. The assignment holds the machine, an
-`envScript` (sourced before every command there, e.g. the oneAPI and Python setup), a `workDir` (the folder the run's
-commands start in; default `<the machine's work dir>/studio/<run>`) and `timeoutSeconds` (the limit of one command,
-60..86400, default 1800). In the run view: **Runs → Machine** (Assign / Run here), and **runs on** at launch.
+`envScript` (sourced before every command there, e.g. the oneAPI and Python setup), a `workDir` (each run's commands
+start in its own folder `<workDir>/<run>`; default `<the machine's work dir>/studio/<run>`) and `timeoutSeconds` (the
+limit of one command, 60..86400, default 1800). In the Designer the run bar's **Machine** chip shows the assignment
+and opens **Runs → Machine** (Assign / Run here); **runs on** at launch. A server or store without the assignment
+routes shows no chip, and the Launch runs on this server.
+
+An env script that is missing or fails ends the command (or the agent turn) before anything else runs there (exit
+97, `WAW_ENV_FAILED` on stderr): the run stops `blocked machine_env_failed`. A command whose folder is missing ends
+with exit 98 (`machine_cd_failed`).
 
 | Route | Body → response |
 |---|---|
@@ -929,13 +935,15 @@ B580 (else `blocked not_b580`):
   … --launch --repo /path/on/the/machine/kernelbench-torch --case add-constant-001 --workload i32_16M
 ```
 
-Root: Open → **Probe** (the case, the device, the run directory `<run folder>/kbench-<case>`, the cached device-bw
-table as `00_device.json`, `kbtorch.profile list`, whether unitrace is there) → **Bytes** (an Agent or handoff
+Root: **Probe** (the case, the device, the run directory `<run folder>/kbench-<case>` with the run's own copy of the
+case's public folder, `cases/<case>/public`; the device-bw table as `00_device.json`, measured with
+`kbtorch.profile device-bw` when none is cached; `kbtorch.profile list`, whose rows are the case's workloads (a
+launch may leave `workloads` empty and `workload` "": every listed workload, and the last measured one as the
+target); whether unitrace is there) → Open → **Bytes** (an Agent or handoff
 `KbBytes`: the minimum bytes read and written per call, or flops and the peak, with the derivation) → **Projection**
 (`kbtorch.profile t-mem` measures the bandwidth at that read fraction and the latency; t_proj; writes kbtorch's
-`04_projection.json`) → **Baseline** (the baseline copied into the candidate slot; a candidate already there is kept
-as `candidate_before.h`; `runner_baseline.json`, the baseline's counters with `kbtorch.profile collect` into
-`iter0/`, case.md) → Projection gate → the loop → Close → **Final** → Report. The loop:
+`04_projection.json`) → **Baseline** (the baseline copied into the candidate slot of the run's copy;
+`runner_baseline.json`, the baseline's counters with `kbtorch.profile collect` into `iter0/`, case.md) → Projection gate → the loop → Close → **Final** → Report. The loop:
 
 Design → Seal design → **Implement** → **Build** → Predict → Seal prediction → **Timing** → **Asm check** →
 **Re-diagnosis** → Compare → Stop rules.
@@ -951,13 +959,17 @@ Design → Seal design → **Implement** → **Build** → Predict → Seal pred
 - **Re-diagnosis**: `kbtorch.profile collect --no-stall --no-asm` into `iterN/`. It gives the DRAM bytes (on and
   off), kernels per call and, per kernel, the GRF mode, private and spill bytes and the occupancy.
 
-The **Final** step puts the delivered kernel into `best/` and the slot, checks its sha256, and runs the full check
+Every build, run and collect uses the run's copy, so the checkout's `cases/<case>/public/candidate` is never
+changed and two runs of one case on one machine do not share a slot; the private folder is never copied. The
+**Final** step puts the delivered kernel into `best/` (the delivered tree) and the copy's slot, checks its sha256, and runs the full check
 and the paired runner. Its `verify` begins `MACHINE VERIFY OK` and lists these checks. kbtorch's `steps verify` is
 not run: it checks a kbtorch RUN_DIR (log, result.json) that the Studio replaces with its run record.
 
 A counter the machine does not measure (a group it does not expose, or no unitrace) is left out and named in the
 evidence, never filled in. A judged tier without a measured value is `not-measured`, never a match, and the
-attempt's `counterOutcome` is then `not-measured`.
+attempt's `counterOutcome` is then `not-measured`. Such an attempt never reaches the goal, whatever its R: the stop
+rules go on (to the budget, whose `stopWhy` names the counters that were not measured). A collect that fails keeps
+its console in `iterN/collect.console.log` and its tail in the evidence.
 
 The report is live only with live or handoff authors (the case's `requireLive` is set for them). A dry-run machine
 project measures on the machine, but its designs are placeholders.

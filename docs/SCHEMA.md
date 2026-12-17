@@ -1586,7 +1586,7 @@ WAW's Machines, reached over SSH. A launch freezes it into `run_meta.machine`; c
 | `def_id` | TEXT PK FK → `definition` | The workflow definition. |
 | `machine` | TEXT | Machine name in the Machines registry. |
 | `env_script` | TEXT | Shell script sourced (`. <script>`) before every command of the run there; empty: none. |
-| `work_dir` | TEXT | Folder the run's commands and agent turns start in; empty: `<machine work_dir>/studio/<run>`. |
+| `work_dir` | TEXT | Folder under which each run gets its own folder `<work_dir>/<run>`, where its commands and agent turns start; empty: `<machine work_dir>/studio`. |
 | `timeout_seconds` | INTEGER | Limit of one command there (60…86400). |
 | `set_by` | TEXT | Principal that set it. |
 | `set_seq` | INTEGER | Clock value. |

@@ -29,10 +29,12 @@ function sitesOf(body: Record<string, unknown> | null): string[] {
 const parseOther = (t: string): unknown => { try { return JSON.parse(t); } catch { return t; } };
 const external = (w: Wait): boolean => !!w.event && w.event !== "studio.reply";
 
-export function RunsPanel({ store, project, view, runs, run, ready, setRun, mode, setMode, onView, follow = true, values = [], replay }: {
+export function RunsPanel({ store, project, view, runs, run, ready, setRun, mode, setMode, onView, follow = true, values = [], replay, machineFocus = 0 }: {
   store: string; project: string; view: DefView; runs: RunRow[]; run: string | null; setRun: (r: string | null) => void;
   mode: "normal" | "debug"; setMode: (mode: "normal" | "debug") => void;
   onView: (v: RunView | null) => void; follow?: boolean; values?: ValueVersion[]; replay: boolean; ready: boolean;
+  /** Bumped to open and focus the machine assignment (the Designer's machine chip). */
+  machineFocus?: number;
 }) {
   const base = storePath(store);
   const [number, setNumber] = useState<number | null>(view.revisions.length ? view.revisions[view.revisions.length - 1].number : null);
@@ -131,7 +133,7 @@ export function RunsPanel({ store, project, view, runs, run, ready, setRun, mode
             onChange={(e) => void changeLive(e.target.checked)} /> Live model calls</label>
           <span className="muted">Host-wide until restart · uses provider credits{studioToken() ? " · owner only" : ""}</span>
         </div>}
-        {view.kind === "workflow" && <MachineAssignment store={store} definition={view.definition} onChange={setAssigned} />}
+        {view.kind === "workflow" && <MachineAssignment store={store} definition={view.definition} onChange={setAssigned} focus={machineFocus} />}
         {!view.revisions.length ? <div className="small muted">Freeze the workflow first: a run starts on a frozen revision.</div> : <>
           <label className="small">revision{" "}
             <select value={number ?? ""} onChange={(e) => setNumber(Number(e.target.value))} data-testid="as-run-revision">

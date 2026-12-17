@@ -1,6 +1,6 @@
 /* The machine a workflow runs on (one of the Machines view's, over SSH): its assignment (machine, env script, work
    folder, command limit), the launch override, and a run's machine trace (every command and agent turn it ran there). */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { get, type MachineInfo } from "../../api";
 import { type MachineCall, type RunMachine, sdel, sget, sput, storePath } from "../agentStudioApi";
 import { cap, errText, type Msg, Status } from "./common";
@@ -17,28 +17,70 @@ export function useMachines(): string[] {
   return names;
 }
 
-export function MachineAssignment({ store, definition, onChange }: { store: string; definition: string; onChange: (a: Assignment | null) => void }) {
-  const path = `${storePath(store)}/definitions/${cap(definition)}/machine`;
+/** Announced when a workflow's assignment changes (the Designer's machine chip follows it). */
+export const MACHINE_CHANGED = "studio-machine-changed";
+const machinePath = (store: string, definition: string) => `${storePath(store)}/definitions/${cap(definition)}/machine`;
+
+/** A workflow's assignment as the Designer shows it: undefined while loading, null for this server, "unavailable" when
+    the store cannot say (an older server or store): the Designer then simply shows no machine. */
+export function useAssignment(store: string, definition: string): Assignment | null | undefined | "unavailable" {
+  const [a, setA] = useState<Assignment | null | undefined | "unavailable">(undefined);
+  useEffect(() => {
+    const path = machinePath(store, definition);
+    const load = () => { sget<{ assignment: Assignment | null }>(path).then((r) => setA(r.assignment)).catch(() => setA("unavailable")); };
+    load();
+    const on = (e: Event) => { if ((e as CustomEvent<string>).detail === path) load(); };
+    window.addEventListener(MACHINE_CHANGED, on);
+    return () => window.removeEventListener(MACHINE_CHANGED, on);
+  }, [store, definition]);
+  return a;
+}
+
+/** The Designer's run bar entry: the machine later runs of the workflow run on; it opens the assignment. */
+export function MachineChip({ store, definition, onOpen }: { store: string; definition: string; onOpen: () => void }) {
+  const a = useAssignment(store, definition);
+  if (a === undefined || a === "unavailable") return null;
+  return (
+    <button className="btn small" onClick={onOpen} data-testid="as-d-machine" title={a ? `Runs run on ${a.machine} — change it in Runs & history → Machine` : "Runs run on this server — assign a machine in Runs & history → Machine"}>
+      {a ? `Machine: ${a.machine}` : "Machine…"}
+    </button>
+  );
+}
+
+export function MachineAssignment({ store, definition, onChange, focus = 0 }: { store: string; definition: string; onChange: (a: Assignment | null) => void; focus?: number }) {
+  const path = machinePath(store, definition);
   const machines = useMachines();
   const [a, setA] = useState<Assignment | null>(null);
   const [form, setForm] = useState<Assignment>({ machine: "", envScript: "", workDir: "", timeoutSeconds: 1800 });
   const [msg, setMsg] = useState<Msg>(null);
-  const show = (x: Assignment | null) => { setA(x); onChange(x); if (x) setForm({ machine: x.machine, envScript: x.envScript, workDir: x.workDir, timeoutSeconds: x.timeoutSeconds }); };
+  const [unavailable, setUnavailable] = useState("");
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDetailsElement>(null);
+  const show = (x: Assignment | null) => { setA(x); onChange(x); setOpen((o) => o || !!x); if (x) setForm({ machine: x.machine, envScript: x.envScript, workDir: x.workDir, timeoutSeconds: x.timeoutSeconds }); };
+  const changed = () => window.dispatchEvent(new CustomEvent(MACHINE_CHANGED, { detail: path }));
   useEffect(() => {
-    sget<{ assignment: Assignment | null }>(path).then((r) => show(r.assignment)).catch((e) => setMsg({ text: errText(e), error: true }));
+    setUnavailable("");
+    // a store or server without machine assignments keeps the Launch usable: the workflow runs on this server
+    sget<{ assignment: Assignment | null }>(path).then((r) => show(r.assignment)).catch((e) => { onChange(null); setUnavailable(errText(e)); });
   }, [path]);
+  useEffect(() => {
+    if (!focus) return;
+    setOpen(true);
+    requestAnimationFrame(() => { box.current?.scrollIntoView({ block: "nearest" }); box.current?.querySelector<HTMLElement>("summary")?.focus(); });
+  }, [focus]);
   const save = async () => {
     setMsg(null);
-    try { show((await sput<{ assignment: Assignment }>(path, form)).assignment); setMsg({ text: `later runs run on ${form.machine}` }); }
+    try { show((await sput<{ assignment: Assignment }>(path, form)).assignment); changed(); setMsg({ text: `later runs run on ${form.machine}` }); }
     catch (e) { setMsg({ text: errText(e), error: true }); }
   };
   const clear = async () => {
     setMsg(null);
-    try { await sdel(path); show(null); setMsg({ text: "later runs run on this server" }); }
+    try { await sdel(path); show(null); changed(); setMsg({ text: "later runs run on this server" }); }
     catch (e) { setMsg({ text: errText(e), error: true }); }
   };
+  if (unavailable) return <div className="small muted" data-testid="as-machine-unavailable">Machine assignment is not available here ({unavailable}); runs run on this server.</div>;
   return (
-    <details className="small as-block" data-testid="as-machine" open={!!a}>
+    <details ref={box} className="small as-block" data-testid="as-machine" open={open} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
       <summary>Machine: {a ? <b data-testid="as-machine-current">{a.machine}</b> : <span className="muted">this server</span>}</summary>
       <div className="muted">A workflow on a machine runs its machine steps and live agent turns there, over SSH, after the env script. A machine that cannot be reached stops the run blocked; nothing runs on this server instead. A run keeps the machine it was launched with.</div>
       <div className="as-row">
@@ -49,7 +91,7 @@ export function MachineAssignment({ store, definition, onChange }: { store: stri
           </select>
         </label>
         <label>env script <input value={form.envScript} onChange={(e) => setForm({ ...form, envScript: e.target.value })} placeholder="/path/env.sh (optional)" size={34} data-testid="as-machine-env" /></label>
-        <label>work folder <input value={form.workDir} onChange={(e) => setForm({ ...form, workDir: e.target.value })} placeholder="default: <work dir>/studio/<run>" size={30} data-testid="as-machine-workdir" /></label>
+        <label>work folder <input value={form.workDir} onChange={(e) => setForm({ ...form, workDir: e.target.value })} placeholder="default: <work dir>/studio (+ /<run>)" size={30} data-testid="as-machine-workdir" /></label>
         <label>command limit (s) <input type="number" min={60} max={86400} value={form.timeoutSeconds} onChange={(e) => setForm({ ...form, timeoutSeconds: Number(e.target.value) })} size={6} data-testid="as-machine-timeout" /></label>
         <button type="button" className="btn small primary" disabled={!form.machine} onClick={() => void save()} data-testid="as-machine-save">Assign</button>
         {a && <button type="button" className="btn small" onClick={() => void clear()} data-testid="as-machine-clear">Run here</button>}

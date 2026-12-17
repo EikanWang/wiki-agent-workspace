@@ -309,12 +309,25 @@ def missing_descriptors(db, pack: str = "core") -> list[str]:
     return sorted(set(data.get("types", {})) - have | {d["ref"] for d in data.get("descriptors", [])} - have)
 
 
+class InterfaceChanged(ValueError):
+    """A descriptor of this build whose installed interface (same ref) is another."""
+
+
+WORDING = ("label", "description")  # what a later build may reword without a new version: not the interface
+
+
+def interface_of(d: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in d.items() if k not in WORDING}
+
+
 def _install(db, pack: str, d: dict[str, Any], seq: int) -> bool:
+    """Install one descriptor. An installed one is kept as the store installed it (its releases pin those bytes):
+    a later build that only rewords it changes nothing, one that changes its interface is refused."""
     dg = digest_of(d)
-    row = db.execute("SELECT digest FROM capability WHERE ref=?", (d["ref"],)).fetchone()
+    row = db.execute("SELECT digest, descriptor FROM capability WHERE ref=?", (d["ref"],)).fetchone()
     if row is not None:
-        if row[0] != dg:
-            raise ValueError(f"{d['ref']} is installed with another interface (a change is a new version)")
+        if row[0] != dg and interface_of(json.loads(row[1])) != interface_of(d):
+            raise InterfaceChanged(f"{d['ref']} is installed with another interface (a change is a new version)")
         return False
     db.execute("INSERT INTO capability(ref,pack,kind,descriptor,digest,impl,installed_seq) VALUES(?,?,?,?,?,?,?)",
                (d["ref"], pack, d["kind"], canonical(d), dg, d.get("impl"), seq))
@@ -1422,7 +1435,12 @@ def install_packs(db, actor: str, packs: list[str]) -> dict[str, Any]:
     for p in packs:
         if p not in known:
             raise missing(f"{p} is not a capability pack of this build ({', '.join(known)})")
-    return {"installed": install_catalog(db, tuple(packs)), "packs": installed_packs(db)}
+    try:
+        installed = install_catalog(db, tuple(packs))
+    except InterfaceChanged as exc:
+        raise conflict(f"{exc}: this store's pack is from a build whose interfaces this build changed; its projects "
+                       "keep running as they are, a project of this build needs a new store", "pack_conflict") from None
+    return {"installed": installed, "packs": installed_packs(db)}
 
 
 def available_packs() -> list[str]:

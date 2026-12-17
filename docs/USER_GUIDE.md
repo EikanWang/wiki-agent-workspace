@@ -2265,9 +2265,12 @@ which close with Escape.
 - **Interaction mode** appears beside the **Interact** composer. Only Run Time is available. Design Time is shown but disabled.
 - **Launch** a frozen revision: give each run input as a JSON value, choose `normal` or `debug`, optionally a budget.
   In debug mode add rules, e.g. `[{"id": "b1", "kind": "break", "site": "Loop/Review", "round": 1}]`.
-- **Running on a machine.** In **Runs & history**, open **Machine**, choose one of your Machines (add it in the
+- **Running on a machine.** In the Designer, the run bar's **Machine** button shows where runs run (**Machine…**:
+  this server) and opens **Runs & history → Machine**. Choose one of your Machines (add it in the
   Machines view first), optionally an env script to source before every command (for example the machine's
-  oneAPI and Python setup), a work folder and a command limit, then **Assign**. Later runs of that workflow run their
+  oneAPI and Python setup), a work folder (each run gets its own folder inside it) and a command limit, then
+  **Assign**. If the env script is missing or fails, nothing else runs and the run stops blocked
+  (`machine_env_failed`). Later runs of that workflow run their
   machine steps and live agent turns on that machine over SSH; **Run here** removes the assignment. At launch,
   **runs on** picks another machine or this server for one run. If the machine cannot be reached, the run stops
   blocked (`machine_unavailable`); nothing runs on this server instead. The run shows **on *machine*** and
@@ -2368,8 +2371,13 @@ Capability packs and a project's source documents are installed by the operator 
   gap asks you whether to continue, with a hypothesis and its evidence. `--replay RUN_DIR` runs it once on the files
   of a finished kbtorch run directory. The report says `live: false` and **NOT LIVE** whenever any evidence is a
   fixture, an archive replay or a dry run. With `--machine NAME` (and `--env-script`), the project is assigned to
-  that machine instead and those steps run kbtorch there over SSH, labelled `b580-run`; `--launch --repo … --case …
-  --workload …` starts one run and follows it. See
+  that machine instead and those steps run kbtorch there over SSH, labelled `b580-run`; `--launch --repo … --case …`
+  starts one run and follows it (the workloads and the target come from `kbtorch.profile list` on the machine unless
+  `--workloads` / `--workload` name them). Each run works on its own copy of the case in its run folder there, so
+  the checkout's candidate slot is never changed; the delivered kernel is in the run folder's `best/`. A version
+  whose predicted counters could not be measured never counts as the goal. A store made by an older build keeps
+  working: rebuilding takes its reworded steps as installed, and a step whose interface changed is reported as a
+  conflict (start a new store for a project of this build). See
   [AGENT_STUDIO.md](AGENT_STUDIO.md#kernelbench-b580-optimization).
 
 ## Agents (monitor)

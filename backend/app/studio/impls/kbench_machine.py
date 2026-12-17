@@ -9,10 +9,15 @@ machine said its XPU is an Arc B580, and its `attestedBy` is `machine:<name>`. W
 counter group it does not expose, unitrace missing) stays absent and is reported as missing: nothing is filled in,
 and nothing runs on this server instead.
 
-Files on the machine, under the run directory RUN_DIR (`<run folder>/kbench-<case>`): 00_device.json,
-04_projection.json, runner_baseline.json, iter0/ (the baseline's collect), iterN/kernel.h, iterN/asm/,
-iterN/ (the version's collect), runner_iterN.json, runner_iterN_nocomp.json, check_full_iterN.json, best/kernel.h,
-runner_final.json, check_full_final.json."""
+The run measures its own copy of the case's public folder, RUN_DIR/cases/<case>/public (the private folder is never
+copied or read): its candidate slot is the run's alone, so the checkout's `cases/<case>/public/candidate` is never
+changed, and two runs of one case on one machine never time each other's kernel. The delivered tree is
+RUN_DIR/best.
+
+Files on the machine, under the run directory RUN_DIR (`<run folder>/kbench-<case>`): cases/<case>/public (the
+copy), 00_device.json, 04_projection.json, runner_baseline.json, iter0/ (the baseline's collect), iterN/kernel.h,
+iterN/asm/, iterN/ (the version's collect), runner_iterN.json, runner_iterN_nocomp.json, check_full_iterN.json,
+best/kernel.h, runner_final.json, check_full_final.json."""
 
 from __future__ import annotations
 
@@ -22,7 +27,7 @@ from typing import Any
 
 from ...workflows.engine import Fail
 from ...workflows.native.registry import NativeResult
-from ..machine import Remote
+from ..machine import Remote, cd_guard
 from . import impl
 from .kbench import LIVE, SHA256, _ask, _text, design_problem
 
@@ -119,9 +124,10 @@ def _who(r: Remote) -> str:
 
 
 def _kb(m: dict[str, Any], body: str) -> str:
-    """`body` from the checkout, with its `src` in front of the machine's PYTHONPATH."""
-    return (f"cd {q(m['repo'])} && export PYTHONPATH={q(m['repo'] + '/src')}${{PYTHONPATH:+:$PYTHONPATH}} && "
-            + body)
+    """`body` from the checkout, with its `src` in front of the machine's PYTHONPATH (a checkout that is not there
+    ends the script before `body`)."""
+    return (cd_guard(m["repo"]) + f"PYTHONPATH={q(m['repo'] + '/src')}${{PYTHONPATH:+:$PYTHONPATH}}\n"
+            "export PYTHONPATH\n" + body)
 
 
 def _tail(*texts: str, n: int = 1500) -> str:
@@ -201,12 +207,18 @@ async def _collect(r: Remote, m: dict[str, Any], case: dict[str, Any], side: str
     note says why."""
     if not m["counters"]:
         return {}, "no counters: unitrace is not on the machine's PATH (nor KBTORCH_UNITRACE)"
-    rc, out, err = await r.sh(f"collect {side}", _kb(m, f"python -m kbtorch.profile collect {q(m['caseDir'])} "
+    console = out_dir + "/collect.console.log"  # its console; kbtorch's own log is collect.log
+    rc, out, err = await r.sh(f"collect {side}", _kb(m, f"mkdir -p {q(out_dir)}\n"
+                                                       f"python -m kbtorch.profile collect {q(m['caseDir'])} "
                                                        f"--workload {q(case['workload'])} --side {side} "
-                                                       f"--out {q(out_dir)} --no-stall {extra}> /dev/null 2>&1; "
-                                                       f"rc=$?; tail -n 30 {q(out_dir + '/collect.log')}; exit $rc"))
+                                                       f"--out {q(out_dir)} --no-stall {extra}> {q(console)} 2>&1\n"
+                                                       f"rc=$?\ntail -n 40 {q(console)}\n"
+                                                       f"if [ $rc -ne 0 ] && [ -f {q(out_dir + '/collect.log')} ]; then "
+                                                       f"echo '-- collect.log:'; tail -n 30 {q(out_dir + '/collect.log')}; "
+                                                       f"fi\nexit $rc"))
     if rc != 0:
-        return {}, f"no counters: kbtorch.profile collect failed (exit {rc}): {_tail(out, err, n=800)}"
+        return {}, (f"no counters: kbtorch.profile collect failed (exit {rc}; its console is {console} on "
+                    f"{r.name}): {_tail(out, err, n=1500)}")
     got = _last_json(await _ok(r, f"counters {side}", _kb(m, f"python - {q(out_dir)}"), "counters_unreadable",
                                "the counters could not be read", stdin=COUNTERS_PY), "counters_unreadable",
                      "the counter reader")
@@ -216,19 +228,55 @@ async def _collect(r: Remote, m: dict[str, Any], case: dict[str, Any], side: str
     return {k: float(v) for k, v in got["counters"].items()}, note
 
 
+def listed_workloads(listing: str) -> list[dict[str, Any]]:
+    """The rows of `kbtorch.profile list`: `workload measured sets bytes/call [fast-candidate]` (the header and
+    the notes after the table are not rows). The names are the case's own, as kbtorch expands them."""
+    rows = []
+    for ln in listing.splitlines():
+        t = ln.split()
+        if len(t) >= 4 and t[1] in ("True", "False") and t[2].isdigit() and t[3].isdigit():
+            rows.append({"name": t[0], "measured": t[1] == "True", "sets": int(t[2]), "bytes": int(t[3])})
+    return rows
+
+
+def resolve_case(c: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """The case with the machine's workloads: the given ones (each must be listed) or every listed one, and the
+    target: the given one, else the last measured workload listed."""
+    names = [x["name"] for x in rows]
+    if not rows:
+        raise Fail("case_unusable", "kbtorch.profile list lists no workloads", "blocked")
+    unknown = [w for w in c["workloads"] if w not in names]
+    if unknown:
+        raise Fail("case_unusable", f"workloads not in the case on the machine: {unknown} (it lists {names})",
+                   "blocked")
+    workloads = list(c["workloads"]) or names
+    target = c["workload"] or next((x["name"] for x in reversed(rows) if x["measured"] and x["name"] in workloads),
+                                   "")
+    if not target:
+        raise Fail("case_unusable", "no measured workload to target: give the case's workload", "blocked")
+    if target not in names:
+        raise Fail("case_unusable", f"kbtorch.profile list does not list {target} (it lists {names})", "blocked")
+    if target not in workloads:
+        workloads.append(target)
+    return {**c, "workload": target, "workloads": workloads}
+
+
 @impl("kbench.mProbe")
 def m_probe(desc: dict[str, Any]):
+    resolves = "case" in (desc.get("outputs") or {})  # m-probe@2: it outputs the case with the machine's workloads
+
     async def run(ctx, values):
         c, repo = values["case"], values["repo"].rstrip("/")
         r = Remote.require(ctx)
         if not repo.startswith("/"):
             raise Fail("invalid_repo", f"repo is the absolute path of the kbtorch checkout on {r.name}", "blocked")
         wd = await r.workdir()
-        m = {"machine": r.name, "repo": repo, "caseDir": f"{repo}/cases/{c['caseId']}",
-             "runDir": f"{wd}/kbench-{c['caseId']}", "device": "", "setBytes": 0, "counters": False, "evidence": ""}
-        await _ok(r, "case", f"test -f {q(m['caseDir'] + '/public/adapter.py')} && test -f "
-                             f"{q(m['caseDir'] + '/public/case.md')}", "case_missing",
-                  f"{m['caseDir']}/public (adapter.py, case.md) is not on the machine")
+        rd = f"{wd}/kbench-{c['caseId']}"
+        src = f"{repo}/cases/{c['caseId']}/public"
+        m = {"machine": r.name, "repo": repo, "caseDir": f"{rd}/cases/{c['caseId']}", "runDir": rd, "device": "",
+             "setBytes": 0, "counters": False, "evidence": ""}
+        await _ok(r, "case", f"test -f {q(src + '/adapter.py')} && test -f {q(src + '/case.md')}", "case_missing",
+                  f"{src} (adapter.py, case.md) is not on the machine")
         out = await _ok(r, "device", _kb(m, "python -c 'import torch; print(torch.__version__); "
                                             "print(torch.xpu.get_device_name(0))'"),
                         "device_unavailable", "torch.xpu found no device")
@@ -236,29 +284,40 @@ def m_probe(desc: dict[str, Any]):
         m["device"] = lines[-1].strip() if lines else ""
         if "B580" not in m["device"]:
             raise Fail("not_b580", f"{r.name}'s XPU is {m['device']!r}, not an Arc B580", "blocked")
-        await _ok(r, "run directory", f"mkdir -p {q(m['runDir'])} && cp \"${{KBTORCH_CACHE:-$HOME/.cache/kbtorch}}"
-                                      f"/device_bw.json\" {q(m['runDir'] + '/00_device.json')}", "device_bw_missing",
-                  "no cached device-bw table (run `python -m kbtorch.profile device-bw` on the machine once)")
+        # the run's own copy of the public case: its candidate slot is the run's alone (never the checkout's)
+        pub = m["caseDir"] + "/public"
+        await _ok(r, "case copy", f"rm -rf {q(m['caseDir'])} && mkdir -p {q(m['caseDir'])} && "
+                                  f"cp -R {q(src)} {q(pub)}", "machine_file", f"cannot copy {src} into {rd}")
+        cache = '"${KBTORCH_CACHE:-$HOME/.cache/kbtorch}/device_bw.json"'
+        bw_note = "the cached device-bw table"
+        if (await r.sh("device-bw cache", f"test -f {cache}"))[0] != 0:
+            await _ok(r, "device-bw", _kb(m, "python -m kbtorch.profile device-bw"), "device_bw_failed",
+                      "kbtorch.profile device-bw failed (no cached bandwidth table, and measuring it failed)")
+            bw_note = "the device-bw table measured by this run (none was cached)"
+        await _ok(r, "run directory", f"cp {cache} {q(rd + '/00_device.json')}", "device_bw_missing",
+                  "no device-bw table after kbtorch.profile device-bw")
         listing = await _ok(r, "workloads", _kb(m, f"python -m kbtorch.profile list {q(m['caseDir'])}"),
                             "case_unusable", "kbtorch.profile list failed")
-        row = next((ln.split() for ln in listing.splitlines() if ln.split()[:1] == [c["workload"]]), None)
-        if row is None or len(row) < 4 or not row[3].isdigit():
-            raise Fail("case_unusable", f"kbtorch.profile list does not list {c['workload']}: {listing[-800:]}",
-                       "blocked")
-        listed = {ln.split()[0] for ln in listing.splitlines() if len(ln.split()) >= 4 and ln.split()[3].isdigit()}
-        if not set(c["workloads"]) <= listed:
-            raise Fail("case_unusable", f"workloads not in the case: {sorted(set(c['workloads']) - listed)}", "blocked")
-        m["setBytes"] = float(row[3])
+        rows = listed_workloads(listing)
+        if resolves:
+            c = resolve_case(c, rows)
+        else:
+            missing = [w for w in [c["workload"], *c["workloads"]] if w not in {x["name"] for x in rows}]
+            if missing:
+                raise Fail("case_unusable", f"workloads not in the case: {sorted(set(missing))}: {listing[-800:]}",
+                           "blocked")
+        m["setBytes"] = float(next(x["bytes"] for x in rows if x["name"] == c["workload"]))
         rc, ut, _ = await r.sh("unitrace", "command -v \"${KBTORCH_UNITRACE:-unitrace}\" && "
                                            "\"${KBTORCH_UNITRACE:-unitrace}\" --version 2>&1 | head -n 1")
         m["counters"] = rc == 0
         m["evidence"] = (f"{r.name}: torch {lines[0] if lines else '?'}, {m['device']}; "
-                         f"unitrace {' '.join(ut.split()) if rc == 0 else 'missing (no counters)'}; "
-                         f"kbtorch.profile list:\n{listing.strip()}")
+                         f"unitrace {' '.join(ut.split()) if rc == 0 else 'missing (no counters)'}; {bw_note}; "
+                         f"the run's copy of {src}: {pub}; kbtorch.profile list:\n{listing.strip()}")
         ask = _ask(c, None, f"give the minimum bytes read and written per call of the target workload (bytes/call "
                             f"of all its tensors: {int(m['setBytes'])}), or its flops and the peak for a compute "
                             f"bound, with the derivation; the machine measures the bandwidth and latency", "KbBytes")
-        return NativeResult("done", {"machine": m, "ask": ask}, note=f"{m['device']} on {r.name}")
+        return NativeResult("done", {"machine": m, "ask": ask, **({"case": c} if resolves else {})},
+                            note=f"{m['device']} on {r.name}; {c['workload']} of {len(c['workloads'])} workloads")
     return run
 
 
@@ -330,9 +389,8 @@ def m_baseline(desc: dict[str, Any]):
             raise Fail("case_unusable", f"{pub}/baseline has neither kernel.h nor kernel.py", "blocked")
         src = f"{pub}/baseline/kernel.{'h' if kind == 'sycl' else 'py'}"
         sha = await _sha(r, src)
-        if kind == "sycl":  # the runner needs a candidate slot: the baseline (an existing candidate is kept aside)
-            await _ok(r, "candidate slot", f"mkdir -p {q(pub + '/candidate')} && if [ -f {q(pub + '/candidate/kernel.h')} ]; "
-                                           f"then cp {q(pub + '/candidate/kernel.h')} {q(rd + '/candidate_before.h')}; fi && "
+        if kind == "sycl":  # the runner needs a candidate: the baseline, in the run's copy of the case
+            await _ok(r, "candidate slot", f"mkdir -p {q(pub + '/candidate')} && "
                                            f"cp {q(src)} {q(pub + '/candidate/kernel.h')}", "machine_file",
                       "cannot fill the candidate slot")
         else:
@@ -505,7 +563,7 @@ def m_final(desc: dict[str, Any]):
     async def run(ctx, values):
         c, m, st = values["case"], values["machine"], values["state"]
         r = Remote.require(ctx)
-        rd, pub = m["runDir"], m["caseDir"] + "/public"
+        rd, pub = m["runDir"], m["caseDir"] + "/public"  # the run's copy of the case
         sha = st["bestKernel"]
         if not sha:
             f = {"kernelSha": "", "delivered": False, "provenance": LIVE, "runner": "", "fullCheck": "",
@@ -514,9 +572,10 @@ def m_final(desc: dict[str, Any]):
             return NativeResult("verified", {"final": f}, note="nothing delivered")
         it = st["bestIteration"]
         src = f"{rd}/iter{it}/kernel.h" if it else f"{pub}/baseline/kernel.h"
-        await _ok(r, "best/", f"mkdir -p {q(rd + '/best')} && cp {q(src)} {q(rd + '/best/kernel.h')} && "
-                              f"cp {q(src)} {q(pub + '/candidate/kernel.h')}", "machine_file",
-                  "cannot write the delivered tree")
+        # the delivered tree is RUN_DIR/best; the run's case copy times it (the checkout's slot is never written)
+        await _ok(r, "best/", f"mkdir -p {q(rd + '/best')} {q(pub + '/candidate')} && cp {q(src)} "
+                              f"{q(rd + '/best/kernel.h')} && cp {q(src)} {q(pub + '/candidate/kernel.h')}",
+                  "machine_file", "cannot write the delivered tree")
         for path in (f"{rd}/best/kernel.h", f"{pub}/candidate/kernel.h"):
             if await _sha(r, path) != sha:
                 raise Fail("final_not_verified", f"{path} is not the accepted kernel {sha[:16]}", "blocked")
@@ -533,7 +592,8 @@ def m_final(desc: dict[str, Any]):
                                              f"({run['candidateUs']} us vs {run['baselineUs']} us)", "blocked")
         what = f"iteration {it}" if it else "the SYCL baseline (no version was accepted)"
         verify = (f"MACHINE VERIFY OK on {r.name} ({m['device']})\n"
-                  f"- best/kernel.h and candidate/kernel.h sha256 {sha}: the delivered kernel, {what}\n"
+                  f"- {rd}/best/kernel.h (the delivered tree) and the run's case copy candidate/kernel.h sha256 "
+                  f"{sha}: the delivered kernel, {what}\n"
                   f"- check_full_final.json: {len(checks)} workloads correct ({full.get('checked_sets')} sets)\n"
                   f"- runner_final.json {c['workload']}: candidate {run['candidateUs']} us, baseline "
                   f"{run['baselineUs']} us (spread {run['spreadPct']} %)\n"

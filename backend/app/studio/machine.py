@@ -167,6 +167,24 @@ def _fail(code: str, message: str) -> Exception:
     return Fail(code, message, "blocked")
 
 
+ENV_FAILED, CD_FAILED = 97, 98  # the exits of a command whose env script or starting folder failed
+
+
+def env_guard(env: str) -> str:
+    """Shell that sources the env script `env` or ends the shell (exit ENV_FAILED) when it is missing or fails."""
+    if not env:
+        return ""
+    e = shlex.quote(env)
+    return (f"{{ [ -r {e} ] && . {e}; }} || {{ echo WAW_ENV_FAILED: {e} is missing or failed >&2; "
+            f"exit {ENV_FAILED}; }}\n")
+
+
+def cd_guard(folder: str) -> str:
+    """Shell that enters `folder` or ends the shell (exit CD_FAILED)."""
+    f = shlex.quote(folder)
+    return f"cd {f} || {{ echo WAW_CD_FAILED: {f} >&2; exit {CD_FAILED}; }}\n"
+
+
 class Remote:
     """The machine of one running capability: `sh` runs a shell script there (after the env script) and records it.
     `require` refuses a run with no machine: a capability that acts on the machine never runs here instead."""
@@ -195,14 +213,15 @@ class Remote:
             raise _fail("machine_unavailable", f"{self.name}: {exc.message}") from None
 
     async def workdir(self) -> str:
-        """The folder the run's commands start in on the machine (created): the assignment's, else
-        `<machine work_dir>/studio/<run>`."""
+        """The folder the run's commands start in on the machine (created), unique to the run:
+        `<assignment workDir>/<run>`, else `<machine work_dir>/studio/<run>`."""
         if self._wd is not None:
             return self._wd
         t = self.target()
         from ..development.targets import TargetError
         try:
-            wd = self.snap.get("workDir") or f"{t.host.work_dir.rstrip('/')}/studio/{self.run}"
+            base = (self.snap.get("workDir") or "").rstrip("/") or f"{t.host.work_dir.rstrip('/')}/studio"
+            wd = f"{base}/{self.run}"
             wd = await t.expand(wd)
             await t.mkdir(wd)
             self._wd = wd
@@ -211,8 +230,9 @@ class Remote:
             raise _fail("machine_unavailable", f"{self.name}: {exc.message}") from None
 
     def script(self, body: str) -> str:
-        env = self.snap.get("envScript") or ""
-        return (f". {shlex.quote(env)} && " if env else "") + body
+        """`body` after the env script; an env script that is missing or fails ends the script (exit ENV_FAILED)
+        before any of `body` runs, whatever `body` chains with `;`."""
+        return env_guard(self.snap.get("envScript") or "") + body
 
     async def sh(self, label: str, body: str, cwd: str | None = None, timeout: float | None = None,
                  stdin: str | None = None) -> tuple[int, str, str]:
@@ -232,7 +252,12 @@ class Remote:
         except BaseException as exc:
             await asyncio.to_thread(_end, self.host, cid, None, "", "", f"interrupted: {exc!r}"[:500])
             raise
-        await asyncio.to_thread(_end, self.host, cid, rc, out, err, "timed out" if rc == 124 else None)
+        bad = {ENV_FAILED: ("machine_env_failed", f"the env script {self.snap.get('envScript')} is missing or failed"),
+               CD_FAILED: ("machine_cd_failed", "a folder the command starts in is missing")}.get(rc)
+        await asyncio.to_thread(_end, self.host, cid, rc, out, err,
+                                "timed out" if rc == 124 else bad[1] if bad else None)
+        if bad:
+            raise _fail(bad[0], f"{label} on {self.name}: {bad[1]} (exit {rc}): {(out + err).strip()[-800:]}")
         return rc, out, err
 
     async def write(self, label: str, path: str, text: str) -> None:
@@ -254,8 +279,7 @@ async def remote_context(ctx: Any, host: Any, run: str, snap: dict[str, Any]) ->
         raise _fail("machine_unavailable", f"{snap['name']}: {exc.message}") from None
     cwd = await r.workdir()
     rx = t.remote_exec(cwd)
-    env = snap.get("envScript") or ""
-    pre = rx.pre + (f". {shlex.quote(env)}; " if env else "")
+    pre = rx.pre + env_guard(snap.get("envScript") or "")
     return {"ssh_prefix": rx.ssh_prefix, "bins": rx.bins, "cwd": cwd, "pre": pre, "machine": snap["name"]}
 
 

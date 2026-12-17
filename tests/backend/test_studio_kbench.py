@@ -673,3 +673,40 @@ def test_the_device_table_layout_of_00_device_names_the_b580(tmp_path):
     run, public = synthetic_archive(tmp_path)
     write(run / "00_device.json", {"Intel(R) Arc(TM) B580 Graphics": {"mixes": []}})
     assert kb.Archive(run, public).device_problem() is None
+
+
+def test_a_store_of_an_older_build_takes_this_builds_pack(tmp_path, monkeypatch):
+    """A store whose kbench pack came from an older build: a descriptor this build only rewords keeps its installed
+    bytes (the store's releases pin them) and the new descriptors install; a changed interface is a clear 409."""
+    import copy
+
+    from backend.app.errors import ApiError
+    from studio_support import Studio
+
+    shipped = json.loads((service.CATALOG_DIR / "kbench.json").read_text())
+    old = copy.deepcopy(shipped)
+    next(d for d in old["descriptors"] if d["ref"] == "kbench.compare@1")["description"] = "an older wording"
+    old["descriptors"] = [d for d in old["descriptors"] if d["ref"] != "kbench.m-probe@2"]
+    cat = tmp_path / "catalog"
+    cat.mkdir()
+    s = Studio()
+    try:
+        monkeypatch.setattr(service, "CATALOG_DIR", cat)
+        (cat / "kbench.json").write_text(json.dumps(old))
+        s.w(service.install_packs, s.actor, ["kbench"])
+        (cat / "kbench.json").write_text(json.dumps(shipped))
+        got = s.w(service.install_packs, s.actor, ["kbench"])
+        assert "kbench.m-probe@2" in got["installed"]
+        desc = lambda ref: json.loads(s.w(lambda db, _a: db.execute(  # noqa: E731
+            "SELECT descriptor FROM capability WHERE ref=?", (ref,)).fetchone()[0], s.actor))
+        assert desc("kbench.compare@1")["description"] == "an older wording"
+        assert desc("kbench.m-probe@2")["outputs"]["case"] == "KbCase"
+        changed = copy.deepcopy(shipped)
+        d = next(d for d in changed["descriptors"] if d["ref"] == "kbench.compare@1")
+        d["inputs"] = {**d["inputs"], "extra": "Text"}
+        (cat / "kbench.json").write_text(json.dumps(changed))
+        with pytest.raises(ApiError) as e:
+            s.w(service.install_packs, s.actor, ["kbench"])
+        assert e.value.status == 409 and e.value.code == "pack_conflict" and "kbench.compare@1" in str(e.value)
+    finally:
+        s.close()
