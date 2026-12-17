@@ -8953,6 +8953,10 @@ test("To-do list: new things of reports shown together and of an earlier weekly 
     const together = page.getByTestId("insights-reports-view");
     const partA = together.getByTestId("insights-reports-part").filter({ hasText: "seen in report A" });
     const partB = together.getByTestId("insights-reports-part").filter({ hasText: "seen in report B" });
+    await expect(partA.locator(".waw-new-section")).toContainText("Summary: 1 new addition: Tensor maps.");
+    await expect(partA.locator(".waw-new-badge[data-new-name]")).toHaveCount(1);
+    await expect(partA.locator(".insights-md h2").first()).toHaveText("NEWWhat's new");
+    await expect(partB.locator(".waw-new-section")).toContainText("seen in report B");
     await partA.getByTestId("insights-new-all-todo").click();
     await expect(partA.locator('.waw-todo-add[data-todo-name="tensor maps"]')).toHaveAttribute("data-label", "✓ To-do");
     await partB.locator('.waw-todo-add[data-todo-name="graph capture"]').click();

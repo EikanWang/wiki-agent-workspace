@@ -620,6 +620,10 @@ function NewReport({ repo, cfg, onCreated }: { repo: string; cfg: InsightsRepo; 
   );
 }
 
+function reportBody(text?: string | null) {
+  return (text ?? "").replace(/^Report of [^\n]+:\r?\n/, "");
+}
+
 function ReportViewer({ repo, id, onDiscuss, onDeleted, onRead }: { repo: string; id: string; onDiscuss: (b: DiscussBody) => Promise<void>; onDeleted: () => void; onRead: () => void }) {
   const [r, setR] = useState<ReportMeta | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -640,7 +644,7 @@ function ReportViewer({ repo, id, onDiscuss, onDeleted, onRead }: { repo: string
     return () => clearInterval(t);
   }, [r?.status, load]);
   if (!r) return <div className="muted pad">{err ?? "Loading…"}</div>;
-  const text = r.text ? r.text.split("\n").slice(1).join("\n") : "";
+  const text = reportBody(r.text);
   return (
     <div className="insights-report" data-testid="insights-report-view" data-status={r.status}>
       <div className="row nowrap">
@@ -703,7 +707,7 @@ function ReportsViewer({ repo, ids, onDiscuss, onClose, onRead }: { repo: string
           <section key={r.id} data-testid="insights-reports-part">
             <h2>{r.label} <span className="muted small">{r.since} – {r.until}</span></h2>
             {/* each report's new things: read marks and to-dos of that report (its source) */}
-            <NewThings repo={repo} readKey={`r:${r.id}`} text={(r.text ?? "").split("\n").slice(1).join("\n")} read={r.read_new ?? []} onRead={onRead} label={`Report ${r.label}`} />
+            <NewThings repo={repo} readKey={`r:${r.id}`} text={reportBody(r.text)} read={r.read_new ?? []} onRead={onRead} label={`Report ${r.label}`} />
           </section>
         ))}
       </div>

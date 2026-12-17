@@ -605,8 +605,9 @@ def add_fake_review_queue(app) -> None:
             for ext in (".md", ".json"):
                 (wk / f"2026-11-02{ext}").unlink(missing_ok=True)
             return _J({"ok": True})
-        for rid, label, text in (("e2e-todo-a", "Todo week A", "# Report A\n\n## 🆕 What's new\n\n- 🆕 **Tensor maps** (new API): seen in report A.\n"),
-                                 ("e2e-todo-b", "Todo week B", "# Report B\n\n## 🆕 What's new\n\n- 🆕 **Graph capture** (new feature): seen in report B.\n")):
+        for rid, label, text in (("e2e-todo-a", "Todo week A", "# Report A\n\n## Highlights\n\n- 🆕 **Tensor maps** landed.\n- Other work.\n\n"
+                                  "## 🆕 What's new\n\n- 🆕 **Tensor maps** (new API): seen in report A.\n"),
+                                 ("e2e-todo-b", "Todo week B", "## Changes\n\n- 🆕 **Graph capture** (new feature): seen in report B.\n")):
             _ipl._meta_write(ctx, {"id": rid, "repo": "pytorch/pytorch", "since": "2026-11-02", "until": "2026-11-08", "label": label, "kind": "dates",
                                    "sources": {"issues": True}, "focus": "", "preset": None, "status": "done", "created_at": "2026-11-09T00:00:00+00:00"})
             (_ipl._reports_dir(ctx, "pytorch/pytorch") / f"{rid}.md").write_text(text, encoding="utf-8")

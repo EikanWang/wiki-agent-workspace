@@ -12,8 +12,30 @@ import subprocess
 from pathlib import Path
 
 from backend.app.insights import pipeline as pl
-from backend.app.insights import registry, scheduler, store
+from backend.app.insights import registry, report_news, scheduler, store
 from backend.app.insights import settings as st
+
+
+def test_report_news():
+    text = ("# Week\n\n## Highlights\n\n- 🆕 **`Fast  path`** landed [PR](https://example.org/1)\n"
+            "- ➕ **Mesh v2** *(extends Mesh)* grew\n- Other work\n\n## 🆕 What's new\n\n"
+            "- 🆕 **Fast path**: speeds up decoding\n  on GPUs.\n- ➕ **Mesh v2**: supports more devices\n\n"
+            "## What's new\n\n1. 🆕 **Other API**: new methods\n\n## Trends\n\nStable.")
+    out = report_news.consolidate(text)
+    assert out.startswith("# Week\n\n## 🆕 What's new\n\n**Summary:** 2 new additions: Fast path, Other API; 1 extension: Mesh v2.")
+    assert out.count("What's new") == 1 and out.count('➕') == 1
+    assert '🆕 **Fast path**: speeds up decoding\n  on GPUs. [PR](https://example.org/1)' in out
+    assert '➕ **Mesh v2** *(extends Mesh)*: supports more devices' in out
+    assert store.new_names(out) == ['Fast path', 'Other API']
+    assert out.endswith('## Highlights\n\n- Other work\n\n## Trends\n\nStable.\n')
+    assert report_news.consolidate(out) == out
+    assert report_news.consolidate('# Quiet\n\nNo changes.') == '# Quiet\n\nNo changes.'
+    prose = '**Summary:** Decoding now needs less memory.'
+    fresh = f"## 🆕 What's new\n\n{prose}\n\n- 🆕 **Cache**: saves memory\n"
+    assert report_news.consolidate(fresh) == fresh
+    assert prose not in report_news.consolidate(fresh, reclassified=True)
+    inline = report_news.consolidate('## Changes\n\n- 🆕 **Cache**: saves memory\n\n## Numbers\n\n42 commits.')
+    assert inline.startswith("## 🆕 What's new") and '## Changes' not in inline and '## Numbers' in inline
 
 
 def git(cwd, *args):
@@ -764,6 +786,8 @@ async def test_new_things_are_marked_remembered_and_counted(running_app, tmp_pat
     rep, ins = await report(baseline={"mode": "after", "date": "2026-11-01"})
     assert rep["status"] == "done" and rep["new"] == 1, rep  # what the baseline had is unmarked, its bullets in What's new dropped
     assert "➕ **Device mesh v2** *(extends Device mesh)*" in rep["text"]  # an extension: not counted as new
+    assert '**Summary:** 1 new addition: XPU graphs; 1 extension: Device mesh v2.' in rep['text']
+    assert ins.index("## 🆕 What's new ::") < ins.index('## Highlights ::') and '**Summary:**' in ins
     assert rep["check"]["counts"] == {"extension": 1, "unchecked": 1} and rep["check"]["items"][0]["match"] == "Device mesh"
     assert any(f.startswith("New-things check (model, against 3 registry entries): 0 repeat") for f in rep["facts"])
     assert "Old widget" not in rep["text"] and "Ring  buffer" not in rep["text"]

@@ -17,7 +17,7 @@ from ..db import new_id
 from ..errors import ApiError
 from . import commits as cm
 from . import github as gh
-from . import llm, prompts, registry, store
+from . import llm, prompts, registry, report_news, store
 from . import settings as st
 
 log = logging.getLogger("waw.insights")
@@ -678,7 +678,14 @@ def report(ctx: Any, repo: str, rid: str) -> dict[str, Any]:
     if live:
         m.update(step=live["step"], log=live["log"], status=live["status"] if m["status"] == "running" else m["status"],
                  state=live.get("state"), gh_wait=live.get("gh_wait"))
-    return {**m, "text": md.read_text(encoding="utf-8") if md.is_file() else None, "read_new": store.read_new(ctx, repo).get(f"r:{rid}", [])}
+    text = md.read_text(encoding="utf-8") if md.is_file() else None
+    if text and not m.get("news_grouped"):
+        header, _, content = text.partition("\n")
+        if header.startswith("Report of "):
+            text = header + "\n\n" + report_news.consolidate(content.strip())
+        else:
+            text = report_news.consolidate(text)
+    return {**m, "text": text, "read_new": store.read_new(ctx, repo).get(f"r:{rid}", [])}
 
 
 def report_new_names(ctx: Any, repo: str, rid: str) -> list[str]:
@@ -762,6 +769,7 @@ async def make_report(ctx: Any, meta: dict[str, Any], j: dict[str, Any]) -> dict
         ins = prompts.report(repo, since, until, len(days_of(since, until)), focus, has, note)
         material = ["### Facts\n" + "\n".join(f"- {f}" for f in facts), *sections]
         text = await llm.summarize(ctx, "report", material, ins, combine=ins + "\n(These are partial reports of the same period: merge them into one.)\n", repo=repo)
+        before = store.new_names(text)
         text, dropped = store.unmark(text, keys)
         if dropped:
             facts.append(f"Marks of new things removed (already in the baseline): {len(dropped)} — {'; '.join(dropped[:30])}")
@@ -771,10 +779,11 @@ async def make_report(ctx: Any, meta: dict[str, Any], j: dict[str, Any]) -> dict
             if chk:
                 meta["check"] = chk
                 facts.append(registry.summary(chk))
+        text = report_news.consolidate(text.strip(), reclassified=before != store.new_names(text))
     md = _reports_dir(ctx, repo) / f"{meta['id']}.md"
     md.write_text(f"Report of {repo} from {since} to {until}:\n\n{text.strip()}\n", encoding="utf-8")
     names = store.new_names(text)
-    meta.update(status="done", finished_at=time.time(), facts=facts, new=len(names), new_names=[store.new_key(n) for n in names])
+    meta.update(status="done", finished_at=time.time(), facts=facts, news_grouped=True, new=len(names), new_names=[store.new_key(n) for n in names])
     _meta_write(ctx, meta)
     return {"report": meta["id"]}
 

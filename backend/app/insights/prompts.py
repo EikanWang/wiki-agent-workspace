@@ -134,10 +134,12 @@ XPU_FOCUS = (
 
 
 def report(repo: str, since: str, until: str, days: int, focus: str, has: dict[str, bool], known_note: str = "") -> str:
-    sections = ["## Highlights :: the 5 to 10 most important changes of the period" + (", ranked by the focus" if focus else ""),
-                "## 🆕 What's new :: everything new to the project in the period (new features, APIs, options, components, "
-                "terms, concepts, RFCs or proposals, any other first appearance), one bullet each: "
-                "🆕 **the new name** (new feature | new API | new term | new concept | …): what it is, with its link"]
+    sections = ["## 🆕 What's new :: immediately after the title, start with **Summary:** and one or two sentences "
+                "synthesizing the main additions and why they matter, without markers or counts. Then list everything "
+                "new to the project in the period (features, APIs, options, components, terms, concepts, RFCs or proposals, "
+                "any other first appearance), one bullet each: - 🆕 **the new name** (new feature | new API | new term | "
+                "new concept | …): what it is, with its link",
+                "## Highlights :: the 5 to 10 most important other changes of the period" + (", ranked by the focus" if focus else "")]
     if has.get("commits"):
         sections.append("## Changes by area :: what landed (from the commits): new features and APIs, behaviour changes, "
                         "performance, notable fixes, deprecations and removals, build / CI")
@@ -155,9 +157,9 @@ def report(repo: str, since: str, until: str, days: int, focus: str, has: dict[s
         "section), and leave out a section only when its material is empty:\n"
         + "\n".join(sections) + "\n\nRules: be concise; bullets of one or two sentences; every issue, PR, RFC or commit you "
         "mention is a Markdown link (e.g. [PR #123](https://github.com/" + repo + "/pull/123), "
-        "[issue #45](https://github.com/" + repo + "/issues/45)); group related items; do not repeat an item across "
-        "sections except in Highlights and What's new; in the other sections start the bullet of anything new with \"🆕 \" "
-        "and bold the new name. Only things that first appear in the period count as new — not changes to existing "
+        "[issue #45](https://github.com/" + repo + "/issues/45)); group related items; merge all new things into a single "
+        "What's new section without duplicates. Do not repeat them or use 🆕 elsewhere, even in Highlights. "
+        "Only things that first appear in the period count as new — not changes to existing "
         "things, and not what is listed below as known. Start with a one-line title (#) naming the "
         "period's main themes."
         + (f"\n\nThe reader's focus — rank and select by it, and say what each highlight means for it:\n{focus}" if focus else "")
