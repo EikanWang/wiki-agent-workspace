@@ -860,6 +860,14 @@ async def test_key_files_selected_in_the_app_join_the_pool_and_a_working_key_is_
     assert r.status_code == 400 and r.json()["error"]["code"] == "KEY_FILE_INVALID"
     r = await api.post("/api/v1/agent-keys/add", json={"path": str(keys / "key4.token")})
     assert r.status_code == 400 and "is empty" in r.json()["error"]["message"]
+    batch = st["candidates"]
+    r = await api.post("/api/v1/agent-keys/pool", json={"paths": batch + [str(keys / "key4.token")]})
+    assert r.status_code == 400 and (await api.get("/api/v1/agent-keys")).json()["candidates"] == batch
+    pooled = (await api.post("/api/v1/agent-keys/pool", json={"paths": batch + batch})).json()
+    assert [k["script"] for k in pooled["keys"]] == settings.agent_key_files + batch
+    assert pooled["active"] == st["active"] and target.read_text() == "quota-hand"
+    assert not any(k["failed"] or k["chosen"] for k in pooled["keys"])
+    assert not (fake_env / "key_switch.log").exists()
     # a refused file stays in the pool as failed; a good one is put in use
     r = await api.post("/api/v1/agent-keys/add", json={"path": str(keys / "key2.token")})
     assert r.status_code == 400 and r.json()["error"]["code"] == "KEY_SWITCH_FAILED" and "revoked-2" not in r.text
@@ -895,6 +903,27 @@ async def test_key_files_selected_in_the_app_join_the_pool_and_a_working_key_is_
     st = (await api.post("/api/v1/agent-keys/remove", json={"index": 3})).json()
     assert [k["label"] for k in st["keys"]] == ["API key 1 (key1.token)", "API key 2 (key2.token)"]
     assert st["candidates"] == [str(keys / "key3.token")]
+    base.configure_key_files(None, None)
+
+
+async def test_pool_first_files_without_a_target(running_app, settings, tmp_path, fake_env):
+    from backend.app.agents import base
+    from conftest import FAKES
+
+    settings.agent_key_switch_command = str(FAKES / "fake-key-switch")
+    paths = [tmp_path / "first.token", tmp_path / "second.token"]
+    for path in paths:
+        path.write_text("spare")
+    h = await running_app(settings)
+    files = list(map(str, paths))
+    st = (await h.api.post("/api/v1/agent-keys/pool", json={"paths": files})).json()
+    assert not any(k["active"] for k in st["keys"])
+    await h.stop()
+    h = await running_app(settings)
+    st = (await h.api.get("/api/v1/agent-keys")).json()
+    assert [k["script"] for k in st["keys"]] == files
+    assert not any(k["active"] for k in st["keys"])
+    assert not (fake_env / "key_switch.log").exists()
     base.configure_key_files(None, None)
 
 

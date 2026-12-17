@@ -20,6 +20,7 @@ export default function AgentDefaultsDialog({ onClose }: { onClose: () => void }
   const [busy, setBusy] = useState(false);
   const [keys, setKeys] = useState<AgentKeys | null>(null);
   const [keyFile, setKeyFile] = useState("");
+  const paths = keyFile.split("\n").map((p) => p.trim()).filter(Boolean);
   const [keyNote, setKeyNote] = useState<string | null>(null);
   const keyAction = (path: string, body?: unknown) => {
     setBusy(true);
@@ -28,7 +29,11 @@ export default function AgentDefaultsDialog({ onClose }: { onClose: () => void }
     return post<AgentKeys>(path, body).then((k) => {
       setKeys(k);
       if (k.checked) setKeyNote(`${k.checked.in_use} works and is in use.${k.checked.refused.length ? ` Refused: ${k.checked.refused.join("; ")}` : ""}`);
-      if (path === "/agent-keys/add") setKeyFile("");
+      if (path === "/agent-keys/add" || path === "/agent-keys/pool") setKeyFile("");
+      if (path === "/agent-keys/pool") {
+        const count = k.keys.length - (keys?.keys.length ?? 0);
+        setKeyNote(count ? `Added ${count} ${count === 1 ? "file" : "files"} to the pool.` : "These files are already in the pool.");
+      }
     }).catch((e) => setErr((e as ApiError).message))
       .finally(() => { setBusy(false); get<AgentKeys>("/agent-keys").then(setKeys).catch(() => undefined); });
   };
@@ -96,8 +101,7 @@ export default function AgentDefaultsDialog({ onClose }: { onClose: () => void }
             <div className="muted small">When the provider rejects a key (authorization, quota, billing, throttling), the server switches to the
               next one by itself{keys.mode === "files" ? <> by running <code>{keys.switch_command}</code> with it{keys.target ? <> (it writes <code>{keys.target}</code>)</> : null}; a key it refuses counts as failed</> : null},
               and runs the turn again if the agent had not started working.{keys.models.length ? <> Only for models starting with {keys.models.map((m) => <code key={m}> {m}</code>)}.</> : null}
-              {" "}A failed key is tried again after {keys.retry_minutes} minutes.{keys.mode === "files" ? <> <b>Use file</b> adds a key
-              file to the pool (kept after a restart); <b>Find a working key</b> checks the key in use and, when it does not work, tries the
+              {" "}A failed key is tried again after {keys.retry_minutes} minutes.{keys.mode === "files" ? <> <b>Find a working key</b> checks the key in use and, when it does not work, tries the
               others in turn until one does.</> : null}</div>
             {keys.active && !keys.keys.some((k) => k.active) && <div className="small" data-testid="agent-key-external">In use: <b>{keys.active}</b></div>}
             {keys.keys.map((k) => (
@@ -115,13 +119,22 @@ export default function AgentDefaultsDialog({ onClose }: { onClose: () => void }
               </div>
             ))}
             {keys.mode === "files" && (
-              <div className="row nowrap small">
-                <input className="mono" list="agent-key-candidates" value={keyFile} onChange={(e) => setKeyFile(e.target.value)}
-                  placeholder="Key file to use, e.g. ~/.config/bedrock-keys/key2.token" aria-label="Key file" data-testid="agent-key-file" />
-                <datalist id="agent-key-candidates">{keys.candidates.map((c) => <option key={c} value={c} />)}</datalist>
-                <button className="btn" disabled={busy || !keyFile.trim()} onClick={() => void keyAction("/agent-keys/add", { path: keyFile.trim() })}
-                  title="Add this file to the key pool and put it in use" data-testid="agent-key-add">Use file</button>
-              </div>
+              <>
+                <label className="small" htmlFor="agent-key-file">Key file paths (one per line). <b>Add to pool</b> saves them without switching keys.</label>
+                {keys.candidates.length > 0 && <select aria-label="Choose a nearby key file" value="" disabled={busy}
+                  onChange={(e) => setKeyFile([...paths, e.target.value].join("\n"))}>
+                  <option value="" disabled>Choose a nearby key file…</option>
+                  {keys.candidates.map((c) => <option key={c} value={c} disabled={paths.includes(c)}>{c}</option>)}
+                </select>}
+                <textarea className="mono" rows={3} id="agent-key-file" value={keyFile} disabled={busy} onChange={(e) => setKeyFile(e.target.value)}
+                  placeholder="~/.config/bedrock-keys/key2.token" data-testid="agent-key-file" />
+                <div className="row small">
+                  <button className="btn" disabled={busy || !paths.length} onClick={() => void keyAction("/agent-keys/pool", { paths })}
+                    data-testid="agent-key-pool">Add to pool</button>
+                  <button className="btn" disabled={busy || paths.length !== 1} onClick={() => void keyAction("/agent-keys/add", { path: paths[0] })}
+                    title="Add one file to the key pool and put it in use" data-testid="agent-key-add">Use file</button>
+                </div>
+              </>
             )}
             {keyNote && <div className="small" data-testid="agent-key-note">{keyNote}</div>}
             <div className="row"><span className="spacer" />

@@ -7453,6 +7453,8 @@ test("Account menu: API key files — select a file for the pool, find a working
           "API key 1 (key1.token)", ["/keys/key3.token"], { in_use: "API key 1 (key1.token)", refused: ["API key 2 (key2.token): HTTP 403"] });
       } else if (p === "/agent-keys/remove") {
         current = status([key(1, "key1.token", { active: true })], "API key 1 (key1.token)", ["/keys/key2.token", "/keys/key3.token"]);
+      } else if (p === "/agent-keys/pool") {
+        current = status([...current.keys, key(2, "key2.token"), key(3, "key3.token")], current.active, []);
       }
     }
     await route.fulfill({ json: current });
@@ -7475,10 +7477,17 @@ test("Account menu: API key files — select a file for the pool, find a working
   await expect(box.getByTestId("agent-key-1")).toContainText("in use");
   await box.getByTestId("agent-key-remove-2").click();
   await expect(box.getByTestId("agent-key-2")).toHaveCount(0);
+  await box.getByTestId("agent-key-file").fill("/keys/key2.token\n\n /keys/key3.token ");
+  await expect(box.getByTestId("agent-key-add")).toBeDisabled();
+  await box.getByTestId("agent-key-pool").click();
+  await expect(box.getByTestId("agent-key-note")).toContainText("Added 2 files");
+  await expect(box.getByTestId("agent-key-1")).toContainText("in use");
+  await expect(box.getByTestId("agent-key-3")).toContainText("added here");
   expect(posted).toEqual([
     { path: "/agent-keys/add", body: { path: "/keys/key2.token" } },
     { path: "/agent-keys/check", body: {} },
     { path: "/agent-keys/remove", body: { index: 2 } },
+    { path: "/agent-keys/pool", body: { paths: ["/keys/key2.token", "/keys/key3.token"] } },
   ]);
 });
 

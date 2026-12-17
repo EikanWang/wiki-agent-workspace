@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
@@ -290,8 +290,47 @@ async def reset_agent_keys(ctx: AppContext = Depends(require_auth_mutating)):
     return key_status()
 
 
+KeyFilePath = Annotated[str, Field(min_length=1, max_length=4096)]
+
+
 class AgentKeyFileIn(BaseModel):
-    path: str = Field(..., min_length=1, max_length=4096)
+    path: KeyFilePath
+
+
+class AgentKeyPoolIn(BaseModel):
+    paths: list[KeyFilePath] = Field(min_length=1, max_length=100)
+
+
+def _pool_key_files(ctx: AppContext, paths: list[str]) -> list[str]:
+    from .agents import base
+    from .kv import kv_put
+
+    if base.key_mode() != "files":
+        raise bad_request("key files need [agents] key_switch_command in the configuration", "KEY_FILES_UNSUPPORTED")
+    checked = []
+    for i, raw in enumerate(paths, 1):
+        path, why = base.check_key_file(raw)
+        if path is None:
+            raise bad_request(f"File {i}: {why or 'not a key file'}", "KEY_FILE_INVALID")
+        checked.append(path)
+    existing = base.key_status_files()
+    new = [p for p in dict.fromkeys(checked) if p not in existing]
+    if new:
+        if len(existing) + len(new) > 100:
+            raise bad_request("The pool can hold up to 100 API keys", "KEY_POOL_FULL")
+        added = base.added_key_files() + new
+        kv_put(ctx, "agent_key_files", added)
+        base.set_added_key_files(added)
+    return checked
+
+
+@router.post("/agent-keys/pool")
+async def pool_agent_key_files(body: AgentKeyPoolIn, ctx: AppContext = Depends(require_auth_mutating)):
+    """Save the whole batch without invoking the switch command."""
+    from .agents.base import key_status
+
+    _pool_key_files(ctx, body.paths)
+    return key_status()
 
 
 @router.post("/agent-keys/add")
@@ -299,16 +338,8 @@ async def add_agent_key_file(body: AgentKeyFileIn, ctx: AppContext = Depends(req
     """A key file the user selected: added to the pool (kept across restarts, after the configured key_files) and put
     in use through the switch command. Refused, it stays in the pool as failed (the next switches try it again)."""
     from .agents import base
-    from .kv import kv_put
 
-    if base.key_mode() != "files":
-        raise bad_request("key files need [agents] key_switch_command in the configuration", "KEY_FILES_UNSUPPORTED")
-    path, why = base.check_key_file(body.path)
-    if path is None:
-        raise bad_request(why or "not a key file", "KEY_FILE_INVALID")
-    if path not in base.key_status_files():
-        base.set_added_key_files(base.added_key_files() + [path])
-        kv_put(ctx, "agent_key_files", base.added_key_files())
+    path, = _pool_key_files(ctx, [body.path])
     why = await base.use_key(base.key_status_files().index(path) + 1)
     if why:
         raise bad_request(f"{base.key_label(path)} was added but could not be put in use: {why}", "KEY_SWITCH_FAILED")

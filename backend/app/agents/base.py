@@ -265,7 +265,8 @@ def set_added_key_files(files: list[str]) -> None:
     if _manual_key not in _key_files:
         _manual_key = None
     if _active_file not in _key_files:
-        _active_file = _key_files[0] if _key_files else None
+        # Adding a spare (even the first one) does not run the switch command.
+        _active_file = EXTERNAL_KEY if _key_files else None
 
 
 def added_key_files() -> list[str]:
@@ -383,6 +384,8 @@ def key_label(key: str | None) -> str:
     if not key:
         return "no key"
     if key == EXTERNAL_KEY:
+        if not _key_target:
+            return "current key (no pool file selected)"
         return f"the key in {Path(_key_target or '').name} (not one of the key files)"
     keys = _keys()
     n = keys.index(key) + 1 if key in keys else 0
