@@ -373,8 +373,11 @@ class JobManager:
             if await self._switch_key(job_id, used_key, mode, exc.code, exc.message, worked=False,
                                       model=model, adapter=adapter, root=root, remote=remote is not None):
                 return await self._run_locked(job_id)
-            self._finish(job_id, "failed", exc.code, exc.message, "")
-            self._emit(job_id, "failed", {"status": "failed", "code": exc.code, "message": _ANSI.sub("", exc.message), "thread_id": thread_id})
+            msg = exc.message
+            if (note := self._key_notes.pop(job_id, None)):
+                msg = f"{msg}\n\n{note}"
+            self._finish(job_id, "failed", exc.code, msg, "")
+            self._emit(job_id, "failed", {"status": "failed", "code": exc.code, "message": _ANSI.sub("", msg), "thread_id": thread_id})
             return
 
         self._handles[job_id] = handle
@@ -620,11 +623,14 @@ class JobManager:
                 model = None
         if not agents_base.key_applies(model):
             return False
-        if kmode == "files":
+        if kmode == "files" and agents_base.auto_switch():
             self._emit(job_id, "notice", {"message": f"{agents_base.key_label(used)} cannot run agents: switching to the next API key"})
         switched = await agents_base.switch_key(used, message or code or "")
         if switched is None:
-            if len(agents_base.key_status()["keys"]) > 1 or kmode == "files":
+            if not agents_base.auto_switch():
+                self._key_notes[job_id] = ("Automatic switching is off. Choose another API key in the account menu → "
+                                           "Default agent and model… → API keys.")
+            elif len(agents_base.key_status()["keys"]) > 1 or kmode == "files":
                 self._key_notes[job_id] = ("No other API key is usable now (each failed recently or was refused); a failed key is "
                                            f"tried again {agents_base.KEY_RETRY_AFTER / 60:g} minutes after its failure. Add or fix a key, "
                                            "then choose it in the account menu → Default agent and model… → API keys.")

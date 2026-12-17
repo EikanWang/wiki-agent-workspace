@@ -7512,10 +7512,10 @@ test("Account menu: default agent and model for new sessions", async ({ page }) 
 test("Account menu: API key files — select a file for the pool, find a working key, remove an added one", async ({ page }) => {
   const key = (index: number, name: string, extra: Record<string, unknown> = {}) => ({
     index, label: `API key ${index} (${name})`, script: `/keys/${name}`, exists: true, active: false, chosen: false, failed: false,
-    added: index > 1, private: true, retry_in_seconds: null, error: null, ...extra,
+    added: index > 1, private: true, retry_in_seconds: null, error: null, status: "unknown", ...extra,
   });
   const status = (keys: unknown[], active: string, candidates: string[], checked?: unknown) => ({
-    mode: "files", active, retry_minutes: 30, switch_command: "bedrock-token-refresh", target: "/home/u/.config/bedrock.token",
+    mode: "files", active, auto_switch: true, retry_minutes: 30, switch_command: "bedrock-token-refresh", target: "/home/u/.config/bedrock.token",
     models: [], keys, candidates, ...(checked ? { checked } : {}),
   });
   let current = status([key(1, "key1.token", { failed: true, retry_in_seconds: 0, error: "quota" })],
@@ -7526,8 +7526,10 @@ test("Account menu: API key files — select a file for the pool, find a working
     if (req.method() === "POST") {
       const p = new URL(req.url()).pathname.replace("/api/v1", "");
       posted.push({ path: p, body: req.postDataJSON() });
-      if (p === "/agent-keys/add") {
-        current = status([key(1, "key1.token", { failed: true, retry_in_seconds: 60, error: "quota" }), key(2, "key2.token", { active: true, chosen: true, private: false })],
+      if (p === "/agent-keys/auto-switch") {
+        current.auto_switch = req.postDataJSON().on;
+      } else if (p === "/agent-keys/add") {
+        current = status([key(1, "key1.token", { failed: true, retry_in_seconds: 60, error: "quota" }), key(2, "key2.token", { status: "accepted", active: true, chosen: true, private: false })],
           "API key 2 (key2.token)", ["/keys/key3.token"]);
       } else if (p === "/agent-keys/check") {
         current = status([key(1, "key1.token", { active: true }), key(2, "key2.token", { failed: true, retry_in_seconds: 1800, error: "HTTP 403" })],
@@ -7545,11 +7547,20 @@ test("Account menu: API key files — select a file for the pool, find a working
   await page.getByTestId("agent-defaults").click();
   const box = page.getByTestId("agent-defaults-dialog").getByTestId("agent-keys");
   await expect(box.getByTestId("agent-key-external")).toContainText("not one of the key files");
-  await expect(box.getByTestId("agent-key-1")).toContainText("failed · retried in 1 min");
+  await expect(box.getByTestId("agent-key-1")).toContainText("failed · eligible in 1 min");
+  const auto = box.getByTestId("agent-key-auto");
+  await expect(auto).toBeChecked();
+  await auto.click();
+  await expect(auto).not.toBeChecked();
+  await expect(box.getByTestId("agent-key-1")).not.toContainText("eligible");
+  await auto.click();
+  await expect(auto).toBeChecked();
+  await expect(box.getByTestId("agent-key-1")).toContainText("eligible");
   await expect(box.getByTestId("agent-key-add")).toBeDisabled();
   await box.getByTestId("agent-key-file").fill("/keys/key2.token");
   await box.getByTestId("agent-key-add").click();
   await expect(box.getByTestId("agent-key-2")).toContainText("in use (chosen)");
+  await expect(box.getByTestId("agent-key-2")).toContainText("switch accepted");
   await expect(box.getByTestId("agent-key-2")).toContainText("added here");
   await expect(box.getByTestId("agent-key-2")).toContainText("readable by others");
   await expect(box.getByTestId("agent-key-file")).toHaveValue("");
@@ -7564,7 +7575,10 @@ test("Account menu: API key files — select a file for the pool, find a working
   await expect(box.getByTestId("agent-key-note")).toContainText("Added 2 files");
   await expect(box.getByTestId("agent-key-1")).toContainText("in use");
   await expect(box.getByTestId("agent-key-3")).toContainText("added here");
+  await expect(box.getByTestId("agent-key-3")).toContainText("status unknown");
   expect(posted).toEqual([
+    { path: "/agent-keys/auto-switch", body: { on: false } },
+    { path: "/agent-keys/auto-switch", body: { on: true } },
     { path: "/agent-keys/add", body: { path: "/keys/key2.token" } },
     { path: "/agent-keys/check", body: {} },
     { path: "/agent-keys/remove", body: { index: 2 } },

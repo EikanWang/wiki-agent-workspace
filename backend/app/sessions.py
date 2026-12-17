@@ -270,6 +270,20 @@ def get_agent_keys(ctx: AppContext = Depends(require_auth)):
     return key_status()
 
 
+class AgentKeyAutoSwitchIn(BaseModel):
+    on: bool = Field(strict=True)
+
+
+@router.post("/agent-keys/auto-switch")
+async def set_agent_key_auto_switch(body: AgentKeyAutoSwitchIn, ctx: AppContext = Depends(require_auth_mutating)):
+    from .agents import base
+    from .kv import kv_put
+
+    kv_put(ctx, "agent_key_auto_switch", body.on)
+    base.set_auto_switch(body.on)
+    return base.key_status()
+
+
 @router.post("/agent-keys/use")
 async def use_agent_key(body: AgentKeyIn, ctx: AppContext = Depends(require_auth_mutating)):
     from .agents.base import key_status, use_key

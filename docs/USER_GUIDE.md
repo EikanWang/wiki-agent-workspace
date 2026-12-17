@@ -2885,7 +2885,18 @@ When no other key is usable, the turn fails and says so (no endless retries). Se
 Account menu → **Default agent and model…** → **API keys** shows each key (its file's name, never its value), the
 one in use and the failed ones with their error (and *readable by others* for a key file that is not 0600); **Use**
 puts a key in use by hand (for key files: runs the switch command, and shows its error if it refuses), **Reset**
-forgets the failures and goes back to key 1. It works while no agent can run. With key files, also:
+clears the results and goes back to key 1. It works while no agent can run.
+
+**Switch automatically when a key fails** is on by default. Changes take effect immediately and survive restarts.
+Turn it off to keep the current key after a provider rejection. The turn fails without an automatic retry. You can
+still switch manually, including with **Find a working key**.
+
+Each file shows the last result since startup or reset. *Switch accepted* means the switch command accepted that
+file. A provider rejection or unsuccessful switch marks it *failed*. After the retry delay, *last attempt failed*
+remains visible until a new result. *Status unknown* means there is no recorded result, even if the file is in use.
+Opening the dialog and adding files to the pool do not run the switch command.
+
+With key files, also:
 
 - **Add to pool** — paste one or more full server paths, one per line, or choose nearby files from the list.
   The files join the pool in order after the configured `key_files`, ready for automatic failover. This saves them

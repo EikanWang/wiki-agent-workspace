@@ -199,12 +199,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     primary = reg.primary
     ctx.documents, ctx.locks, ctx.watcher = primary.docs, primary.locks, primary.watcher
     ctx.workspace_id, ctx.workspace_root = primary.id, primary.root
-    from .agents.base import configure_env_script, configure_key_files, set_added_key_files
+    from .agents.base import configure_env_script, configure_key_files, set_added_key_files, set_auto_switch
     from .kv import kv_get
 
     configure_env_script(settings.agent_env_script, settings.agent_key_retry_minutes)
     configure_key_files(settings.agent_key_files, settings.agent_key_switch_command, settings.agent_key_target,
                         settings.agent_key_models)
+    set_auto_switch(kv_get(ctx, "agent_key_auto_switch", True) is not False)
     if settings.agent_key_switch_command:
         set_added_key_files(kv_get(ctx, "agent_key_files", []) or [])
     ctx.providers = ProviderRegistry(settings)

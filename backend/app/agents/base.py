@@ -212,6 +212,8 @@ EXTERNAL_KEY = "<external>"      # the target holds a key that is none of the ke
 # a key that could not run an agent is skipped for this long ([agents] key_retry_minutes)
 KEY_RETRY_AFTER = 1800.0
 _key_failed: dict[str, tuple[float, str]] = {}  # key -> (time.monotonic() it failed, why)
+_file_result: dict[str, str] = {}  # last observed result, independent of the retry timer
+_auto_switch = True
 _manual_key: str | None = None  # the key the user chose in the app (use_key), preferred while it works
 # provider errors that say the key itself cannot run agents (auth, quota, billing, throttling); with
 # PROVIDER_AUTH_REQUIRED. Bedrock's wording among them ("not authorized to perform", "explicit deny", quota).
@@ -221,6 +223,15 @@ _KEY_FAILURE = re.compile(
     r"|expired ?token|token (has )?expired|security token|invalid.?api.?key|incorrect api key|invalid_x?_?api_key",
     re.I)
 _SECRETISH = re.compile(r"[A-Za-z0-9+/=_.-]{32,}")
+
+
+def auto_switch() -> bool:
+    return _auto_switch
+
+
+def set_auto_switch(on: bool) -> None:
+    global _auto_switch
+    _auto_switch = on
 
 
 def configure_env_script(path: str | list[str] | None, retry_minutes: float | None = None) -> None:
@@ -242,6 +253,8 @@ def configure_key_files(files: list[str] | None, command: str | None, target: st
     """[agents] key_files / key_switch_command / key_target / key_models (see the comment above)."""
     global _key_files, _config_key_files, _added_key_files, _switch_command, _key_target, _key_models, _active_file
     global _key_failed, _manual_key, _switch_lock
+    _file_result.clear()
+    set_auto_switch(True)
     _config_key_files = list(dict.fromkeys(str(Path(p).expanduser()) for p in (files or []) if p))
     _added_key_files = []
     _key_files = list(_config_key_files)
@@ -260,6 +273,8 @@ def set_added_key_files(files: list[str]) -> None:
     _added_key_files = [f for f in dict.fromkeys(str(Path(p).expanduser()) for p in files if isinstance(p, str) and p)
                         if f not in _config_key_files]
     _key_files = _config_key_files + _added_key_files
+    for k in _file_result.keys() - set(_key_files):
+        del _file_result[k]
     for k in [k for k in _key_failed if k not in _key_files and k != EXTERNAL_KEY]:
         del _key_failed[k]
     if _manual_key not in _key_files:
@@ -336,6 +351,8 @@ def _preferred() -> str | None:
     when every one has, the one that failed longest ago (they are tried in turn)."""
     keys = _keys()
     _expire_failures()
+    if not _auto_switch:
+        return _env_script
     ok = [k for k in keys if k not in _key_failed]
     if _manual_key in ok:
         ok.insert(0, _manual_key)
@@ -446,8 +463,11 @@ async def _activate(key_file: str) -> tuple[bool, str]:
     ok, why = await _run_switch(key_file)
     if ok:
         _active_file = key_file
+        _file_result[key_file] = "accepted"
+        _key_failed.pop(key_file, None)
         log.warning("agent API key switched to %s", key_label(key_file))
     else:
+        _file_result[key_file] = "failed"
         _key_failed[key_file] = (time.monotonic(), f"refused by {Path(_switch_command[0]).name if _switch_command else 'the switch'}: {why}")
         log.warning("switching the agent API key to %s failed: %s", key_label(key_file), why)
     return ok, why
@@ -471,6 +491,8 @@ async def switch_key(used: str | None, reason: str) -> tuple[str, str] | None:
         if used not in _env_scripts:
             return None
         _key_failed[used] = (time.monotonic(), _clean(reason))
+        if not _auto_switch:
+            return None
         new = _pick_env_script()
         if new is None or new == used or new in _key_failed:
             log.warning("agent key %s failed and no other key is usable now", key_label(used))
@@ -480,11 +502,14 @@ async def switch_key(used: str | None, reason: str) -> tuple[str, str] | None:
     async with _lock():  # turns failing together switch once
         _expire_failures()
         cur = active_key()
+        if used in _key_files:
+            _file_result[used] = "failed"
+            _key_failed[used] = (time.monotonic(), _clean(reason))
+        if not _auto_switch:
+            return None
         if cur != used and cur is not None and cur not in _key_failed:
             return key_label(used), key_label(cur)  # another turn switched already
-        if used in _key_files:
-            _key_failed[used] = (time.monotonic(), _clean(reason))
-        while True:
+        while _auto_switch:
             cand = [f for f in _key_files if f not in _key_failed and f != used]
             if _manual_key in cand:
                 cand.insert(0, _manual_key)
@@ -497,9 +522,12 @@ async def switch_key(used: str | None, reason: str) -> tuple[str, str] | None:
 
 async def reset_keys() -> str | None:
     """Forget every failure and the user's choice: back to the first key. Returns why switching to it failed."""
-    global _manual_key
+    global _manual_key, _env_script
     _key_failed.clear()
+    _file_result.clear()
     _manual_key = None
+    if key_mode() == "scripts":
+        _env_script = _env_scripts[0]
     if key_mode() == "files" and _key_files and active_key() != _key_files[0]:
         async with _lock():
             ok, why = await _activate(_key_files[0])
@@ -511,7 +539,7 @@ async def reset_keys() -> str | None:
 async def use_key(index: int) -> str | None:
     """The user chose key `index` (1-based) in the app: it is used (and its failure forgotten) until it fails again or
     the keys are reset. Returns why it could not be used."""
-    global _manual_key
+    global _manual_key, _env_script
     keys = _keys()
     if not 1 <= index <= len(keys):
         return f"there is no API key {index}"
@@ -523,6 +551,8 @@ async def use_key(index: int) -> str | None:
         if not ok:
             return why
     _manual_key = key
+    if key_mode() == "scripts":
+        _env_script = key
     _pick_env_script()
     return None
 
@@ -547,7 +577,6 @@ async def find_working_key() -> tuple[str | None, list[str]]:
         for k in order:
             ok, why = await _activate(k)
             if ok:
-                _key_failed.pop(k, None)
                 return key_label(k), errors
             errors.append(f"{key_label(k)}: {why}")
     return None, errors or ["the pool has no key files: add one"]
@@ -569,6 +598,7 @@ def key_status() -> dict[str, Any]:
 
     return {
         "mode": mode,
+        "auto_switch": _auto_switch,
         "active": key_label(active) if active else None,
         "retry_minutes": KEY_RETRY_AFTER / 60,
         "switch_command": Path(_switch_command[0]).name if _switch_command and mode == "files" else None,
@@ -577,6 +607,7 @@ def key_status() -> dict[str, Any]:
         "keys": [{"index": i + 1, "label": key_label(k), "script": k, "exists": os.path.isfile(k), "active": k == active,
                   "chosen": k == _manual_key, "failed": k in _key_failed, "added": k in _added_key_files,
                   "private": private(k) if mode == "files" else True,
+                  "status": _file_result.get(k, "unknown") if mode == "files" else None,
                   "retry_in_seconds": max(0, int(KEY_RETRY_AFTER - (now - _key_failed[k][0]))) if k in _key_failed else None,
                   "error": _key_failed[k][1] if k in _key_failed else None}
                  for i, k in enumerate(keys)],

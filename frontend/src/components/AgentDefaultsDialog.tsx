@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 import { ApiError, ModelList, get, post, put, variantsFor } from "../api";
 import { forgetModelLists } from "./ModelChoice";
 
-interface AgentKey { index: number; label: string; script: string; exists: boolean; active: boolean; chosen: boolean; failed: boolean; added: boolean; private: boolean; retry_in_seconds: number | null; error: string | null }
-interface AgentKeys { mode: "files" | "scripts" | null; active: string | null; retry_minutes: number; switch_command: string | null; target: string | null; models: string[]; keys: AgentKey[]; candidates: string[]; checked?: { in_use: string; refused: string[] } }
+interface AgentKey { index: number; label: string; script: string; exists: boolean; active: boolean; chosen: boolean; failed: boolean; status: "unknown" | "accepted" | "failed" | null; added: boolean; private: boolean; retry_in_seconds: number | null; error: string | null }
+interface AgentKeys { mode: "files" | "scripts" | null; auto_switch: boolean; active: string | null; retry_minutes: number; switch_command: string | null; target: string | null; models: string[]; keys: AgentKey[]; candidates: string[]; checked?: { in_use: string; refused: string[] } }
 
 interface Defaults { provider: string | null; model: string | null; variant: string | null; effective_provider: string | null; configured_provider: string | null }
 
@@ -34,8 +34,10 @@ export default function AgentDefaultsDialog({ onClose }: { onClose: () => void }
         const count = k.keys.length - (keys?.keys.length ?? 0);
         setKeyNote(count ? `Added ${count} ${count === 1 ? "file" : "files"} to the pool.` : "These files are already in the pool.");
       }
-    }).catch((e) => setErr((e as ApiError).message))
-      .finally(() => { setBusy(false); get<AgentKeys>("/agent-keys").then(setKeys).catch(() => undefined); });
+    }).catch((e) => {
+      setErr((e as ApiError).message);
+      return get<AgentKeys>("/agent-keys").then(setKeys).catch(() => undefined);
+    }).finally(() => setBusy(false));
   };
   useEffect(() => {
     get<AgentKeys>("/agent-keys").then(setKeys).catch(() => undefined);
@@ -98,10 +100,13 @@ export default function AgentDefaultsDialog({ onClose }: { onClose: () => void }
         {keys && keys.mode && (
           <div className="dev-field" data-testid="agent-keys">
             <span className="label">API keys (<code>{keys.mode === "files" ? "[agents] key_files" : "[agents] env_script"}</code>)</span>
-            <div className="muted small">When the provider rejects a key (authorization, quota, billing, throttling), the server switches to the
+            <label className="small key-auto"><input type="checkbox" checked={keys.auto_switch} disabled={busy} data-testid="agent-key-auto"
+              onChange={(e) => void keyAction("/agent-keys/auto-switch", { on: e.target.checked })} /> Switch automatically when a key fails</label>
+            <div className="muted small">{keys.auto_switch ? <>When the provider rejects a key (authorization, quota, billing, throttling), the server switches to the
               next one by itself{keys.mode === "files" ? <> by running <code>{keys.switch_command}</code> with it{keys.target ? <> (it writes <code>{keys.target}</code>)</> : null}; a key it refuses counts as failed</> : null},
               and runs the turn again if the agent had not started working.{keys.models.length ? <> Only for models starting with {keys.models.map((m) => <code key={m}> {m}</code>)}.</> : null}
-              {" "}A failed key is tried again after {keys.retry_minutes} minutes.{keys.mode === "files" ? <> <b>Find a working key</b> checks the key in use and, when it does not work, tries the
+              {" "}A failed key is eligible again after {keys.retry_minutes} minutes.</> : "A failed turn keeps the current key. You can still switch manually."}
+              {keys.mode === "files" ? <> Status shows the last switch result or provider rejection. <b>Find a working key</b> checks the key in use and, when it does not work, tries the
               others in turn until one does.</> : null}</div>
             {keys.active && !keys.keys.some((k) => k.active) && <div className="small" data-testid="agent-key-external">In use: <b>{keys.active}</b></div>}
             {keys.keys.map((k) => (
@@ -109,7 +114,8 @@ export default function AgentDefaultsDialog({ onClose }: { onClose: () => void }
                 <span className="mono" title={k.script}>{k.label}</span>
                 {k.active && <b>in use{k.chosen ? " (chosen)" : ""}</b>}
                 {!k.exists && <span className="error-text">file missing</span>}
-                {k.failed && <span className="error-text" title={k.error ?? ""}>failed · retried in {Math.max(1, Math.ceil((k.retry_in_seconds ?? 0) / 60))} min</span>}
+                {k.exists && !k.failed && keys.mode === "files" && <span className="muted">{k.status === "accepted" ? "switch accepted" : k.status === "failed" ? "last attempt failed" : "status unknown"}</span>}
+                {k.failed && <span className="error-text" title={k.error ?? ""}>failed{keys.auto_switch && <> · eligible in {Math.max(1, Math.ceil((k.retry_in_seconds ?? 0) / 60))} min</>}</span>}
                 {k.exists && !k.private && <span className="error-text" title={`chmod 600 ${k.script}`}>readable by others</span>}
                 {k.added && <span className="muted">added here</span>}
                 <span className="spacer" />

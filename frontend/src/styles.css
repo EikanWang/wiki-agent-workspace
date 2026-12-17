@@ -1066,6 +1066,7 @@ input.grow { flex: 1; min-width: 0; }
 .dev-field.grow { flex: 1; }
 .dev-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .modal .dev-field input { flex: none; width: 100%; }
+.modal .dev-field .key-auto input { width: auto; vertical-align: middle; }
 .modal .row.nowrap input { flex: 1; width: auto; }
 .dev-setup .link-btn { align-self: flex-start; }
 .dev-file { display: flex; gap: 6px; align-items: center; }

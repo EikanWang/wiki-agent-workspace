@@ -766,6 +766,13 @@ async def test_a_rejected_api_key_switches_to_the_next_one_and_the_turn_runs_aga
     ev = await api.wait_job(r.json()["job_id"])
     assert ev[-1]["type"] == "failed" and "No other API key is usable now" in ev[-1]["payload"]["message"]
     assert (fake_env / "opencode_tokens.log").read_text().split()[3:] == ["revoked-1", "revoked-2", "revoked-3"]
+    await api.post("/api/v1/agent-keys/auto-switch", json={"on": False})
+    await api.post("/api/v1/agent-keys/use", json={"index": 2})
+    assert await base.switch_key(str(k2), "quota") is None
+    assert base.active_key() == str(k2)
+    await api.post("/api/v1/agent-keys/reset")
+    assert base.active_key() == str(k1)
+    await api.post("/api/v1/agent-keys/auto-switch", json={"on": True})
     base.configure_env_script(None)
 
 
@@ -791,6 +798,7 @@ async def test_key_files_switch_through_the_switch_command_and_a_refused_key_is_
     api = h.api
     st = (await api.get("/api/v1/agent-keys")).json()
     assert st["mode"] == "files" and st["active"] == "API key 1 (key1.token)" and st["switch_command"] == "fake-key-switch"
+    assert st["auto_switch"] and all(k["status"] == "unknown" for k in st["keys"])
     doc = await api.open_doc()
     a = anchor_for(doc["text"], "TorchDynamo")
     r = await api.post(f"/api/v1/documents/{doc['document_id']}/threads", json={**a, "version_sha256": doc["sha256"], "question": "q"})
@@ -803,6 +811,7 @@ async def test_key_files_switch_through_the_switch_command_and_a_refused_key_is_
     assert target.read_text() == "good-3"
     st = (await api.get("/api/v1/agent-keys")).json()
     assert st["active"] == "API key 3 (key3.token)" and [k["failed"] for k in st["keys"]] == [True, True, False]
+    assert [k["status"] for k in st["keys"]] == ["failed", "failed", "accepted"]
     assert "quota exceeded" in st["keys"][0]["error"]
     assert "refused by fake-key-switch" in st["keys"][1]["error"] and "HTTP 403" in st["keys"][1]["error"]
     body = json.dumps(st) + json.dumps(ev)
@@ -867,6 +876,15 @@ async def test_key_files_selected_in_the_app_join_the_pool_and_a_working_key_is_
     assert [k["script"] for k in pooled["keys"]] == settings.agent_key_files + batch
     assert pooled["active"] == st["active"] and target.read_text() == "quota-hand"
     assert not any(k["failed"] or k["chosen"] for k in pooled["keys"])
+    assert all(k["status"] == "unknown" for k in pooled["keys"])
+    st = (await api.post("/api/v1/agent-keys/auto-switch", json={"on": False})).json()
+    assert st["auto_switch"] is False
+    doc = await api.open_doc()
+    a = anchor_for(doc["text"], "TorchDynamo")
+    r = await api.post(f"/api/v1/documents/{doc['document_id']}/threads", json={**a, "version_sha256": doc["sha256"], "question": "q"})
+    ev = await api.wait_job(r.json()["job_id"])
+    assert ev[-1]["type"] == "failed" and "Automatic switching is off" in ev[-1]["payload"]["message"]
+    assert target.read_text() == "quota-hand"
     assert not (fake_env / "key_switch.log").exists()
     # a refused file stays in the pool as failed; a good one is put in use
     r = await api.post("/api/v1/agent-keys/add", json={"path": str(keys / "key2.token")})
@@ -891,7 +909,9 @@ async def test_key_files_selected_in_the_app_join_the_pool_and_a_working_key_is_
     # a failure is forgotten once key_retry_minutes passed (the key is tried by the next switch again)
     for k, (at, why) in list(base._key_failed.items()):
         base._key_failed[k] = (at - base.KEY_RETRY_AFTER, why)
-    assert not any(k["failed"] for k in (await api.get("/api/v1/agent-keys")).json()["keys"])
+    st = (await api.get("/api/v1/agent-keys")).json()
+    assert not any(k["failed"] for k in st["keys"])
+    assert [k["status"] for k in st["keys"]] == ["failed", "accepted", "failed"]
     # the added files are kept after a restart; only they can be removed
     await h.stop()
     h = await running_app(settings)
@@ -899,6 +919,8 @@ async def test_key_files_selected_in_the_app_join_the_pool_and_a_working_key_is_
     st = (await api.get("/api/v1/agent-keys")).json()
     assert [k["label"] for k in st["keys"]] == ["API key 1 (key1.token)", "API key 2 (key2.token)", "API key 3 (key3.token)"]
     assert st["active"] == "API key 2 (key2.token)"
+    assert st["auto_switch"] is False and all(k["status"] == "unknown" for k in st["keys"])
+    assert (await api.post("/api/v1/agent-keys/auto-switch", json={"on": True})).json()["auto_switch"]
     assert (await api.post("/api/v1/agent-keys/remove", json={"index": 1})).status_code == 400
     st = (await api.post("/api/v1/agent-keys/remove", json={"index": 3})).json()
     assert [k["label"] for k in st["keys"]] == ["API key 1 (key1.token)", "API key 2 (key2.token)"]
