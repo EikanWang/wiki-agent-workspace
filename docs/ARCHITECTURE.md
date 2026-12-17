@@ -255,6 +255,11 @@ backend/app/
                    independent drivers and restart reconciliation), force_runner.py (workspace and normal Studio
                    launches), force_insights.py (history and project guidance). An assignment is linked to its run
                    in the run_meta transaction. A mission stores a snapshot independent of the editable catalog.
+  improve.py       Validate & Improve (/improve): improve_targets.py connects project workflows, Task Forces and
+                   versioned workflows to the same case library and improvement loop. improve_store.py persists
+                   discussions, cases, sessions, results and candidate definitions. improve_agent.py builds the CLI
+                   requests; improve_eval.py checks acceptance criteria. improve_sessions.py drives baseline runs,
+                   improvement rounds, final checks and scheduling. Applying a candidate is a separate user action.
   agent_systems.py Agent systems: teams of agents designed in the UI (roles, instructions, provider / model, skills,
                    machine, web search / read only / approval) linked by delegate / handoff / review; a node can be a
                    module (type "module", system_id of another saved system, optional max_turns) that works as one

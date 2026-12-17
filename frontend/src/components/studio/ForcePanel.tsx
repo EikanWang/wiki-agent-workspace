@@ -17,13 +17,15 @@ import { ForceDesigner } from "./ForceDesigner";
 import { ForceIdeas } from "./ForceIdeas";
 import { ForceBoard } from "./ForceBoard";
 import { ForceInsights } from "./ForceInsights";
+import { ForceValidate } from "./ForceValidate";
 import "./ForcePanel.css";
 
-type Tab = "design" | "board" | "insights";
+type Tab = "design" | "board" | "insights" | "validate";
 const TABS: { id: Tab; label: string; hint: string }[] = [
   { id: "design", label: "Designer", hint: "Build a team, discuss an idea or launch a mission" },
   { id: "board", label: "Board", hint: "Missions, their tasks and what each worker did" },
   { id: "insights", label: "Insights", hint: "How missions and workers went over time" },
+  { id: "validate", label: "Validate", hint: "Check a task force against real cases and let an agent fix the gaps in a candidate copy" },
 ];
 const POLL_MS = 2000;
 type Problem = { text: string; retry?: () => void; retryLabel?: string } | null;
@@ -264,6 +266,9 @@ export function ForcePanel({ store, project, shown, revisions, onChanged, onOpen
   const insightsActive = shown && tab === "insights";
   const [insightsSeen, setInsightsSeen] = useState(insightsActive);
   useEffect(() => { if (insightsActive) setInsightsSeen(true); }, [insightsActive]);
+  const validateActive = shown && tab === "validate";
+  const [validateSeen, setValidateSeen] = useState(validateActive);
+  useEffect(() => { if (validateActive) setValidateSeen(true); }, [validateActive]);
   const props: ForceProps | null = catalog && {
     catalog, missions, mission: mission && mission.id === missionId ? mission : null, busy,
     save, launch, openMission, act, openRun: onOpenRun, starter,
@@ -312,6 +317,8 @@ export function ForcePanel({ store, project, shown, revisions, onChanged, onOpen
         <div id="as-force-pane-insights" role="tabpanel" aria-labelledby="as-force-tab-insights" className="as-forces-pane" hidden={tab !== "insights"}>
           {/* kept once opened (its own edits survive); it reads afresh each time it becomes active */}
           {insightsSeen && <ForceInsights base={`/studio${base}`} openMission={openMission} active={insightsActive} />}</div>
+        <div id="as-force-pane-validate" role="tabpanel" aria-labelledby="as-force-tab-validate" className="as-forces-pane" hidden={tab !== "validate"}>
+          {validateSeen && <ForceValidate store={store} project={project} forces={props.catalog.forces} shown={validateActive} onApplied={reloadAll} />}</div>
       </div>}
     </section>
   );

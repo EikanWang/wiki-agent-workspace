@@ -1460,6 +1460,42 @@ doing all of it itself. Tick **delegate before answering** for it when it must a
 - Not for PR reviews, PR Development, Repo Insights or AI Radar, whose answers have their own structure or context (the
   app refuses an agent system there).
 
+### Validate & Improve
+
+Choose **Validate** in the project Designer's side panel, in **Task Forces** (then pick a saved team), or in
+**Workflows** on a saved workflow. Each has its own conversation, case library and improvement history. Check the version
+shown in the panel before starting: the agent works from the saved design. Save any edits you want included.
+
+1. **Discuss a real case.** Choose an agent and describe what happened and what should have happened. For
+   example: “When a customer requested a CSV export and instructions, we assigned only the export. What would
+   catch a missing documentation assignment?” Use **Find gaps** to ask for concrete examples to add to the library.
+   The discussion and improvement steps use your configured agent CLI and can incur provider charges. Only include
+   material you can share with that provider.
+2. **Write the acceptance criteria.** Add an example, adopt a suggestion or import an earlier run or mission by ID.
+   Review the input and expected outcome: a past run may itself have been wrong. Check the output as well as the
+   completion status. Keep an independent example as a **holdout** before you begin. For example, reserve a second
+   request for an export and a migration guide. Keep its details out of your discussion with the agent.
+3. **Evaluate** the current version to establish a baseline. Inspect the result of each criterion. An error means
+   the system could not run or score the case; an unknown verdict means there was insufficient evidence. Neither
+   counts as a pass. Check what the panel says it can execute. Fixture data is synthetic. A Task Force plan check
+   evaluates assignments and dependencies; it cannot establish whether workers would deliver correct work.
+4. **Choose how to improve.** Discuss proposes a change for inspection. Assisted lets you steer between rounds.
+   Autopilot generates revisions and checks the results automatically up to the selected round limit. A round
+   may involve several agent calls and case runs. Start with a small case library and a low limit.
+5. **Compare and apply.** Inspect the proposed changes, cases fixed, regressions and final holdout results. Apply
+   explicitly to update the saved design. If someone changed the design meanwhile, start again from the new version.
+   Keep examples of past failures enabled and rerun them when the design changes. A passing suite covers only the
+   cases and criteria you chose.
+
+**What runs during a check:** Studio workflows run against a temporary store copy. A configured live agent can
+still make billable calls. Task Forces run the manager's planning step only; supplying tasks yourself checks the
+given plan and skips the manager. Versioned workflows use synthetic environments, even with your own inputs.
+Live runs that could publish changes are unavailable here. Check the execution notice for unsupported designs.
+The temporary runs disappear after scoring; their validation results remain in the panel.
+
+Under **History → Scheduled checks**, choose an interval and mode for recurring checks. Scheduled checks can
+use paid models. They leave proposed changes for you to review. Check History for skipped checks and results.
+
 ### Workflows (versioned, durable agent workflows)
 
 Choose **Agent Studio → Workflows** to see your workflows: definitions made of agents, tasks, waits, bounded

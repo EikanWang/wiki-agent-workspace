@@ -18,6 +18,7 @@ import type { DraftInfo, Source } from "./NativeCanvas";
 import { CanvasApiContext } from "./canvasApi";
 import { InvocationTree } from "./Composition";
 import { documentFormats, DocumentSource } from "./DocumentSource";
+import ValidatePanel from "./validate/ValidatePanel";
 
 // --------------------------------------------------------------------------- types
 export interface T {
@@ -705,7 +706,7 @@ interface Loaded { id: string; src: Source; revs: { revision: number; source: st
 /** The inputs of the next run, as far as they were chosen: kept above the tabs (so a tab change keeps them) and tied to
     the viewer who typed them. */
 interface RunDraft { viewer: string; fixture?: string; src: Record<string, string>; typed: Record<string, unknown> }
-const TABS = { design: "Design", json: "JSON", runs: "Runs" } as const;
+const TABS = { design: "Design", json: "JSON", runs: "Runs", validate: "Validate" } as const;
 type Tab = keyof typeof TABS;
 
 export default function NativeWorkflowView({ id, onChanged, onDeleted, leaveRef, shown }: {
@@ -774,6 +775,9 @@ export default function NativeWorkflowView({ id, onChanged, onDeleted, leaveRef,
   const draft = runDraft && runDraft.viewer === viewer ? runDraft : null;
   useDirty("run-inputs", draft && Object.keys(draft.typed).length > 0
     ? { label: "the run inputs typed on the Runs tab", lost: ["viewer", "revision"], discard: () => setRunDraft(null) } : null, guard);
+  const edNow = useRef(ed);
+  edNow.current = ed;
+  const copyMark = () => { const e = edNow.current; return e ? JSON.stringify([e.def, e.layout]) : null; };
   useDirty("canvas", ed?.dirty ? { label: "the graph changes that are neither published nor saved as a draft", lost: ["revision"], save: ed.saveDraft, discard: () => undefined } : null, guard);
 
   if (!loaded || !ed) return <div className="agentsys-view"><div className={msg?.error ? "error-text" : "muted"} style={{ padding: 12 }} data-testid="wf-msg" role="status">{msg?.text ?? "Loading…"}</div></div>;
@@ -884,6 +888,28 @@ export default function NativeWorkflowView({ id, onChanged, onDeleted, leaveRef,
             <textarea readOnly value={j(def)} spellCheck={false} aria-label="Workflow definition (JSON)" data-testid="wf-json" />
           </div>
         )}
+        {tab === "validate" && <ValidatePanel key={id} target={{ kind: "workflow", workflow: id, name: def.title || def.id }} shown={shown ?? true} test="wf-validate"
+          beforeApply={async () => {
+            // unsaved canvas edits are stored as the draft first, so the server asks before the candidate replaces them
+            const e = edNow.current;
+            if (!e || e.readOnly) return null;
+            if (e.dirty) {
+              const choice = await chooseAction({ title: "Unsaved graph changes",
+                message: `${id} has graph changes that are not saved. Save them as the draft first; applying the candidate then asks before it replaces that draft.`,
+                actions: [{ key: "save", label: "Save draft and continue" }] });
+              if (choice !== "save" || !(await edNow.current!.saveDraft())) return false;
+            }
+            await edNow.current!.settle();
+            return copyMark();
+          }}
+          onApplied={async (a, mark) => {
+            onChanged();
+            try { await edNow.current?.settle(); } catch { /* a failed save reports itself */ }
+            const e = edNow.current;
+            // the applied revision is read in, unless the working copy was edited while the apply ran
+            if (!e || mark === null || (copyMark() === mark && !e.dirty)) void load();
+            else setMsg({ text: `A candidate was applied as ${a.label}; the graph keeps the edits made meanwhile, on the earlier revision.`, error: true });
+          }} />}
         {tab === "runs" && (saved
           ? <NativeRuns wf={id} d={saved} reg={reg} fixtures={fixtures} runs={runs} run={run} setRun={setRun} start={start} viewer={viewer} version={version}
             draft={draft ?? { viewer, src: {}, typed: {} }} setDraft={setRunDraft} onMsg={setMsg} note={ed.edited ? exec.text : null} />

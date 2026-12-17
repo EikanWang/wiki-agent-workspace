@@ -596,7 +596,7 @@ export function subscribeJob(jobId: string, after: number, onEvent: (ev: JobEven
 const globalListeners = new Set<(ev: Record<string, any>) => void>();
 let globalSource: EventSource | null = null;
 const GLOBAL_TYPES = ["github_cache", "file_changed", "tree_changed", "job_event", "terminal_state", "preview_update", "watcher_ready", "workspaces_changed",
-  "review_finished", "commit", "dev_changed", "dev_task", "machine_changed", "machine_job", "recipes_changed", "bench_run", "bench_defs_changed", "message"];
+  "review_finished", "commit", "dev_changed", "dev_task", "machine_changed", "machine_job", "recipes_changed", "bench_run", "bench_defs_changed", "improve.changed", "message"];
 
 export function subscribeGlobal(onEvent: (ev: Record<string, any>) => void): () => void {
   globalListeners.add(onEvent);

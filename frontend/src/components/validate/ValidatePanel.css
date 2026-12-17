@@ -1,0 +1,53 @@
+.vi-panel { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: 6px; padding: 8px; }
+.vi-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.vi-cli { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-inline-start: auto; }
+.vi-note { border-radius: 6px; border: 1px solid var(--border); }
+.vi-candidate { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; }
+.vi-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
+.vi-tabs .btn[aria-selected=true] { border-color: var(--primary); color: var(--primary); background: var(--accent); }
+.vi-body { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.vi-pane { display: flex; flex-direction: column; gap: 8px; flex: 1; min-height: 0; overflow: auto; }
+.vi-pane[hidden] { display: none; }
+.vi-log { flex: 1; min-height: 80px; overflow: auto; }
+.vi-composer { display: flex; flex-direction: column; gap: 4px; }
+.vi-composer textarea { inline-size: 100%; box-sizing: border-box; resize: vertical; }
+.vi-host { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.vi-host-pick { padding: 8px 8px 0; }
+.vi-candidate-text { min-width: 0; }
+.vi-badge { display: inline-block; padding: 0 6px; border-radius: 9px; border: 1px solid var(--border); font-size: 11px; line-height: 17px; white-space: nowrap; }
+.vi-v-pass, .vi-s-recommended, .vi-s-applied { border-color: #2f9e44; color: #2f9e44; }
+.vi-v-fail, .vi-s-regressed, .vi-s-invalid, .vi-sev-high { border-color: #d9480f; color: #d9480f; }
+.vi-v-error { border-color: #c92a2a; color: #c92a2a; border-style: dashed; }
+.vi-v-unknown, .vi-s-stale, .vi-s-discarded { color: var(--muted, #888); border-style: dotted; }
+.vi-sev-medium { border-color: #e67700; color: #e67700; }
+.vi-holdout { border-color: #7048e8; color: #7048e8; }
+.vi-fixture { border-color: #e67700; color: #e67700; font-weight: 600; }
+.vi-discuss { display: flex; flex-direction: column; gap: 8px; flex: 1; min-height: 0; }
+.vi-msg { padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border); margin-bottom: 6px; }
+.vi-msg-user { background: var(--accent); }
+.vi-msg-system, .vi-msg[data-mode=session] { border-style: dashed; }
+.vi-msg-who { display: flex; gap: 6px; align-items: baseline; }
+.vi-gaps { margin: 4px 0; padding-inline-start: 18px; }
+.vi-suggested, .vi-trend, .vi-candidates { display: flex; flex-direction: column; gap: 4px; }
+.vi-suggestion, .vi-candidate-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 6px; border: 1px solid var(--border); border-radius: 6px; }
+.vi-candidate-row { flex-direction: column; align-items: stretch; }
+.vi-candidate-head { text-align: start; background: none; border: 0; padding: 0; cursor: pointer; color: inherit; }
+.vi-case-list, .vi-history-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.vi-case { padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; }
+.vi-case[data-enabled=false] { opacity: 0.7; }
+.vi-form { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--border); border-radius: 6px; }
+.vi-form textarea { inline-size: 100%; box-sizing: border-box; resize: vertical; }
+.vi-fieldset { border: 1px solid var(--border); border-radius: 6px; display: flex; flex-direction: column; gap: 6px; }
+.vi-criterion { flex-wrap: wrap; }
+.vi-grow { flex: 1; min-inline-size: 200px; }
+.vi-session, .vi-iteration, .vi-schedule { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; }
+.vi-iteration { border-style: dashed; }
+.vi-progress { inline-size: 100%; }
+.vi-score { display: flex; flex-direction: column; gap: 2px; }
+.vi-result summary { cursor: pointer; }
+.vi-criteria-results { margin: 2px 0; padding-inline-start: 18px; }
+.vi-json { max-block-size: 320px; overflow: auto; }
+.vi-improve, .vi-evaluate, .vi-cases, .vi-history { display: flex; flex-direction: column; gap: 8px; }
+.vi-suggestion-body { flex: 1 1 100%; min-width: 0; }
+.vi-suggestion-body summary { cursor: pointer; }
+.vi-candidate-result { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; }

@@ -8,6 +8,7 @@ import NativeWorkflowView from "./DataEditor";
 import MoreMenu from "./MoreMenu";
 import { boundSkillId, openSkillPackage } from "./SkillPackageEditor";
 import { chooseAction } from "./Confirm";
+import ValidatePanel from "./validate/ValidatePanel";
 
 /** The host keeps the editor across workspace switches. Ask only when replacing it. */
 export type WorkflowLeave = React.MutableRefObject<null | { dirty: () => boolean; leave: (proceed: () => void) => void }>;
@@ -555,7 +556,7 @@ export default function WorkflowView({ id, onChanged, onDeleted, leaveRef, shown
   const [revs, setRevs] = useState<{ revision: number; source: string; created: string }[]>([]);
   const [problems, setProblems] = useState<{ errors: Problem[]; warnings: Problem[] }>({ errors: [], warnings: [] });
   const [sel, setSel] = useState<string | null>(null);
-  const [tab, setTab] = useState<"design" | "json" | "runs">("design");
+  const [tab, setTab] = useState<"design" | "json" | "runs" | "validate">("design");
   const [msg, setMsg] = useState<{ text: string; error?: boolean; code?: string } | null>(null);
   const [json, setJson] = useState("");
 
@@ -604,6 +605,9 @@ export default function WorkflowView({ id, onChanged, onDeleted, leaveRef, shown
   const dirty = !!def && text !== saved; // not a saved revision: it does not run and has no resolved binding
   const changed = !!def && (draft ? text !== draft.stored || JSON.stringify(layout) !== draft.layout : dirty); // differs from what the server keeps
   const base = draft ? draft.baseRevision ?? 0 : head; // the revision this edit was made on
+  // Validate & Improve applies a candidate: the working copy as it is now (read after an await)
+  const copyNow = useRef({ mark: "", changed: false });
+  copyNow.current = { mark: JSON.stringify([text, layout]), changed };
   const edit = (f: (d: Definition) => void) => {
     setMsg((m) => (m?.error ? m : null)); // "saved …" is no longer true of what is shown
     setDef((d) => { if (!d) return d; const c = clone(d); f(c); return c; });
@@ -769,8 +773,8 @@ export default function WorkflowView({ id, onChanged, onDeleted, leaveRef, shown
       <div className="agentsys-head wf-bar" role="toolbar" aria-label="Workflow">
         <span className="agentsys-name wf-title" data-testid="wf-title">{def.title || def.id}</span>
         <div className="agentsys-tabs">
-          {(["design", "json", "runs"] as const).map((t) => (
-            <button key={t} className={tab === t ? "active" : ""} onClick={() => setTab(t)} data-testid={`wf-tab-${t}`}>{t === "json" ? "JSON" : t === "design" ? "Design" : "Runs"}</button>
+          {(["design", "json", "runs", "validate"] as const).map((t) => (
+            <button key={t} className={tab === t ? "active" : ""} onClick={() => setTab(t)} data-testid={`wf-tab-${t}`}>{t === "json" ? "JSON" : t === "design" ? "Design" : t === "runs" ? "Runs" : "Validate"}</button>
           ))}
         </div>
         <label className="muted small">revision{" "}
@@ -808,7 +812,7 @@ export default function WorkflowView({ id, onChanged, onDeleted, leaveRef, shown
         <div className="wfx-banner" role="status" data-testid="wf-draft-stale">A draft of this workflow was saved elsewhere; this copy is kept here.{" "}
           <button className="link-btn" onClick={() => void load()} data-testid="wf-draft-reload">Reload</button></div>
       )}
-      {tab !== "runs" && (problems.errors.length > 0 || problems.warnings.length > 0) && (
+      {tab !== "runs" && tab !== "validate" && (problems.errors.length > 0 || problems.warnings.length > 0) && (
         <ul className="wf-problems" data-testid="wf-problems">
           {problems.errors.map((p, i) => (
             <li key={`e${i}`} className="error-text" data-testid="wf-problem" onClick={() => setSel(problemKey(p))}>
@@ -872,6 +876,23 @@ export default function WorkflowView({ id, onChanged, onDeleted, leaveRef, shown
           }} data-testid="wf-json-apply">Apply</button></div>
         </div>
       )}
+      {tab === "validate" && <ValidatePanel key={id} target={{ kind: "workflow", workflow: id, name: def.title || def.id }} shown={shown} test="wf-validate"
+        beforeApply={async () => {
+          // unsaved edits are stored as the draft first, so the server asks before the candidate replaces them
+          if (copyNow.current.changed) {
+            const choice = await chooseAction({ title: "Unsaved workflow changes",
+              message: `${id} has edits that are not saved. Save them as the draft first; applying the candidate then asks before it replaces that draft.`,
+              actions: [{ key: "save", label: "Save draft and continue" }] });
+            if (choice !== "save" || !(await saveDraft())) return false;
+          }
+          return copyNow.current.mark;
+        }}
+        onApplied={(a, mark) => {
+          onChanged();
+          // the applied revision is read in, unless the working copy was edited while the apply ran
+          if (copyNow.current.mark === mark && !copyNow.current.changed) void load();
+          else setMsg({ text: `A candidate was applied as ${a.label}; the editor keeps the edits made meanwhile, on the earlier revision.`, error: true });
+        }} />}
       {tab === "runs" && <Runs wf={id} def={def} fixtures={fixtures} live={meta?.live ?? null} dirty={dirty} onChanged={onChanged} inputFields={reg?.fields.filter((f) => f.input) ?? []}
         blocked={!dirty ? null : !saved ? "This workflow is an unpublished draft: only a saved, valid revision runs. Finish the graph and Save it as a revision first."
           : draft ? `The graph shown is an unpublished draft of revision ${draft.baseRevision ?? head}: Save it as a revision (or discard the draft) to run it.`

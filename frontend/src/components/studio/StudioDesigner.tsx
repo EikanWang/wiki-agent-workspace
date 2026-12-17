@@ -28,9 +28,10 @@ import LaunchDialog, { type LaunchMode } from "./StudioLaunch";
 import { MachineChip } from "./StudioMachine";
 import StudioData, { useStudioValues } from "./StudioData";
 import { StudioInteractionPanel } from "../StudioInteractionPanel";
+import ValidatePanel from "../validate/ValidatePanel";
 import AgentInspector, { type Applied } from "./StudioAgentInspector";
 import StudioDiscussion, { canonicalJson, type DiscussionApplied } from "./StudioDiscussion";
-import { confirmAction } from "../Confirm";
+import { chooseAction, confirmAction } from "../Confirm";
 
 export interface DesignerProps { store: string; project: string; projectName: string; item: Item; items: Item[]; onChanged: () => void; onOpen: (definition: string) => void; shown?: boolean;
   /** a run to show (`at` tells two requests for the same run apart) */
@@ -85,7 +86,7 @@ interface Hub {
   openWorkflow: (definition: string) => void;
 }
 interface TabProps { spec: TabSpec; hub: Hub; caller: Caller; sites: { site: string; definition: string }[]; back: { site: string; n: number } | null }
-type DockTab = "inspector" | "diagnostics" | "runs" | "interact" | "discussion" | "component" | "debugger";
+type DockTab = "inspector" | "diagnostics" | "runs" | "interact" | "discussion" | "validate" | "component" | "debugger";
 /** What the author was looking at, per workflow, while the Designer was closed (a return, or a reload, restores it).
     `side`: kept since the dock is the side panel (an older record's bottom-dock tab and state are not restored). */
 type Kept = { sel: string | null; dock: DockTab; open: boolean; focus: string | null; side?: true };
@@ -99,7 +100,7 @@ function below(l: TabSpec[], into: Set<string>, ids: string[]) {
   return into;
 }
 /** Tabs that keep their place when a node is clicked on the canvas (the selection is what they work with). */
-const KEEP_TAB = new Set<DockTab>(["discussion", "interact", "debugger"]);
+const KEEP_TAB = new Set<DockTab>(["discussion", "validate", "interact", "debugger"]);
 const memo = new Map<string, Kept>();
 /** The step modes the server's debugger accepts on `/commands` (`{command: "step", mode}`); none: Into / Over / Out
     are shown disabled. */
@@ -463,6 +464,38 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   const picked = !ed ? [] : [...new Set([...ed.marks, ...(sel ? [sel] : [])])].filter((k) => k.startsWith("data:") || !!nodeAt(ed.def, k));
   // Apply in the discussion: the palette is read with the Agent revisions the new graph pins, then the graph is one
   // undoable change of the working copy (nodes without a position are laid out by the canvas)
+  // Validate & Improve: the panel is mounted the first time it is shown, then kept (its unsent text and view)
+  const validateShown = here && dockOpen && dock === "validate";
+  const [validateSeen, setValidateSeen] = useState(validateShown);
+  useEffect(() => { if (validateShown) setValidateSeen(true); }, [validateShown]);
+  const copyMark = () => { const e = edNow.current; return e ? JSON.stringify([e.def, e.layout]) : null; };
+  // before an apply: unsaved canvas edits are stored as the draft first, so the server's draft check covers them
+  const validateBeforeApply = async (): Promise<unknown> => {
+    const e = edNow.current;
+    if (!e || e.readOnly) return null;
+    if (e.dirty) {
+      const choice = await chooseAction({ title: "Unsaved canvas changes",
+        message: `${item.name} has canvas changes that are not saved yet. Save them as the draft first; applying the candidate then asks before it replaces that draft.`,
+        actions: [{ key: "save", label: "Save draft and continue" }] });
+      if (choice !== "save" || !(await edNow.current!.saveDraft())) return false;
+    }
+    await edNow.current!.settle();
+    return copyMark();
+  };
+  // after it: the new revision is read into the canvas, unless the working copy was edited while the apply ran
+  // (those edits are kept, on the version they were made on)
+  const validateApplied = async (a: { label: string }, mark: unknown) => {
+    onChanged();
+    try { await edNow.current?.settle(); } catch { /* a failed save reports itself */ }
+    const e = edNow.current;
+    if (!e || mark === null || (copyMark() === mark && !e.dirty)) {
+      setMsg({ text: `Validate & Improve applied a candidate as ${a.label}` });
+      void load();
+      return;
+    }
+    refreshView();
+    setMsg({ text: `Validate & Improve applied a candidate as ${a.label}. The canvas keeps the edits you made meanwhile, on the earlier version: discard them to see the applied design.`, error: true });
+  };
   const discussionApplied = async (a: DiscussionApplied, base: Record<string, unknown>) => {
     const e = edNow.current;
     if (!e || e.readOnly) throw new Error(e?.readOnly ?? "the Designer is still loading");
@@ -791,6 +824,8 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
         <button role="tab" aria-selected={dockOpen && dock === "runs"} className={dockOpen && dock === "runs" ? "active" : ""} onClick={() => openDock("runs")} data-testid="as-tab-runs">Runs &amp; history</button>
         <button role="tab" aria-selected={dockOpen && dock === "interact"} className={dockOpen && dock === "interact" ? "active" : ""} onClick={() => openDock("interact")} data-testid="as-tab-interact">Interact</button>
         <button role="tab" aria-selected={dockOpen && dock === "discussion"} className={dockOpen && dock === "discussion" ? "active" : ""} onClick={() => openDock("discussion")} data-testid="as-tab-discussion">Discussion</button>
+        <button role="tab" aria-selected={dockOpen && dock === "validate"} className={dockOpen && dock === "validate" ? "active" : ""} onClick={() => openDock("validate")} data-testid="as-tab-validate"
+          title="Check the workflow against real cases and let an agent fix the gaps in a candidate copy">Validate</button>
         {running && <button role="tab" aria-selected={dockOpen && dock === "debugger"} className={dockOpen && dock === "debugger" ? "active" : ""} onClick={() => openDock("debugger")} data-testid="as-tab-debugger">Debugger</button>}
         {openItem && <button role="tab" aria-selected={dockOpen && dock === "component"} className={dockOpen && dock === "component" ? "active" : ""} onClick={() => openDock("component")} data-testid="as-tab-component">{openItem.name}</button>}
         <span className="as-dock-tools">
@@ -810,10 +845,14 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
         <StudioDiscussion store={store} definition={item.definition} name={item.name} selection={running ? [] : picked} shown={here && dockOpen && dock === "discussion"} onApply={discussionApplied}
           current={() => { const e = edNow.current!; return { body: asBody(e.def), empty: blankGraph(e.def), readOnly: e.readOnly }; }} />
       </div>
+      <div className="as-dock-body" hidden={!dockOpen || dock !== "validate"}>
+        {validateSeen && <ValidatePanel key={item.definition} target={{ kind: "studio-workflow", store, project, definition: item.definition, name: item.name }} shown={validateShown} test="as-validate"
+          beforeApply={validateBeforeApply} onApplied={(a, mark) => void validateApplied(a, mark)} />}
+      </div>
       {debugRun && debugRun === run && <div className="as-dock-body" hidden={!dockOpen || !running || dock !== "debugger"}>
         <StudioDebugPanes key={run} store={store} run={run} onPinned={setPinned} stamp={`${rv?.status ?? ""}|${rv?.gate?.gate ?? ""}|${(rv?.waits ?? []).length}`} done={!!rv && TERMINAL.has(rv.status)} />
       </div>}
-      <div className="as-dock-body" hidden={!dockOpen || dock === "inspector" || dock === "interact" || dock === "discussion" || dock === "debugger"}>
+      <div className="as-dock-body" hidden={!dockOpen || dock === "inspector" || dock === "interact" || dock === "discussion" || dock === "validate" || dock === "debugger"}>
         {dock === "diagnostics" && (
           <div role="region" aria-label="Diagnostics" data-testid="as-d-diagnostics" data-state={ed.diag.state} data-count={errors.length}>
             {ed.diag.state === "pending" ? <div className="small muted">checking…</div> : ed.diag.error ? <div className="small error-text">{ed.diag.error}</div>
