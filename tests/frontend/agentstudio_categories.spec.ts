@@ -133,3 +133,48 @@ test("A save answered after switching to another definition's form keeps that fo
   await expect(list.getByTestId("as-item")).toHaveText([/Sorting/]);
   expect(errs).toEqual([]);
 });
+
+test("While a definition's category write is pending, a reopened form of it cannot send another; other definitions stay open to edit", async ({ page, request }) => {
+  await request.post("/e2e/reset-ui-state");
+  const { call, errs } = await login(page);
+  const store = `categories-once-${Date.now().toString(36)}`;
+  const { view, project } = await blankProject(page, store, "Sorting");
+  await create(view, "policy", "Budget");
+  const sent: string[] = [];
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  await page.route("**/api/v1/studio/stores/*/definitions/*/category", async (route) => {
+    sent.push(route.request().postData() ?? "");
+    if (sent.length === 1) await held;
+    await route.continue();
+  });
+  const toggle = (name: string) => view.getByRole("button", { name: `Category of ${name}`, exact: true }).click();
+  const form = view.getByTestId("as-category-form");
+  await toggle("Sorting");
+  await form.getByTestId("as-category-input").fill("Alpha");
+  await form.getByTestId("as-category-input").press("Enter");
+  await expect(form.getByTestId("as-category-input")).toBeDisabled();
+  await toggle("Sorting");  // closed while the write is pending
+  await expect(form).toHaveCount(0);
+  await toggle("Sorting");  // and reopened: still pending, so nothing can be sent
+  await expect(form).toHaveAttribute("aria-label", "Category of Sorting");
+  await expect(form.getByTestId("as-category-input")).toBeDisabled();
+  await expect(form.getByTestId("as-category-save")).toBeDisabled();
+  await form.evaluate((f: HTMLFormElement) => f.requestSubmit());
+  await toggle("Budget");  // another definition is free to edit meanwhile
+  await expect(form).toHaveAttribute("aria-label", "Category of Budget");
+  await expect(form.getByTestId("as-category-input")).toBeEnabled();
+  await toggle("Sorting");
+  expect(sent).toHaveLength(1);
+  release();
+  await expect(item(view, "Sorting")).toHaveAttribute("data-category", "Alpha");
+  await expect(form).toHaveCount(0);  // the reopened form showed the old value: it closes with the write
+  expect(sent).toHaveLength(1);
+  await toggle("Sorting");
+  await expect(form.getByTestId("as-category-input")).toBeEnabled();
+  await expect(form.getByTestId("as-category-input")).toHaveValue("Alpha");
+  await page.unroute("**/api/v1/studio/stores/*/definitions/*/category");
+  const items = await catalog(call, store, project);
+  expect(Object.fromEntries(items.map((i) => [i.name, i.category]))).toEqual({ Sorting: "Alpha", Budget: null });
+  expect(errs).toEqual([]);
+});

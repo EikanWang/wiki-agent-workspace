@@ -23,12 +23,31 @@ export function DefinitionList({ store, items, sel, onSel, onChanged, onMsg }: {
   const [filing, setFiling] = useState<{ id: string; n: number } | null>(null);
   const opened = useRef(0);
   const toggle = (id: string) => setFiling(filing?.id === id ? null : { id, n: ++opened.current });
+  // definitions with a category write in flight, kept here (not in the form) so closing and reopening a form cannot
+  // send a second write that the first one, answered later, would overwrite
+  const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
+  const writing = useRef(new Set<string>());
+  const mark = (id: string, on: boolean) => {
+    if (on) writing.current.add(id); else writing.current.delete(id);
+    setPending(new Set(writing.current));
+  };
   /** form `n` of `i` is done: it closes only if it is still the open one; a save always reloads and says so */
   const done = (i: Item, n: number) => (saved?: string | null) => {
     setFiling((f) => f?.n === n ? null : f);
     if (saved === undefined) return;
     onChanged();
     onMsg({ text: saved ? `${i.name} filed under ${saved}` : `${i.name} has no category now` });
+  };
+  /** one write per definition at a time; a form of it reopened meanwhile shows the old value, so it closes too */
+  const save = (i: Item, n: number) => async (category: string | null) => {
+    if (writing.current.has(i.definition)) return;
+    mark(i.definition, true);
+    try {
+      const r = await sput<{ category: string | null }>(`${storePath(store)}/definitions/${cap(i.definition)}/category`, { category });
+      setFiling((f) => f?.id === i.definition ? null : f);
+      done(i, n)(r.category);
+    } catch (e) { onMsg({ text: errText(e), error: true }); }
+    finally { mark(i.definition, false); }
   };
   const counts = new Map<string, number>();
   for (const i of items) { const c = catOf(i); if (c) counts.set(c, (counts.get(c) ?? 0) + 1); }
@@ -83,8 +102,8 @@ export function DefinitionList({ store, items, sel, onSel, onChanged, onMsg }: {
                 title={catOf(i) ? `Category: ${catOf(i)}. Change or clear it` : "File under a category"} data-testid="as-item-category"
                 onClick={() => toggle(i.definition)}>#</button>
             </div>
-            {filing?.id === i.definition && <CategoryForm key={filing.n} store={store} item={i} categories={categories}
-              onDone={done(i, filing.n)} onError={(text) => onMsg({ text, error: true })} />}
+            {filing?.id === i.definition && <CategoryForm key={filing.n} item={i} categories={categories}
+              busy={pending.has(i.definition)} onSave={save(i, filing.n)} onDone={done(i, filing.n)} />}
           </li>)}
         </ul>
       </div>
@@ -94,22 +113,17 @@ export function DefinitionList({ store, items, sel, onSel, onChanged, onMsg }: {
 }
 
 /** File one definition under a category: a new name, or one of the project's (offered as you type). */
-function CategoryForm({ store, item, categories, onDone, onError }: {
-  store: string; item: Item; categories: string[]; onError: (text: string) => void;
-  /** the category saved (null: cleared), or undefined when closed without a change */
-  onDone: (saved?: string | null) => void;
+function CategoryForm({ item, categories, busy, onSave, onDone }: {
+  item: Item; categories: string[];
+  /** a write of this definition is in flight (from this form or an earlier one) */
+  busy: boolean;
+  onSave: (category: string | null) => void;
+  /** closed without a change */
+  onDone: () => void;
 }) {
   const [text, setText] = useState(item.category ?? "");
-  const [busy, setBusy] = useState(false);
   const list = `as-cat-${item.definition}`;
-  const save = async (category: string | null) => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      const r = await sput<{ category: string | null }>(`${storePath(store)}/definitions/${cap(item.definition)}/category`, { category });
-      onDone(r.category);
-    } catch (e) { onError(errText(e)); setBusy(false); }
-  };
+  const save = (category: string | null) => { if (!busy) onSave(category); };
   const trimmed = text.trim();
   return <form className="as-cat-form" data-testid="as-category-form" aria-label={`Category of ${item.name}`}
     onSubmit={(e) => { e.preventDefault(); if (trimmed && trimmed !== item.category) void save(trimmed); else onDone(); }}
