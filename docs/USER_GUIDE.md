@@ -1589,6 +1589,7 @@ profile (see **Runs** below). See
     **Fold all** folds them all again. Each is offered only when it would change something; the same applies to
     **Fold all** / **Expand all** under **More**. In a replay they act on the replayed revision.
   - Main flow keeps node positions and sizes of its own, so adjusting a node there leaves the full view as it was.
+    The canvas expands to include cards moved above or left of the original diagram. **Fit to graph** shows them together.
     Drag the lower-right corner of any operation, agent, Loop or data card to resize it, or select it and enter
     **Width** and **Height** in the inspector. Double-click the corner or choose **Reset size** to restore the
     automatic size. Cards stay tall enough for their ports and fields, and open Loops always enclose their contents.
@@ -2163,7 +2164,24 @@ which close with Escape.
     the files shown are the pinned revision's and **Freeze** is off there; open the Skill from the definitions to
     work on your draft.
   - Moving nodes, folding and zooming change only the layout. On a frozen revision they are kept in this browser
-    only, are not shared and make no new revision.
+    only, are not shared and make no new revision. In a draft, the layout is saved with it a moment after each
+    change. Changes made while a save is still on its way, **Save draft** right after one, and leaving the
+    workflow during a save are saved one after another, each from the draft's newest generation. A change Save
+    draft already carried is not sent again.
+  - Your layout never replaces a draft that was changed elsewhere, for example by another tab, an agent or the
+    API. If only the generation moved on and the graph and layout are what you last saw, your change is saved on
+    top. If the graph or the layout differs, you see **The layout was not saved — the stored draft was changed
+    elsewhere**, the stored draft stays as it is, and the Designer stops saving the layout until you click
+    **Reload the stored draft**. A workflow opened without a draft works the same way: if a draft was saved
+    elsewhere after you opened it, your layout is not written into that draft. **Save draft** and **Freeze** follow
+    the same rule. If the graph of the stored draft was changed elsewhere, nothing is saved or frozen, and the
+    Designer says the draft changed elsewhere.
+  - Reopening a workflow (from the Library, the catalog or another project) while its layout is still being saved
+    shows it once those saves are done, with your newest layout.
+  - If Freeze stored your draft but the freeze itself failed, the Designer keeps editing that stored draft: your
+    next changes save normally and you can click **Freeze** again. Nodes you move, resize or zoom while a Freeze is
+    on its way are not written into the draft it removes. They stay on the canvas of the frozen revision and are
+    kept as its layout in this browser.
   - When you come back to a workflow, its selection, viewport and keyboard focus are as you left them.
   - **Control nodes.** Place a Decision, Branch, Merge or Loop from the palette (there is no Round stencil). Adding
     the first merged port to a Merge removes its plain `completion` output, since every branch must now give the

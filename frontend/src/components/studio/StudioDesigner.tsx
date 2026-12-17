@@ -11,7 +11,7 @@ import { type BoundSite, type CanvasApi, CanvasApiContext } from "../canvasApi";
 import { createPortal } from "react-dom";
 import type { NRegistry, Problem, RunRow } from "../DataEditor";
 import { refOf } from "../Composition";
-import { agentPins, EditorBar, NativeCanvas, nodeAt, repinAgent, repinCall, whereOf, type WDef, type DraftInfo, type PaletteDef, type Pointer, type Source, useCanvasEditor } from "../NativeCanvas";
+import { agentPins, EditorBar, NativeCanvas, nodeAt, repinAgent, repinCall, whereOf, type WDef, type DraftInfo, type PaletteDef, type Pointer, type Source, savesSettled, useCanvasEditor } from "../NativeCanvas";
 import {
   asBody, asDef, type DefView, type Draft, type Item, requestId, revisionLayout, type RunRowS, type RunView, sget, spost, storePath, studioCanvasApi, type Verdict,
 } from "../agentStudioApi";
@@ -144,6 +144,8 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   const [loadError, setLoadError] = useState<string | null>(null);
   const load = useCallback(async (revision?: number) => {
     try {
+      // after the saves of this workflow still on their way (a Designer of it closed a moment ago): it is read with them
+      await savesSettled(capi, item.definition);
       const v = await sget<DefView>(`${base}/definitions/${cap(item.definition)}${revision ? `?revision=${revision}` : ""}`);
       const d = v.draft;
       // the palette with the exact Agent revisions this graph pins (an older one keeps its own ports)

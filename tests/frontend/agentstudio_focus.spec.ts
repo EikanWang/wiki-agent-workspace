@@ -51,6 +51,27 @@ const size = async (v: Locator) => {
 };
 const toggle = (v: Locator, what: "loop" | "data", node: string) => v.locator(`[data-testid="ncv-focus-${what}"][data-node="${node}"]`);
 
+test("Main flow: saved cards above and left of zero are visible and selectable at zoom", async ({ page }) => {
+  const { call } = await login(page);
+  const store = `edges-${Date.now().toString(36)}`;
+  const { view, project } = await blankProject(page, store);
+  const layout = { view: { mode: "focus", zoom: 0.7, x: 477, y: 0 }, focus: {
+    shown: ["x", "y", "u"], data: { x: { x: 1557, y: -57 }, y: { x: 1301, y: -43 }, u: { x: -220, y: 150 } },
+  } };
+  const draft = await call("POST", `/studio/stores/${store}/drafts`, {
+    project, kind: "workflow", name: "Edges", body: FLOW, layout, requestId: `edges-${store}`,
+  });
+  expect(draft.status).toBe(201);
+  const wf = await openFlow(page, view, store, "Edges");
+  for (const key of ["x", "y", "u"]) {
+    if (key === "u") await wf.getByTestId("ncv-fit").click();
+    const card = dat(wf, key).locator(":scope > rect");
+    await expect(card).toBeInViewport({ ratio: 0.99 });
+    await card.click();
+    await expect(wf.getByTestId("ncv-data-name")).toHaveValue(key);
+  }
+});
+
 test("Agent Studio Main flow view: only the main workflow is drawn; each Loop and each node's data opens on its own, in a compact layout of its own; Full view shows everything; folding never changes the definition and is kept across a reload", async ({ page }) => {
   const { call, errs } = await login(page);
   const store = `fcs-${Date.now().toString(36)}`;

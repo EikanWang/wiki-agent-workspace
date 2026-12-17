@@ -686,6 +686,7 @@ function revealIn(f: FocusLayout, key: string, data: boolean): FocusLayout {
   return data ? { ...f, open, shown: [...new Set([...(f.shown ?? []), leaf(key)])] } : { ...f, open };
 }
 interface Geo {
+  left: number; top: number;
   ents: Ent[]; data: DataEnt[]; edges: Edge[]; ports: Record<string, Ports>; op: Record<string, Box>; dat: Record<string, Box>;
   producer: Map<string, DRef>; folded: Map<string, DRef>; fold: Fold; width: number; height: number;
 }
@@ -797,7 +798,16 @@ function geometry(def: WDef, reg: NRegistry, layout: NLayout, mode: Mode, values
     op[e.path] = { x: x1 - PADL, y: y1 - PADT, w: Math.max(dimension(posN[e.path]?.openW, 0), x2 - x1 + PADL + PADR), h: Math.max(dimension(posN[e.path]?.openH, 0), y2 - y1 + PADT + 16, nh(e.path) + 20) };
   }
   const boxes = [...Object.values(op), ...Object.values(dat)];
-  return { ents, data, edges, ports, op, dat, producer, folded, fold, width: Math.max(320, ...boxes.map((b) => b.x + b.w)) + 60, height: Math.max(200, ...boxes.map((b) => b.y + b.h)) + 50 };
+  // Saved positions can extend above or left of zero. Move the viewport, not the layout.
+  const left = Math.min(0, ...boxes.map(b => b.x - 20)), top = Math.min(0, ...boxes.map(b => b.y - 24));
+  return { ents, data, edges, ports, op, dat, producer, folded, fold, left, top,
+    width: Math.max(320, ...boxes.map(b => b.x + b.w)) + 60 - left,
+    height: Math.max(200, ...boxes.map(b => b.y + b.h)) + 50 - top };
+}
+function diagramPoint(e: { clientX: number; clientY: number }, svg: SVGSVGElement | null, zoom: number) {
+  const r = svg?.getBoundingClientRect(), origin = svg?.viewBox.baseVal;
+  return { x: (e.clientX - (r?.left ?? 0)) / zoom + (origin?.x ?? 0),
+    y: (e.clientY - (r?.top ?? 0)) / zoom + (origin?.y ?? 0) };
 }
 /** The port rows of a node: in Focus, a node without a data node shown has only its outcomes. */
 const portRows = (fold: Fold, ports: Record<string, Ports>, p: string) =>
@@ -840,21 +850,144 @@ const start = (s: Source): Work => {
   const def = clone(d ? d.definition : s.saved ?? EMPTY), layout = clone((d ? d.layout : s.layout) ?? {});
   return { stamp: s.stamp, def, layout, past: [], future: [], token: d?.token ?? null, draft: !!d, base: d ? d.baseRevision ?? 0 : s.saved?.revision ?? 0, stored: stable(def), storedLayout: stable(layout), stale: false };
 };
+/** What the server holds of a working copy as far as its editor knows: the draft token the next save names, and the
+    graph and layout behind it, as sent (`def`, `layout`) and as the server answered them (`echo`, normalised). It is
+    a ref, set as each save is answered: a save that starts right after another one (queued behind it, before React
+    renders the answer) names the newer token. */
+interface Stored { stamp: number; token: string | null; def: string; layout: string; echo: { def: string; layout: string } }
+const storedOf = (w: Work): Stored => ({ stamp: w.stamp, token: w.token, def: w.stored, layout: w.storedLayout, echo: { def: w.stored, layout: w.storedLayout } });
+/** The saves of one workflow from this tab, whichever editor makes them (a Designer opened again, a reload, Edit
+    child): one after another, never two at once, and the draft tokens they produced (the newest first). A save
+    refused because the draft moved on tells this tab's own newer save from a change made elsewhere by them. */
+interface Saves { chain: Promise<unknown>; own: string[] }
+const SAVES = new Map<string, Saves>();
+const savesOf = (key: string): Saves => {
+  let q = SAVES.get(key);
+  if (!q) SAVES.set(key, (q = { chain: Promise.resolve(), own: [] }));
+  return q;
+};
+/** Every save of workflow `id` asked for in this tab so far (by any editor of it, a closed one too) has been
+    answered: a source read after it holds them. */
+export async function savesSettled(capi: Pick<CanvasApi, "key">, id: string): Promise<void> {
+  const q = SAVES.get(`${capi.key}|${id}`);
+  if (q) for (let c = q.chain; ; c = q.chain) { await c; if (c === q.chain) break; }
+}
+const conflicted = (e: unknown) => e instanceof ApiError && e.code === "DRAFT_CONFLICT";
+/** A save asked for by a working copy that was read again before its turn came: nothing of it is stored. */
+const reloaded = () => new ApiError(409, "RELOADED", "the workflow was read again before this save's turn came: nothing was saved");
+const CLASH = Symbol("clash");
+/** The three-way merge of two layouts made from `base`: each key changed on one side only takes that side, objects
+    changed on both are merged key by key, and a value changed differently on both is a clash (nothing is chosen). */
+function merge3(base: unknown, ours: unknown, theirs: unknown): unknown {
+  const eq = (a: unknown, b: unknown) => stable(a) === stable(b);
+  if (eq(ours, theirs) || eq(theirs, base)) return ours;
+  if (eq(ours, base)) return theirs;
+  if (!isObj(ours) || !isObj(theirs) || (base !== undefined && !isObj(base))) return CLASH;
+  const b = (base ?? {}) as Record<string, unknown>, out: Record<string, unknown> = {};
+  for (const k of new Set([...Object.keys(b), ...Object.keys(ours), ...Object.keys(theirs)])) {
+    const v = merge3(b[k], ours[k], theirs[k]);
+    if (v === CLASH) return CLASH;
+    if (v !== undefined) out[k] = v;
+  }
+  return out;
+}
+const mergeLayouts = (base: NLayout, ours: NLayout, theirs: NLayout): NLayout | null => {
+  const v = merge3(base, ours, theirs);
+  return v === CLASH ? null : v as NLayout;
+};
 export function useCanvasEditor(src: Source | null, o: { select: (k: string | null) => void; onMsg: (m: Msg) => void; reload: (revision?: number) => void; onChanged: () => void; onDeleted: () => void }): Editor | null {
   const [w0, setW] = useState<Work | null>(null);
   const [diag, setDiag] = useState<Diag & { key: string }>({ key: "", state: "pending", errors: [], warnings: [] });
   const [notice, say] = useState<Msg>(null);
   const [marks, setMarks] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
-  const chain = useRef<Promise<unknown>>(Promise.resolve());
   const opts = useRef(o);
   opts.current = o;
+  const srv = useRef<Stored | null>(null);
+  /** The copy whose draft a Freeze stored and removed (its token names no draft any more: nothing more is saved from
+      it), and the layout that Freeze stored: the layout changed since is carried into the copy read after it. */
+  const frozen = useRef<{ stamp: number; layout: string } | null>(null);
   let w = w0;
-  if (src && (!w || w.stamp !== src.stamp)) { w = start(src); setW(w); if (marks.length) setMarks([]); if (notice) say(null); }
+  if (src && (!w || w.stamp !== src.stamp)) {
+    const prev = w, f = frozen.current;
+    w = start(src);
+    if (prev && f && f.stamp === prev.stamp && stable(prev.layout) !== f.layout) w = { ...w, layout: clone(prev.layout) };
+    frozen.current = null;
+    setW(w);
+    if (marks.length) setMarks([]);
+    if (notice) say(null);
+  }
+  if (w && srv.current?.stamp !== w.stamp) srv.current = storedOf(w);
   const live = useRef<Work | null>(w);
   live.current = src ? w : null;
   const id = src?.id ?? "";
   const capi = useContext(CanvasApiContext);
+  const wkey = `${capi.key}|${id}`;
+  const key = useRef(wkey);
+  key.current = wkey;
+  // every store of this workflow waits for the one before it (the editor's own and those of an editor before it)
+  const queue = useCallback(<T,>(k: string, f: () => Promise<T>): Promise<T> => {
+    const q = savesOf(k);
+    const job = q.chain.then(f);
+    q.chain = job.catch(() => undefined);
+    return job;
+  }, []);
+  /** A save was answered: what the server holds now (and, kept for the other editors of this workflow in this tab,
+      that this token is this tab's own). */
+  const stored = (c: Work, r: DraftInfo, def: string, layout: string) => {
+    const q = savesOf(wkey);
+    q.own = [r.token, ...q.own.filter((t) => t !== r.token)].slice(0, 32);
+    if (srv.current?.stamp === c.stamp) srv.current = { stamp: c.stamp, token: r.token, def, layout, echo: { def: stable(r.definition), layout: stable(r.layout ?? {}) } };
+  };
+  /** What this copy's server state is, for a save of the working copy `c`: none when `c` was read again since
+      (a queued save of an older copy never names a newer copy's token). */
+  const storedFor = (c: Work): Stored => {
+    const s = srv.current;
+    if (!s || s.stamp !== c.stamp || frozen.current?.stamp === c.stamp) throw reloaded();
+    return s;
+  };
+  /** After DRAFT_CONFLICT (the draft was saved since `s.token`): the newer token to save `layout` again with, when the
+      stored draft still has the graph this copy last stored and either the layout it last stored (`layout` is sent
+      as it is) or a layout this tab stored itself from another editor of this workflow (`layout` is merged into it,
+      so this copy's change — a scroll, say — does not take back that editor's newer moves). `done`: the stored draft
+      already has the graph and the layout. null: the graph or the layout was changed elsewhere, the two layouts
+      changed the same value, or the draft is gone, and nothing is overwritten. */
+  const rebase = async (s: Stored, def: string, layout: NLayout): Promise<{ now: DraftInfo; layout: NLayout; done: boolean } | null> => {
+    if (!capi.draft || !s.token) return null;
+    const now = await capi.draft(id, s.token).catch(() => null);
+    if (!now) return null;
+    const d = stable(now.definition), theirs = now.layout ?? {}, l = stable(theirs);
+    const sameDef = d === def || (def === s.def && d === s.echo.def);
+    if (sameDef && l === stable(layout)) return { now, layout, done: true };
+    if (d !== s.def && d !== s.echo.def) return null;
+    if (l === s.layout || l === s.echo.layout) return { now, layout, done: false };
+    if (!savesOf(wkey).own.includes(now.token)) return null;
+    const merged = mergeLayouts(JSON.parse(s.layout) as NLayout, layout, theirs);
+    if (!merged) return null;
+    return { now, layout: merged, done: sameDef && stable(merged) === l };
+  };
+  /** Store the working copy `c` as the draft from the token its copy knows; refused because the draft moved on, from
+      the newer token when `rebase` allows it. The layout stored is answered (`c`'s, or merged with this tab's newer
+      one). */
+  const storeDraft = async (c: Work): Promise<{ r: DraftInfo; layout: NLayout }> => {
+    const s = storedFor(c), def = stable(c.def);
+    const body = (layout: NLayout) => ({ definition: c.def, layout, baseRevision: c.base });
+    let r: DraftInfo, layout = c.layout;
+    try {
+      r = await capi.saveDraft(id, { ...body(layout), token: s.token });
+    } catch (e) {
+      const rb = conflicted(e) ? await rebase(s, def, c.layout) : null;
+      if (!rb) throw e;
+      layout = rb.layout;
+      r = rb.done ? rb.now : await capi.saveDraft(id, { ...body(layout), token: rb.now.token });
+    }
+    stored(c, r, def, stable(layout));
+    return { r, layout };
+  };
+  /** The working copy after `asked` was stored as `layout`: a layout merged on the server is taken in, on top of any
+      change made meanwhile. */
+  const took = (x: Work, asked: NLayout, layout: NLayout): NLayout =>
+    same(asked, layout) ? x.layout : mergeLayouts(asked, x.layout, layout) ?? x.layout;
   const text = src && w ? stable(w.def) : "";
   const older = !!src?.saved && src.saved.revision !== src.head;
   const clean = !!src?.saved && !w?.draft && same(w?.def, src.saved);
@@ -876,32 +1009,39 @@ export function useCanvasEditor(src: Source | null, o: { select: (k: string | nu
   useEffect(() => () => pendingLayout.current?.(), []); // leaving the canvas still stores the last layout change
   useEffect(() => {
     pendingLayout.current = null;
-    if (!w || older || layoutText === w.storedLayout || !(clean || (w.draft && text === w.stored))) return;
+    if (!w || older || w.stale || layoutText === w.storedLayout || !(clean || (w.draft && text === w.stored))) return;
     const save = () => {
       pendingLayout.current = null;
-      chain.current = chain.current.then(async () => {
-        const c = live.current;
-        if (!c || c.stamp !== w.stamp || stable(c.layout) === c.storedLayout) return;
+      void queue(wkey, async () => {
+        // the working copy and what is stored when this save's turn comes (not when it was asked for)
+        const c = live.current, s = srv.current;
+        // (a copy frozen meanwhile: its draft is gone, and the copy read after the freeze stores this layout)
+        if (!c || !s || c.stamp !== w.stamp || s.stamp !== c.stamp || c.stale || frozen.current?.stamp === c.stamp) return;
         const sent = stable(c.layout);
+        // already stored (Save draft, or the save before this one, carried it)
+        if (sent === s.layout) { setW((x) => (x && x.stamp === c.stamp ? { ...x, storedLayout: sent } : x)); return; }
         try {
           if (c.draft) {
-            if (stable(c.def) !== c.stored) return;
-            const r = await capi.saveDraft(id, { definition: c.def, layout: c.layout, baseRevision: c.base, token: c.token });
-            setW((x) => (x && x.stamp === c.stamp ? { ...x, token: r.token, storedLayout: sent } : x));
+            // the graph has unsaved changes: Save draft stores the layout with them
+            if (stable(c.def) !== s.def) return;
+            const { r, layout } = await storeDraft(c);
+            setW((x) => (x && x.stamp === c.stamp ? { ...x, token: r.token, layout: took(x, c.layout, layout), storedLayout: stable(layout) } : x));
           } else {
             await capi.saveLayout(id, c.layout);
+            if (srv.current?.stamp === c.stamp) srv.current = { ...srv.current, layout: sent };
             setW((x) => (x && x.stamp === c.stamp ? { ...x, storedLayout: sent } : x));
           }
         } catch (e) {
-          setW((x) => (x && x.stamp === c.stamp ? { ...x, storedLayout: sent, stale: x.stale || (e instanceof ApiError && e.code === "DRAFT_CONFLICT") } : x));
-          opts.current.onMsg({ text: `The layout was not saved — ${errText(e)}`, error: true });
+          const stale = conflicted(e);
+          setW((x) => (x && x.stamp === c.stamp ? { ...x, storedLayout: sent, stale: x.stale || stale } : x));
+          opts.current.onMsg({ text: `The layout was not saved — ${stale ? `the stored draft was changed elsewhere and is not overwritten; reload it to keep editing (${errText(e)})` : errText(e)}`, error: true });
         }
       });
     };
     pendingLayout.current = save;
     const t = window.setTimeout(save, 250);
     return () => window.clearTimeout(t);
-  }, [layoutText, text, clean, older]);
+  }, [layoutText, text, clean, older, w?.stale]);
 
   const ed = useMemo(() => {
     const change = (f: (x: Work) => Work) => setW((x) => (x ? f(x) : x));
@@ -924,27 +1064,41 @@ export function useCanvasEditor(src: Source | null, o: { select: (k: string | nu
       markMany: (paths: string[], add: boolean) => setMarks((m) => [...new Set([...(add ? m : []), ...paths])]),
       settle: async () => {
         pendingLayout.current?.();
-        for (let c = chain.current; ; c = chain.current) { await c; if (c === chain.current) break; }
-        return new Promise<string | null>((res) => setW((x) => { res(x?.token ?? null); return x; }));
+        const q = savesOf(key.current);
+        for (let c = q.chain; ; c = q.chain) { await c; if (c === q.chain) break; }
+        return srv.current?.token ?? null;
       },
-      absorb: (def: WDef, token: string) => change((x) => ({ ...x, def, past: [...x.past.slice(-99), { def: x.def, layout: x.layout }], future: [], token, draft: true, stored: stable(def), storedLayout: stable(x.layout), stale: false })),
+      absorb: (def: WDef, token: string) => {
+        const c = live.current;
+        if (c) {
+          const q = savesOf(key.current);
+          q.own = [token, ...q.own.filter((t) => t !== token)].slice(0, 32);
+          const d = stable(def), l = stable(c.layout);
+          srv.current = { stamp: c.stamp, token, def: d, layout: l, echo: { def: d, layout: l } };
+        }
+        change((x) => ({ ...x, def, past: [...x.past.slice(-99), { def: x.def, layout: x.layout }], future: [], token, draft: true, stored: stable(def), storedLayout: stable(x.layout), stale: false }));
+      },
     };
   }, []);
   const saveDraft = useCallback(async () => {
-    const c = live.current;
-    if (!c) return false;
+    const asked = live.current;
+    if (!asked) return false;
     setBusy(true);
     try {
-      await chain.current;
-      const tok = live.current?.token ?? c.token;
-      const r = await capi.saveDraft(id, { definition: c.def, layout: c.layout, baseRevision: c.base, token: tok });
-      setW((x) => (x && x.stamp === c.stamp ? { ...x, draft: true, token: r.token, base: r.baseRevision ?? 0, stored: stable(c.def), storedLayout: stable(c.layout), stale: false } : x));
+      // after the saves before it (a layout save moves the draft's generation), with the token they left, and the
+      // working copy as it is then (a layout change made meanwhile is not dropped)
+      // (read again before its turn: nothing is stored, storeDraft refuses the older copy)
+      const [c, { r, layout }] = await queue(wkey, async () => {
+        const c = live.current?.stamp === asked.stamp ? live.current : asked;
+        return [c, await storeDraft(c)] as const;
+      });
+      setW((x) => (x && x.stamp === c.stamp ? { ...x, draft: true, token: r.token, base: r.baseRevision ?? 0, layout: took(x, c.layout, layout), stored: stable(c.def), storedLayout: stable(layout), stale: false } : x));
       const w = wordsOf(capi);
       say({ text: `Draft saved (${w.unpublished}${r.valid ? "" : `, ${(r.errors ?? []).length} diagnostics`}): it does not run until it is ${w.published} as a revision.` });
       opts.current.onChanged();
       return true;
     } catch (e) {
-      if (e instanceof ApiError && e.code === "DRAFT_CONFLICT") setW((x) => (x ? { ...x, stale: true } : x));
+      if (conflicted(e)) setW((x) => (x && x.stamp === asked.stamp ? { ...x, stale: true } : x));
       say({ text: `The draft was not saved — ${errText(e)}`, error: true });
       return false;
     } finally { setBusy(false); }
@@ -954,8 +1108,27 @@ export function useCanvasEditor(src: Source | null, o: { select: (k: string | nu
     if (!c) return false;
     setBusy(true);
     try {
-      await chain.current;
-      const r = await capi.publish(id, { definition: c.def, layout: c.layout, baseRevision: c.base });
+      const r = await queue(wkey, async () => {
+        // this copy's token (none: it has no draft, and a draft saved elsewhere meanwhile is refused)
+        const s = storedFor(c), def = stable(c.def);
+        // the draft this Freeze stored is this copy's (the freeze or the cleanup after it may still fail)
+        const onDraft = (layout: NLayout) => (r: DraftInfo) => {
+          stored(c, r, def, stable(layout));
+          setW((x) => (x && x.stamp === c.stamp ? { ...x, draft: true, token: r.token, base: r.baseRevision ?? x.base, layout: took(x, c.layout, layout), stored: def, storedLayout: stable(layout), stale: false } : x));
+        };
+        const send = (token: string | null, layout: NLayout) => capi.publish(id, { definition: c.def, layout, baseRevision: c.base, token, onDraft: onDraft(layout) });
+        let r: Awaited<ReturnType<typeof send>>;
+        try {
+          r = await send(c.draft ? s.token : null, c.layout);
+        } catch (e) {
+          const rb = conflicted(e) && c.draft ? await rebase(s, stable(c.def), c.layout) : null;
+          if (!rb) throw e;
+          r = await send(rb.now.token, rb.layout);
+        }
+        frozen.current = { stamp: c.stamp, layout: srv.current?.stamp === c.stamp ? srv.current.layout : stable(c.layout) };
+        savesOf(wkey).own = []; // the draft is gone with them
+        return r;
+      });
       opts.current.onMsg({ text: r.created ? `${upper(wordsOf(capi).published)} as revision ${r.definition.revision}.` : "No change: the latest revision is the same." });
       opts.current.reload();
       opts.current.onChanged();
@@ -963,6 +1136,7 @@ export function useCanvasEditor(src: Source | null, o: { select: (k: string | nu
     } catch (e) {
       const ps = e instanceof ApiError && Array.isArray(e.details?.problems) ? e.details.problems as Problem[] : null;
       if (ps) setDiag({ key: stable(c.def), state: "ready", errors: ps, warnings: [] });
+      if (conflicted(e)) setW((x) => (x && x.stamp === c.stamp ? { ...x, stale: true } : x));
       say({ text: `Not ${wordsOf(capi).published} — ${errText(e)}${e instanceof ApiError && e.code === "STALE_REVISION" ? " (this copy is kept in the editor)" : ""}`, error: true });
       return false;
     } finally { setBusy(false); }
@@ -971,8 +1145,10 @@ export function useCanvasEditor(src: Source | null, o: { select: (k: string | nu
     const never = !src?.saved;
     if (!(await confirmAction({ title: "Discard the draft?", message: never ? `Discard the unpublished draft ${id}? It was never published: nothing of it stays.` : `Discard the unpublished draft of ${id}? The saved revisions stay.`, confirmLabel: "Discard draft" }))) return;
     try {
-      await chain.current;
-      await capi.discardDraft(id);
+      await queue(wkey, async () => {
+        await capi.discardDraft(id);
+        savesOf(wkey).own = [];
+      });
       if (never) opts.current.onDeleted(); else { opts.current.reload(); opts.current.onChanged(); }
     } catch (e) {
       say({ text: `The draft was not discarded — ${errText(e)}`, error: true });
@@ -987,7 +1163,8 @@ export function useCanvasEditor(src: Source | null, o: { select: (k: string | nu
     canUndo: w.past.length > 0, canRedo: w.future.length > 0,
     diag: pending ? { state: "pending", errors: diag.errors, warnings: diag.warnings } : diag,
     ...ed, say, select: o.select, saveDraft, publish, discardDraft, reload: o.reload,
-    revert: () => { setW(start(src)); say(null); },
+    // back to what is stored: the loaded copy, or (saved since it was loaded) the stored draft read again
+    revert: () => { if (srv.current?.token !== start(src).token) o.reload(); else { setW(start(src)); say(null); } },
   };
 }
 
@@ -1148,10 +1325,7 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
   const geo = sizing && preview ? geometry(def, reg, resizeLayout(layout, original, sizing.key, preview), mode, !!overlay) : original;
   const live = useRef({ onMove, onWire, onResize, onMarks, onSel, zoom, original, enclosed: (_b: Box): string[] => [], lasso: (_e: PointerEvent) => {} });
   live.current = { onMove, onWire, onResize, onMarks, onSel, zoom, original, enclosed: (b: Box) => enclosed(b), lasso: (e: PointerEvent) => lasso(e) };
-  const at = (e: { clientX: number; clientY: number }) => {
-    const r = svg.current?.getBoundingClientRect();
-    return { x: (e.clientX - (r?.left ?? 0)) / live.current.zoom, y: (e.clientY - (r?.top ?? 0)) / live.current.zoom };
-  };
+  const at = (e: { clientX: number; clientY: number }) => diagramPoint(e, svg.current, live.current.zoom);
   const acting = act?.type ?? null;
   // the canvas around the diagram (not its scroll bars) starts a selection rectangle too
   useEffect(() => {
@@ -1305,7 +1479,7 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
   });
   const stateOf = (p: string, port: string) => overlay?.nodes[p]?.inputs[port]?.state;
   return (
-    <svg ref={svg} className={`wf-graph dat-graph ncv-graph m-${mode}${acting === "wire" ? " wiring" : ""}`} width={geo.width * zoom} height={geo.height * zoom} viewBox={`0 0 ${geo.width} ${geo.height}`}
+    <svg ref={svg} className={`wf-graph dat-graph ncv-graph m-${mode}${acting === "wire" ? " wiring" : ""}`} width={geo.width * zoom} height={geo.height * zoom} viewBox={`${geo.left} ${geo.top} ${geo.width} ${geo.height}`}
       style={acting === "move" || acting === "box" ? { overflow: "visible" } : undefined}
       onPointerDown={lasso} data-testid="dat-graph" data-mode={mode} role="group" aria-label={`Graph of ${def.id}: ${ents.length} operations and ${data.length} data nodes, ${MODES[mode]} view`} onClick={() => { if (!moved.current) onSel(null); moved.current = false; }}>
       <defs>
@@ -2372,7 +2546,11 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
     setView({ zoom: clamp(Math.floor(ratio * 100) / 100), x: 0, y: 0 });
     setSeek({ x: 0, y: 0, n: Date.now() });
   };
-  const boxOf = (k: string | null) => (geo && k ? (k.startsWith("data:") ? geo.dat[k.slice(5)] : geo.op[k]) : undefined);
+  const boxOf = (k: string | null) => {
+    if (!geo || !k) return undefined;
+    const b = k.startsWith("data:") ? geo.dat[k.slice(5)] : geo.op[k];
+    return b && { ...b, x: b.x - geo.left, y: b.y - geo.top };
+  };
   const selBox = boxOf(sel);
   const resize = (key: string, size?: Size) => {
     if (geo && !ro) ed.commit(ed.def, resizeLayout(layout, geo, key, size));
@@ -2598,8 +2776,7 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
     const stencil = e.dataTransfer.getData("text/plain");
     if (!stencil.startsWith("ncv:") || ro || !geo) return;
     e.preventDefault();
-    const r = e.currentTarget.querySelector("svg")?.getBoundingClientRect();
-    const p = { x: (e.clientX - (r?.left ?? 0)) / zoom, y: (e.clientY - (r?.top ?? 0)) / zoom };
+    const p = diagramPoint(e, e.currentTarget.querySelector("svg"), zoom);
     const into = loops.filter((l) => { const b = geo.op[l]; return b && p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h; }).sort((a, b) => b.length - a.length)[0] ?? "";
     put(stencil.slice(4), into, p);
   };
