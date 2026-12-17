@@ -15,6 +15,8 @@ from `$CODEX_HOME/sessions/**/rollout-*-<id>.jsonl`, Claude Code from `$CLAUDE_C
 Sending a message runs the provider's CLI non-interactively in the session's folder (`opencode run --session`,
 `codex exec resume`, `claude -p --resume`); "Open in terminal" attaches the provider's own TUI to the session.
 Settings (kv): `monitor_folders` (extra folders to discover sessions in), `monitor_sessions` (the watched sessions).
+Each status item has a `dashboard` (monitor_context: goal, progress, changes since seen, today's activity — worked out
+from the transcript — and the user's notes / metadata / seen cursor, `PUT …/dashboard`).
 
 Folders on a machine (Machines view) are written `<machine>:<path>`; their sessions are read there over SSH
 (monitor_remote) and carry `machine` everywhere (watched entries, keys `provider:id@machine`, the session routes'
@@ -42,6 +44,7 @@ from .db import new_id
 from .deps import AppContext, require_auth, require_auth_mutating
 from .errors import ApiError, bad_request, conflict, not_found
 from .kv import kv_get, kv_put
+from . import monitor_context as mctx
 from . import monitor_remote as remote
 from .monitor_remote import RemoteError, split_folder
 
@@ -102,6 +105,8 @@ class Snapshot:
         self.error: str | None = None              # the last turn's error
         self.missing: str | None = None            # why it was not found (a machine that cannot be reached…)
         self.unreachable = False                   # on a machine that could not be reached: unknown, not gone
+        self.todos: list[dict[str, str]] = []      # the agent's latest to-do list / plan ({text, status})
+        self.read_failed = False                   # listed, but its transcript could not be read (export failed)
 
     def status(self, now: float, sending: bool) -> dict[str, Any]:
         last_text = next((m["text"] for m in reversed(self.messages) if m["role"] == "assistant" and m.get("text")), "")
@@ -124,6 +129,15 @@ class Snapshot:
             state, level, why = "idle", "ok", "the last turn finished"
         return {"state": state, "level": level, "reason": why, "last_text": last_text[-600:], "updated_at": _iso(self.updated),
                 "messages": len(self.messages)}
+
+
+def _tool_extras(s: Snapshot, tool: str | None, inp: Any) -> dict[str, Any]:
+    """A tool call's changed files (`paths`, on the message) and to-do list (the snapshot's latest)."""
+    todos = mctx.todo_list(tool, inp)
+    if todos is not None:
+        s.todos = todos
+    paths = mctx.edit_paths(tool, inp)
+    return {"paths": paths} if paths else {}
 
 
 def _tail_text(parts: list[str]) -> str:
@@ -169,10 +183,14 @@ def parse_opencode(s: Snapshot, rc: int, out: str, meta: dict[str, Any] | None) 
     if rc != 0 or start < 0:
         if meta:
             s.found, s.title, s.directory, s.updated = True, meta.get("title"), meta.get("directory"), _ms(meta.get("updated"))
+            s.read_failed = True
         return s
     try:
         d = json.loads(out[start:])
     except json.JSONDecodeError:
+        if meta:
+            s.found, s.title, s.directory, s.updated = True, meta.get("title"), meta.get("directory"), _ms(meta.get("updated"))
+            s.read_failed = True
         return s
     info = d.get("info") or {}
     s.found = True
@@ -188,24 +206,40 @@ def parse_opencode(s: Snapshot, rc: int, out: str, meta: dict[str, Any] | None) 
         t = mi.get("time") or {}
         created = _ms(t.get("created"))
         texts: list[str] = []
+        first_part: str | None = None
+
+        def flush_text() -> None:
+            # an answer's text in part order (before the tool calls that follow it), keyed by its first part: the
+            # messages only grow at the end while the turn runs, so the dashboard's cursors stay put
+            nonlocal first_part
+            if texts and role != "user" and _tail_text(texts):
+                s.messages.append({"role": role or "assistant", "text": _tail_text(texts), "time": _iso(created),
+                                   **({"key": first_part} if first_part else {})})
+            if role != "user":
+                texts.clear()
+                first_part = None
+
         for p in msg.get("parts") or []:
             pt = p.get("type")
-            if pt == "text" and not p.get("synthetic"):
-                texts.append(p.get("text") or "")
-            elif pt == "file":
-                texts.append(f"📎 {p.get('filename') or Path(str(p.get('url') or 'file')).name}")
+            if pt in ("text", "file") and not (pt == "text" and p.get("synthetic")):
+                first_part = first_part or p.get("id")
+                texts.append(p.get("text") or "" if pt == "text" else f"📎 {p.get('filename') or Path(str(p.get('url') or 'file')).name}")
             elif pt == "tool":
+                flush_text()
                 st = p.get("state") or {}
                 status = st.get("status")
                 title = st.get("title") or json.dumps(st.get("input") or {})[:160]
-                s.messages.append({"role": "tool", "tool": p.get("tool"), "status": status, "text": str(title)[:400], "time": _iso(created)})
+                s.messages.append({"role": "tool", "tool": p.get("tool"), "status": status, "text": str(title)[:400], "time": _iso(created),
+                                   **({"key": p["id"]} if p.get("id") else {}), **_tool_extras(s, p.get("tool"), st.get("input"))})
                 if status in ("pending", "running") and role == "assistant" and not t.get("completed"):
                     if p.get("tool") == "question":
                         s.pending = "the agent asks you a question"
                     elif now - (_ms((st.get("time") or {}).get("start")) or created or now) > TOOL_WAIT and (s.updated is None or now - s.updated > TOOL_WAIT):
                         s.pending = f"the tool `{p.get('tool')}` is waiting (likely a permission prompt in the terminal)"
-        if texts or role == "user":
-            s.messages.append({"role": role or "assistant", "text": _tail_text(texts), "time": _iso(created)})
+        if role == "user":
+            s.messages.append({"role": "user", "text": _tail_text(texts), "time": _iso(created)})
+        else:
+            flush_text()
         if role == "assistant":
             s.turn_open = not t.get("completed") and not mi.get("error")
             s.turn_started = created
@@ -283,13 +317,14 @@ def parse_codex(sid: str, text: str, mtime: float) -> Snapshot:
                     s.messages.append({"role": "assistant", "text": text, "time": ts})
             elif pt in ("function_call", "custom_tool_call", "local_shell_call"):
                 arg = p.get("arguments") or p.get("input") or ""
+                extras = _tool_extras(s, p.get("name") or pt, arg if arg else p.get("action"))
                 try:
                     a = json.loads(arg) if isinstance(arg, str) and arg.startswith("{") else arg
                     arg = a.get("cmd") or a.get("command") or arg if isinstance(a, dict) else arg
                 except (ValueError, AttributeError):
                     pass
                 s.messages.append({"role": "tool", "tool": p.get("name") or pt, "status": p.get("status") or "called",
-                                   "text": (arg if isinstance(arg, str) else json.dumps(arg))[:400], "time": ts})
+                                   "text": (arg if isinstance(arg, str) else json.dumps(arg))[:400], "time": ts, **extras})
     if not any(m["role"] == "user" for m in s.messages):  # older rollouts: the user's messages as response items
         for line in lines:
             try:
@@ -361,7 +396,8 @@ def parse_claude(sid: str, text: str, mtime: float) -> Snapshot:
                     open_tools[it.get("id") or ""] = (it.get("name") or "tool", _iso_ts(ts))
                     inp = it.get("input") or {}
                     desc = inp.get("command") or inp.get("file_path") or inp.get("description") or json.dumps(inp)[:200]
-                    s.messages.append({"role": "tool", "tool": it.get("name"), "status": "called", "text": str(desc)[:400], "time": ts})
+                    s.messages.append({"role": "tool", "tool": it.get("name"), "status": "called", "text": str(desc)[:400], "time": ts,
+                                       **_tool_extras(s, it.get("name"), inp)})
             if texts:
                 s.messages.append({"role": "assistant", "text": _tail_text(texts), "time": ts})
             s.error = (_tail_text(texts)[:500] or "API error") if d.get("isApiErrorMessage") else None
@@ -581,6 +617,38 @@ async def _remote_listing(ctx: AppContext, machine: str, extra: list[str] | None
 _sending: dict[str, dict[str, Any]] = {}   # "provider:id" -> {state, started, rc, output}
 _tasks: dict[str, asyncio.Task] = {}
 _cache: dict[str, tuple[float | None, float, Snapshot]] = {}  # key -> (updated marker, read at, snapshot)
+OC_SNAP_FRESH = 300.0  # an OpenCode export is read again after this long even when its listing did not change
+READ_RETRY = 30.0      # a failed export is tried again after this long (the last good one is shown meanwhile)
+
+
+def _busy(key: str) -> bool:
+    """A message to this session is being answered (its transcript changes under us: read it every time)."""
+    return (_sending.get(key) or {}).get("state") == "running"
+
+
+def _store_export(key: str, marker: float | None, snap: Snapshot, hit: tuple[float | None, float, Snapshot] | None,
+                  fresh: float) -> Snapshot:
+    """Cache an OpenCode export; a failed one keeps the last good snapshot and is retried after READ_RETRY."""
+    now = time.time()
+    if not snap.read_failed:
+        _cache[key] = (marker, now, snap)
+        return snap
+    keep = hit[2] if hit and hit[2].found and not hit[2].read_failed else snap
+    _cache[key] = (marker, now - max(0.0, fresh - READ_RETRY), keep)
+    return keep
+
+
+def expire_caches() -> None:
+    """The Refresh button: every session and listing is read again, but what was read stays as the fallback (a
+    machine that cannot be reached, a failed export) and slow listings are refreshed in the background."""
+    for k, (marker, _at, snap) in list(_cache.items()):
+        if not _busy(k):
+            _cache[k] = (marker, 0.0, snap)
+    stale = time.time() - OC_FRESH
+    for d, (at, rows) in list(_oc_dir.items()):
+        _oc_dir[d] = (min(at, stale), rows)
+    _auto_cache.clear()
+    remote.expire()
 
 
 async def _remote_read(ctx: AppContext, machine: str, reqs: list[tuple[str, str]]) -> None:
@@ -620,14 +688,14 @@ async def _remote_snapshot(ctx: AppContext, provider: str, sid: str, machine: st
     key = mkey(provider, sid, machine)
     hit = _cache.get(key)
     if provider != "opencode":
-        if not (hit and time.time() - hit[1] < 4 and key not in _sending):
+        if not (hit and time.time() - hit[1] < 4 and not _busy(key)):
             await _remote_read(ctx, machine, [(provider, sid)])
         return _cache[key][2]
     listing = (await _remote_listing(ctx, machine))["opencode"]
     meta = listing.get(sid)
     marker = _ms((meta or {}).get("updated"))
     fresh = 300 if marker is not None else 20  # not in a listed folder: no change marker, read again now and then
-    if hit and hit[0] == marker and time.time() - hit[1] < fresh and key not in _sending:
+    if hit and hit[0] == marker and time.time() - hit[1] < fresh and not _busy(key):
         return hit[2]
     s = Snapshot("opencode", sid)
     try:
@@ -640,8 +708,7 @@ async def _remote_snapshot(ctx: AppContext, provider: str, sid: str, machine: st
     snap = parse_opencode(s, rc, out, meta)
     if not snap.found:
         snap.missing = f"no OpenCode session with this id was found on {machine}"
-    _cache[key] = (marker, time.time(), snap)
-    return snap
+    return _store_export(key, marker, snap, hit, fresh)
 
 
 async def snapshot(ctx: AppContext, provider: str, sid: str, listing: dict[str, dict[str, Any]] | None = None,
@@ -652,11 +719,10 @@ async def snapshot(ctx: AppContext, provider: str, sid: str, listing: dict[str, 
     if provider == "opencode":
         marker = _ms((listing or {}).get(sid, {}).get("updated")) if listing is not None else None
         hit = _cache.get(key)
-        if hit and marker is not None and hit[0] == marker and time.time() - hit[1] < 300 and key not in _sending:
+        if hit and marker is not None and hit[0] == marker and time.time() - hit[1] < OC_SNAP_FRESH and not _busy(key):
             return hit[2]
         snap = await read_opencode(ctx, sid, listing)
-        _cache[key] = (marker, time.time(), snap)
-        return snap
+        return _store_export(key, marker, snap, hit, OC_SNAP_FRESH)
     f = _codex_file(sid) if provider == "codex" else _claude_file(sid)
     marker = f.stat().st_mtime if f else None
     hit = _cache.get(key)
@@ -680,7 +746,36 @@ def _app_job_state(ctx: AppContext, provider: str, sid: str) -> dict[str, Any] |
     return None
 
 
-async def _item(ctx: AppContext, w: dict[str, Any], listing: dict[str, dict[str, Any]] | None, folders: dict[str, str]) -> dict[str, Any]:
+def _dash_kv(ctx: AppContext) -> tuple[dict[str, str], dict[str, dict[str, Any]], dict[str, str]]:
+    """The dashboard's user data: notes, metadata and seen cursors by session key (read once per request)."""
+    def obj(key: str) -> dict[str, Any]:
+        v = kv_get(ctx, key, {})
+        return v if isinstance(v, dict) else {}
+
+    notes = {k: v for k, v in obj(mctx.NOTES_KEY).items() if isinstance(v, str)}
+    meta = {k: v for k, v in obj(mctx.META_KEY).items() if isinstance(v, dict)}
+    seen = {k: v for k, v in obj(mctx.SEEN_KEY).items() if isinstance(v, str)}
+    return notes, meta, seen
+
+
+def _dashboard(key: str, snap: Snapshot, st: dict[str, Any], dkv: tuple[dict[str, str], dict[str, dict[str, Any]], dict[str, str]]) -> dict[str, Any]:
+    notes, meta, seen = dkv
+    m = meta.get(key) or {}
+    out = mctx.default_meta()
+    out["notes"] = notes.get(key, "")
+    if m.get("priority") in mctx.PRIORITIES:
+        out["priority"] = m["priority"]
+    for k in ("tags", "related", "depends_on"):
+        out[k] = [x for x in m.get(k) or [] if isinstance(x, str)]
+    out["group"] = m.get("group") if isinstance(m.get("group"), str) else ""
+    out["parked"] = bool(m.get("parked"))
+    goal = m.get("goal") if isinstance(m.get("goal"), str) and m["goal"].strip() else None
+    # goal: what is shown (the user's own goal's first line, else the automatic one); goal_own: the user's, as written
+    return {**out, **mctx.derive(key, snap, st, seen.get(key), goal, time.time()), "goal_own": goal or ""}
+
+
+async def _item(ctx: AppContext, w: dict[str, Any], listing: dict[str, dict[str, Any]] | None, folders: dict[str, str],
+                dkv: tuple[dict[str, str], dict[str, dict[str, Any]], dict[str, str]] | None = None) -> dict[str, Any]:
     machine = w.get("machine") or None
     snap = await snapshot(ctx, w["provider"], w["id"], listing, machine)
     key = _wkey(w)
@@ -700,7 +795,8 @@ async def _item(ctx: AppContext, w: dict[str, Any], listing: dict[str, dict[str,
             "starred": key in _starred(ctx),
             "title": snap.title, "directory": snap.directory,
             "folder": folder, "folder_name": folders.get(folder or ""), "model": snap.model, "found": snap.found,
-            "status": st, "app_job": app, "send": send and {k: v for k, v in send.items() if k != "output"}}
+            "status": st, "app_job": app, "send": send and {k: v for k, v in send.items() if k != "output"},
+            "dashboard": _dashboard(key, snap, st, dkv if dkv is not None else _dash_kv(ctx))}
 
 
 def _folder_names(ctx: AppContext) -> dict[str, str]:
@@ -947,8 +1043,12 @@ async def add_watched(body: WatchIn, ctx: AppContext = Depends(require_auth_muta
 
 
 @router.get("/monitor/status")
-async def status(ctx: AppContext = Depends(require_auth)):
-    """The watched sessions with their state; `alarms` counts those that need you."""
+async def status(refresh: bool = Query(False, description="read every session again now (the Refresh button)"),
+                 ctx: AppContext = Depends(require_auth)):
+    """The watched sessions with their state and dashboard; `alarms` counts those that need you. Sessions are read
+    again when they changed (or their cache is old); `refresh` reads them all again now."""
+    if refresh:
+        expire_caches()
     watched = _watched(ctx)
     have = {_wkey(w) for w in watched}
     auto = [{"provider": x["provider"], "id": x["id"], "auto": True, **({"machine": x["machine"]} if x.get("machine") else {})}
@@ -962,7 +1062,8 @@ async def status(ctx: AppContext = Depends(require_auth)):
         if w.get("machine") and w["provider"] != "opencode":
             per.setdefault(w["machine"], []).append((w["provider"], w["id"]))
     await asyncio.gather(*(_remote_read(ctx, m, reqs) for m, reqs in per.items()))
-    items = await asyncio.gather(*(_item(ctx, w, listing, names) for w in watched))
+    dkv = _dash_kv(ctx)
+    items = await asyncio.gather(*(_item(ctx, w, listing, names, dkv) for w in watched))
     for it, w in zip(items, watched, strict=True):
         it["auto"] = bool(w.get("auto"))
     machines = {w["machine"] for w in watched if w.get("machine")} | set(_by_machine(_folders(ctx)))
@@ -1251,6 +1352,98 @@ def star(provider: str, sid: str, body: StarIn, machine: str | None = MachineQ, 
     return {"starred": body.starred}
 
 
+class DashboardIn(BaseModel):
+    """Only the fields given are changed; `seen` marks the session seen up to that cursor (\"\": never seen)."""
+    notes: str | None = Field(None, max_length=50_000)
+    priority: str | None = Field(None, pattern="^(high|normal|low)$")
+    tags: list[Annotated[str, Field(max_length=100)]] | None = Field(None, max_length=100)
+    group: str | None = Field(None, max_length=200)
+    related: list[Annotated[str, Field(max_length=300)]] | None = Field(None, max_length=500)
+    depends_on: list[Annotated[str, Field(max_length=300)]] | None = Field(None, max_length=500)
+    parked: bool | None = None
+    goal: str | None = Field(None, max_length=1000)  # the user's own goal ("": back to the automatic one)
+    seen: str | None = Field(None, max_length=100)
+
+
+@router.put("/monitor/session/{provider}/{sid}/dashboard")
+async def put_dashboard(provider: str, sid: str, body: DashboardIn, machine: str | None = MachineQ,
+                        ctx: AppContext = Depends(require_auth_mutating)):
+    """The dashboard's user data of a session: notes, priority, tags, group, links (monitor keys), parked, own goal,
+    and the seen cursor. Async on purpose: the read-modify-write of the kv keys runs without interleaving."""
+    if provider not in PROVIDERS:
+        raise not_found("unknown provider", "PROVIDER_UNKNOWN")
+    if body.seen and mctx.parse_cursor(body.seen) is None:
+        raise bad_request("seen must be a cursor given by /monitor/status", "INVALID_CURSOR")
+    key = mkey(provider, sid, machine)
+    given = {k: v for k, v in body.model_dump().items() if v is not None}
+    if "notes" in given:
+        notes = kv_get(ctx, mctx.NOTES_KEY, {})
+        notes = notes if isinstance(notes, dict) else {}
+        if given["notes"].strip():
+            notes[key] = given["notes"]
+        else:
+            notes.pop(key, None)
+        kv_put(ctx, mctx.NOTES_KEY, notes)
+    if "seen" in given:
+        seen = kv_get(ctx, mctx.SEEN_KEY, {})
+        seen = seen if isinstance(seen, dict) else {}
+        if given["seen"]:
+            seen[key] = given["seen"]
+        else:
+            seen.pop(key, None)
+        kv_put(ctx, mctx.SEEN_KEY, seen)
+    fields = {k: v for k, v in given.items() if k not in ("notes", "seen")}
+    if fields:
+        meta = kv_get(ctx, mctx.META_KEY, {})
+        meta = meta if isinstance(meta, dict) else {}
+        m = dict(meta.get(key) or {}) if isinstance(meta.get(key), dict) else {}
+        for k, v in fields.items():
+            if k in ("related", "depends_on"):
+                v = mctx.clean_keys(v, key)
+            elif k == "tags":
+                v = mctx.clean_tags(v)
+            elif k == "group":
+                v = v.strip()
+            elif k == "goal" and not v.strip():
+                v = ""  # back to the automatic goal (kept as written otherwise)
+            m[k] = v
+        defaults = {**mctx.default_meta(), "goal": ""}
+        m = {k: v for k, v in m.items() if k in defaults and v != defaults[k]}
+        if m:
+            meta[key] = m
+        else:
+            meta.pop(key, None)
+        kv_put(ctx, mctx.META_KEY, meta)
+    return {"ok": True}
+
+
+def _forget_dashboard(ctx: AppContext, keys: set[str]) -> None:
+    """Deleted sessions: their notes, metadata and seen cursor, and the links other sessions had to them."""
+    if not keys:
+        return
+    for name in (mctx.NOTES_KEY, mctx.SEEN_KEY):
+        v = kv_get(ctx, name, {})
+        if isinstance(v, dict) and keys & set(v):
+            kv_put(ctx, name, {k: x for k, x in v.items() if k not in keys})
+    meta = kv_get(ctx, mctx.META_KEY, {})
+    if isinstance(meta, dict):
+        out: dict[str, Any] = {}
+        for k, m in meta.items():
+            if k in keys or not isinstance(m, dict):
+                continue
+            m = dict(m)
+            for f in ("related", "depends_on"):
+                if isinstance(m.get(f), list):
+                    m[f] = [x for x in m[f] if x not in keys]
+                    if not m[f]:
+                        m.pop(f)
+            if m:
+                out[k] = m
+        if out != meta:
+            kv_put(ctx, mctx.META_KEY, out)
+    mctx.forget(keys)
+
+
 def _labels(ctx: AppContext) -> dict[str, str]:
     v = kv_get(ctx, LABELS_KEY, {})
     return {k: x for k, x in v.items() if isinstance(x, str)} if isinstance(v, dict) else {}
@@ -1346,6 +1539,7 @@ def _forget(ctx: AppContext, keys: set[str]) -> None:
     kv_put(ctx, "monitor_sessions", [w for w in _watched(ctx) if _wkey(w) not in keys])
     labels = {k: v for k, v in _labels(ctx).items() if k not in keys}
     kv_put(ctx, LABELS_KEY, labels)
+    _forget_dashboard(ctx, keys)
     for k in keys:
         _cache.pop(k, None)
     _oc_cache.clear()

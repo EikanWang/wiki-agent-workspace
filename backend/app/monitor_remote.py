@@ -279,3 +279,10 @@ async def listing(ctx: Any, machine: str, folders: list[str]) -> dict[str, Any]:
 
 def forget() -> None:
     _lists.clear()
+
+
+def expire() -> None:
+    """Listings are refreshed on their next use (in the background: the last one is still returned meanwhile)."""
+    stale = time.time() - FRESH
+    for k, (at, got) in list(_lists.items()):
+        _lists[k] = (min(at, stale), got)

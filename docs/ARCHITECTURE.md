@@ -149,6 +149,9 @@ backend/app/
                    error / stalled / idle), discovery by folder, send (provider CLI on the session), open in
                    terminal, star / label / delete; kv monitor_folders / monitor_sessions / monitor_auto /
                    monitor_labels / monitor_starred; /monitor/…
+  monitor_context.py  Agents dashboard: cached local transcript summaries, catch-up since the last visit and UTC
+                   daily activity; per-session organization, notes and visit cursors in monitor_meta / monitor_notes /
+                   monitor_seen (kv). The monitor uses the same summaries for local and remote sessions.
   monitor_remote.py  the same for folders `<machine>:<path>`: the machine's opencode CLI, and a small Python helper
                    on stdin listing changed Codex / Claude transcripts (one ssh call per machine and refresh)
   dashboard.py     status / health of app sessions (jobs) of chosen folders — /agent-dashboard
