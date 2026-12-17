@@ -800,7 +800,8 @@ function geometry(def: WDef, reg: NRegistry, layout: NLayout, mode: Mode, values
   }
   const boxes = [...Object.values(op), ...Object.values(dat)];
   // Saved positions can extend above or left of zero. Move the viewport, not the layout.
-  const left = Math.min(0, ...boxes.map(b => b.x - 20)), top = Math.min(0, ...boxes.map(b => b.y - 24));
+  // the margin keeps the outline of a selected and marked card in view at the smallest zoom (RING_GAP.room)
+  const left = Math.min(0, ...boxes.map(b => b.x - RING_GAP.room)), top = Math.min(0, ...boxes.map(b => b.y - RING_GAP.room));
   return { ents, data, edges, ports, op, dat, producer, folded, fold, left, top,
     width: Math.max(320, ...boxes.map(b => b.x + b.w)) + 60 - left,
     height: Math.max(200, ...boxes.map(b => b.y + b.h)) + 50 - top };
@@ -872,6 +873,9 @@ function isolatedGeometry(def: WDef, reg: NRegistry, layout: NLayout, key: strin
     width: Math.max(320, ...boxes.map((b) => b.x + b.w)) + 60, height: Math.max(200, ...boxes.map((b) => b.y + b.h)) + 50 };
   return { geo, iso: { key, found: !!(focusData || focusEnt), ins, outs, producers, consumers, flow } };
 }
+/** Screen pixels from a card to the centre of its selection outline and of a mark's outline around a selection, and
+    the diagram units the outermost outline (7px and half its 2px line) needs at the smallest zoom: 8 / 0.3 ≈ 27. */
+const RING_GAP = { selected: 3.5, around: 7, room: 28 };
 function diagramPoint(e: { clientX: number; clientY: number }, svg: SVGSVGElement | null, zoom: number) {
   const r = svg?.getBoundingClientRect(), origin = svg?.viewBox.baseVal;
   return { x: (e.clientX - (r?.left ?? 0)) / zoom + (origin?.x ?? 0),
@@ -1451,17 +1455,20 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
   const start = sizing && (sizing.key.startsWith("data:") ? original.dat[sizing.key.slice(5)] : original.op[sizing.key]);
   const preview = sizing && start ? { w: start.w + sizing.dx, h: start.h + sizing.dy } : undefined;
   const geo = sizing && preview ? geometry(def, reg, resizeLayout(layout, original, sizing.key, preview), mode, !!overlay) : original;
-  const live = useRef({ onMove, onWire, onResize, onMarks, onSel, zoom, original, enclosed: (_b: Box): string[] => [], lasso: (_e: PointerEvent) => {} });
-  live.current = { onMove, onWire, onResize, onMarks, onSel, zoom, original, enclosed: (b: Box) => enclosed(b), lasso: (e: PointerEvent) => lasso(e) };
+  const live = useRef({ onMove, onWire, onResize, onMarks, onSel, zoom, original, enclosed: (_b: Box): string[] => [], lasso: (_e: PointerEvent) => {}, blank: (_e: MouseEvent) => {} });
+  live.current = { onMove, onWire, onResize, onMarks, onSel, zoom, original, enclosed: (b: Box) => enclosed(b), lasso: (e: PointerEvent) => lasso(e), blank: (e: MouseEvent) => blank(e) };
   const at = (e: { clientX: number; clientY: number }) => diagramPoint(e, svg.current, live.current.zoom);
   const acting = act?.type ?? null;
-  // the canvas around the diagram (not its scroll bars) starts a selection rectangle too
+  // the canvas around the diagram (not its scroll bars) starts a selection rectangle too, and a click there selects nothing
   useEffect(() => {
     const host = svg.current?.parentElement;
     if (!host) return;
-    const down = (e: PointerEvent) => { if (e.target === host && e.offsetX < host.clientWidth && e.offsetY < host.clientHeight) live.current.lasso(e); };
+    const inside = (e: MouseEvent) => e.target === host && e.offsetX < host.clientWidth && e.offsetY < host.clientHeight;
+    const down = (e: PointerEvent) => { if (inside(e)) live.current.lasso(e); };
+    const click = (e: MouseEvent) => { if (inside(e)) live.current.blank(e); };
     host.addEventListener("pointerdown", down);
-    return () => host.removeEventListener("pointerdown", down);
+    host.addEventListener("click", click);
+    return () => { host.removeEventListener("pointerdown", down); host.removeEventListener("click", click); };
   }, []);
   useEffect(() => {
     if (!acting) return;
@@ -1483,7 +1490,11 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
     const up = (e: PointerEvent) => {
       const a = cur.current;
       setAct(null);
-      if (a?.type === "move" && moved.current) live.current.onMove(a.key, Math.round(a.dx), Math.round(a.dy));
+      if (a?.type === "move" && moved.current) {
+        live.current.onMove(a.key, Math.round(a.dx), Math.round(a.dy));
+        // the click that ends the drag (wherever it lands) is no selection; a drag released off the canvas leaves none to skip
+        window.setTimeout(() => { moved.current = false; }, 0);
+      }
       if (a?.type === "resize" && moved.current) {
         const { original, onResize } = live.current;
         const b = a.key.startsWith("data:") ? original.dat[a.key.slice(5)] : original.op[a.key];
@@ -1557,7 +1568,18 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
       <path d="M-12,-2 L-2,-12 M-7,-2 L-2,-7" fill="none" stroke="currentColor" strokeWidth="1.6" />
     </g>
   );
+  // a click on empty canvas (the sheet, the space around it, an open Loop's body) selects nothing and unmarks every node;
+  // with Shift or Ctrl (adding to the marks) it keeps both
+  const blank = (e: { target: EventTarget | null; shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) => {
+    if (moved.current) { moved.current = false; return; }
+    // a port is not canvas, whether or not it starts a wire
+    if (e.shiftKey || e.ctrlKey || e.metaKey || (e.target as Element | null)?.closest?.(".ncv-port")) return;
+    onSel(null);
+    if (marks.length) onMarks?.([], false);
+  };
   const click = (key: string) => (e: React.MouseEvent) => {
+    // an open Loop's body is canvas: its title bar selects the Loop
+    if ((e.target as Element).classList?.contains("ncv-body")) return;
     e.stopPropagation();
     if (moved.current) { moved.current = false; return; }
     if ((e.shiftKey || e.ctrlKey || e.metaKey) && !key.startsWith("data:") && !readOnly) onMark(key); else onSel(key);
@@ -1626,11 +1648,26 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
       onMenu(key, r.left + 12, r.top + 12);
     },
   };
+  // the selection and the marks are outlined above every node, edge and run state (below the ports), so no node style
+  // hides them; their strokes do not scale and their distance from the card is in screen pixels (RING_GAP), at any zoom
+  const kindAt = new Map(ents.map((e) => [e.path, String(e.node.kind ?? "")]));
+  const ring = (key: string, what: "selected" | "marked", px: number) => {
+    const data = key.startsWith("data:"), b = data ? dat[key.slice(5)] : op[key], k = kindAt.get(key);
+    if (!b) return null;
+    const gap = px / zoom, r = (data ? 14 : k === "loop" ? 12 : k === "decision" || k === "branch" ? 2 : 8) + gap;
+    const box = { x: b.x - gap, y: b.y - gap, width: b.w + 2 * gap, height: b.h + 2 * gap, rx: r };
+    return (
+      <g key={`${what}|${key}`} className={`ncv-ring ${what}`} data-testid="ncv-ring" data-key={key} data-ring={what}>
+        {what === "selected" && <rect {...box} className="ncv-ring-halo" />}
+        <rect {...box} className="ncv-ring-line" />
+      </g>
+    );
+  };
   return (
     <svg ref={svg} className={`wf-graph dat-graph ncv-graph m-${mode}${acting === "wire" ? " wiring" : ""}`} width={geo.width * zoom} height={geo.height * zoom} viewBox={`${geo.left} ${geo.top} ${geo.width} ${geo.height}`}
       style={acting === "move" || acting === "box" ? { overflow: "visible" } : undefined}
       onPointerDown={lasso} data-testid="dat-graph" data-mode={mode} data-isolated={only ? only.key : undefined} role="group"
-      aria-label={only ? `Data flow of ${only.key.startsWith("data:") ? only.key.slice(5) : only.key} only: ${ents.length} operations and ${data.length} data nodes` : `Graph of ${def.id}: ${ents.length} operations and ${data.length} data nodes, ${MODES[mode]} view`} onClick={() => { if (!moved.current) onSel(null); moved.current = false; }}>
+      aria-label={only ? `Data flow of ${only.key.startsWith("data:") ? only.key.slice(5) : only.key} only: ${ents.length} operations and ${data.length} data nodes` : `Graph of ${def.id}: ${ents.length} operations and ${data.length} data nodes, ${MODES[mode]} view`} onClick={blank}>
       <defs>
         <marker id="ncv-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" className="wf-arrowhead forward" /></marker>
         <marker id="ncv-arrow-data" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" className="ncv-arrowhead-data" fill="none" /></marker>
@@ -1773,6 +1810,10 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
           </g>
         );
       })}
+      <g className="ncv-rings" aria-hidden="true">
+        {sel && ring(sel, "selected", RING_GAP.selected)}
+        {marks.map((m) => ring(m, "marked", m === sel ? RING_GAP.around : RING_GAP.selected))}
+      </g>
       <g className="ncv-handles">
         {ents.flatMap((e) => {
           const p = ports[e.path], lbl = `${e.path}.`, cp = fold.compact.has(e.path);

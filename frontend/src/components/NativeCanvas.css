@@ -68,6 +68,15 @@
 .ncv-size { padding: 6px 0; flex-wrap: wrap; }
 .ncv-size input { width: 5em; }
 .ncv-graph .wf-node.dim, .ncv-graph .wf-edge.dim, .ncv-graph .ncv-control.dim, .ncv-graph .ncv-dataflow.dim { opacity: .3; }
+.ncv-graph { --ncv-sel: light-dark(#0b5fc4, #9ad0ff); }
+/* the selected node: a solid outline with a soft halo and a tinted card; a marked node: a dashed outline (and "☑ marked") */
+.ncv-graph.dat-graph .wf-node.selected > rect { fill: color-mix(in srgb, var(--ncv-sel) 10%, var(--bg)); }
+.ncv-graph .ncv-rings { pointer-events: none; }
+/* screen pixels at every zoom (the gaps from the card are set in RING_GAP): a solid 2.5px line in a 7px halo, a dashed 2px line */
+.ncv-graph .ncv-ring rect { fill: none; vector-effect: non-scaling-stroke; }
+.ncv-graph .ncv-ring-halo { stroke: color-mix(in srgb, var(--ncv-sel) 30%, transparent); stroke-width: 7; }
+.ncv-graph .ncv-ring-line { stroke: var(--ncv-sel); stroke-width: 2.5; }
+.ncv-graph .ncv-ring.marked .ncv-ring-line { stroke-width: 2; stroke-dasharray: 6 3; }
 .ncv-graph .wf-node.hl > rect { stroke: var(--green); stroke-width: 3; }
 .ncv-graph .wf-node.marked > rect { stroke-dasharray: 2 3; stroke-width: 3; }
 .ncv-graph .ncv-marquee { fill: color-mix(in srgb, var(--primary) 10%, transparent); stroke: var(--primary); stroke-dasharray: 4 3; pointer-events: none; }
