@@ -2888,12 +2888,13 @@ puts a key in use by hand (for key files: runs the switch command, and shows its
 clears the results and goes back to key 1. It works while no agent can run.
 
 **Switch automatically when a key fails** is on by default. Changes take effect immediately and survive restarts.
-Turn it off to keep the current key after a provider rejection. The turn fails without an automatic retry. You can
-still switch manually, including with **Find a working key**.
+Turn it off to keep the current key after a provider rejection. A switch already in progress can still finish,
+but the server will skip the automatic retry. You can still switch manually, including with **Find a working key**.
 
 Each file shows the last result since startup or reset. *Switch accepted* means the switch command accepted that
 file. A provider rejection or unsuccessful switch marks it *failed*. After the retry delay, *last attempt failed*
-remains visible until a new result. *Status unknown* means there is no recorded result, even if the file is in use.
+remains visible until a new result. The open dialog refreshes the countdown every minute or when the delay expires,
+whichever comes first. *Status unknown* means there is no recorded result, even if the file is in use.
 Opening the dialog and adding files to the pool do not run the switch command.
 
 With key files, also:

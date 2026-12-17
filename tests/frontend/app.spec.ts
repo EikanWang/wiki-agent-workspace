@@ -7527,6 +7527,39 @@ test("Account menu: default agent and model for new sessions", async ({ page }) 
   await expect.poll(async () => (await (await page.request.get("/api/v1/agent-defaults")).json()).provider).toBeNull();
 });
 
+test("Account menu: API key files — expiry refresh cannot undo a newer toggle", async ({ page }) => {
+  const status = (auto_switch: boolean, failed: boolean) => ({
+    mode: "files", auto_switch, models: [], candidates: [], retry_minutes: 30,
+    keys: [{ index: 1, label: "first.token", active: true, exists: true, private: true,
+      status: "failed", failed, retry_in_seconds: failed ? 0 : null }],
+  });
+  let reads = 0;
+  let release!: () => void;
+  const delayed = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/api/v1/agent-keys**", async (route) => {
+    if (route.request().method() === "POST") {
+      await route.fulfill({ json: status(false, true) });
+      return;
+    }
+    const read = ++reads;
+    if (read === 2) await delayed;
+    await route.fulfill({ json: status(read <= 2, read === 1) });
+  });
+  await login(page);
+  await page.getByTestId("account-menu").click();
+  await page.getByTestId("agent-defaults").click();
+  const row = page.getByTestId("agent-key-1");
+  const auto = page.getByTestId("agent-key-auto");
+  await expect(row).toContainText("eligible in 1 min");
+  await expect.poll(() => reads).toBe(2);
+  await auto.click();
+  await expect(auto).not.toBeChecked();
+  release(); // The old GET says auto-switch is still on and there is no countdown left.
+  await expect.poll(() => reads).toBe(3);
+  await expect(row).toContainText("last attempt failed");
+  await expect(auto).not.toBeChecked();
+});
+
 test("Account menu: API key files — select a file for the pool, find a working key, remove an added one", async ({ page }) => {
   const key = (index: number, name: string, extra: Record<string, unknown> = {}) => ({
     index, label: `API key ${index} (${name})`, script: `/keys/${name}`, exists: true, active: false, chosen: false, failed: false,

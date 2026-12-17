@@ -776,6 +776,33 @@ async def test_a_rejected_api_key_switches_to_the_next_one_and_the_turn_runs_aga
     base.configure_env_script(None)
 
 
+async def test_disabling_auto_switch_during_key_activation_keeps_new_key_without_retry(tmp_path, monkeypatch):
+    from backend.app.agents import base
+
+    files = [str(tmp_path / name) for name in ("first.token", "second.token")]
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def delayed_switch(path):
+        assert path == files[1]
+        started.set()
+        await finish.wait()
+        return True, ""
+
+    monkeypatch.setattr(base, "_run_switch", delayed_switch)
+    base.configure_key_files(files, "fake-key-switch")
+    task = asyncio.create_task(base.switch_key(files[0], "quota"))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=2)
+        base.set_auto_switch(False)
+        finish.set()
+        assert await task is None  # JobManager must not replay the turn
+        assert base.active_key() == files[1]
+        assert [k["status"] for k in base.key_status()["keys"]] == ["failed", "accepted"]
+    finally:
+        task.cancel()
+        base.configure_key_files(None, None)
+
+
 async def test_key_files_switch_through_the_switch_command_and_a_refused_key_is_skipped(running_app, settings, tmp_path,
                                                                                          fake_env, monkeypatch):
     """Keys as files: the agent's background service reads the key from a file (key_target), so the server switches by

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ApiError, ModelList, get, post, put, variantsFor } from "../api";
 import { forgetModelLists } from "./ModelChoice";
 
@@ -22,7 +22,9 @@ export default function AgentDefaultsDialog({ onClose }: { onClose: () => void }
   const [keyFile, setKeyFile] = useState("");
   const paths = keyFile.split("\n").map((p) => p.trim()).filter(Boolean);
   const [keyNote, setKeyNote] = useState<string | null>(null);
+  const keyRevision = useRef(0);
   const keyAction = (path: string, body?: unknown) => {
+    keyRevision.current++;
     setBusy(true);
     setErr(null);
     setKeyNote(null);
@@ -40,11 +42,34 @@ export default function AgentDefaultsDialog({ onClose }: { onClose: () => void }
     }).finally(() => setBusy(false));
   };
   useEffect(() => {
-    get<AgentKeys>("/agent-keys").then(setKeys).catch(() => undefined);
+    if (busy || !keys?.keys.some((k) => k.failed)) return;
+    const revision = keyRevision.current;
+    let live = true;
+    // The API rounds down to whole seconds. Refresh after expiry or once a minute.
+    const delay = Math.min(60, ...keys.keys.filter((k) => k.failed).map((k) => (k.retry_in_seconds ?? 59) + 1));
+    let timer: number;
+    const refresh = () => {
+      if (!live || revision !== keyRevision.current) return;
+      get<AgentKeys>("/agent-keys").then((result) => {
+        if (live && revision === keyRevision.current) setKeys(result);
+      }).catch(() => {
+        if (live && revision === keyRevision.current) timer = window.setTimeout(refresh, 30000);
+      });
+    };
+    timer = window.setTimeout(refresh, delay * 1000);
+    return () => { live = false; window.clearTimeout(timer); };
+  }, [busy, keys]);
+  useEffect(() => {
+    let live = true;
+    const revision = keyRevision.current;
+    get<AgentKeys>("/agent-keys").then((result) => {
+      if (live && revision === keyRevision.current) setKeys(result);
+    }).catch(() => undefined);
     get<Defaults>("/agent-defaults").then((r) => { setD(r); setProvider(r.provider ?? ""); setModel(r.model ?? ""); setVariant(r.variant ?? ""); })
       .catch((e) => setErr((e as ApiError).message));
     get<{ providers: Record<string, { available: boolean }> }>("/bootstrap")
       .then((b) => setProvs(Object.entries(b.providers ?? {}).map(([name, c]) => ({ name, available: c.available })))).catch(() => undefined);
+    return () => { live = false; };
   }, []);
   useEffect(() => {
     setList(null);

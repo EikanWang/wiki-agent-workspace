@@ -517,6 +517,10 @@ async def switch_key(used: str | None, reason: str) -> tuple[str, str] | None:
                 log.warning("agent key %s failed and no other key is usable now", key_label(used))
                 return None
             if (await _activate(cand[0]))[0]:
+                # The command may have completed after the user disabled failover. Keep its
+                # activation result, but don't authorize another attempt at the failed turn.
+                if not _auto_switch:
+                    return None
                 return key_label(used), key_label(cand[0])
 
 
