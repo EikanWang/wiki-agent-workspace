@@ -174,30 +174,45 @@ function AgentCopy({ machine, machines, onChanged, providers, defaultProvider }:
   const [preview, setPreview] = useState<CopyPreview | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [configStatus, setConfigStatus] = useState("");
+  const [error, setError] = useState("");
+  const showStatus = provider === "opencode" && source === "local" && configStatus;
+  const choices = Object.entries(preview?.choices ?? {}).filter(([action]) => !(showStatus && action === "config"));
   const url = `/machines/${machine.name}/agent-copy`;
   const from = source === "local" ? "this server" : source;
   const run = async (action?: string) => {
     setBusy(true);
-    setMessage("");
+    setError("");
     try {
       if (action && preview) {
         if (!await confirmAction({ title: `Copy ${provider} environment from ${from} to ${machine.name}?`, message: preview.choices[action] +
           (action === "config" ? ". Existing files are protected." : ". All commands on this machine may receive sensitive values from this server."), confirmLabel: "Apply to " + machine.name })) return;
         await post(url, { provider, source, action, revision: preview.revision });
+        if (action === "config") {
+          // File creation does not change the forwarding plan or registry revision.
+          setConfigStatus(`Created opencode.json on ${machine.name}.`);
+          return;
+        }
         setMessage(`Applied to ${machine.name}: ${preview.choices[action]}`);
+        setPreview(null);
         await onChanged();
       }
       setPreview(await post<CopyPreview>(url, { provider, source }));
     } catch (e) {
-      setPreview(null);
-      setMessage((e as ApiError).message);
+      if (action === "config" && (e as ApiError).code === "CONFIG_EXISTS") {
+        setConfigStatus(`opencode.json already exists on ${machine.name}. Nothing was overwritten.`);
+      } else {
+        // Keep a previous preview if refreshing it failed. Apply still verifies its revision.
+        if (action) setPreview(null);
+        setError((e as ApiError).message);
+      }
     } finally { setBusy(false); }
   };
   return <details className="small">
     <summary>Copy agent environment</summary>
     <div className="machine-form">
       <label>Agent
-        <select disabled={busy || !agents.length} value={provider} onChange={e => { setProvider(e.target.value); setPreview(null); setMessage(""); }}>
+        <select disabled={busy || !agents.length} value={provider} onChange={e => { setProvider(e.target.value); setPreview(null); setMessage(""); setError(""); }}>
           {agents.map(p => <option key={p} value={p}>{p}{providers[p].available ? "" : " (unavailable on this server)"}</option>)}
         </select>
       </label>
@@ -205,7 +220,7 @@ function AgentCopy({ machine, machines, onChanged, providers, defaultProvider }:
         {tool ? (tool.ok ? `${provider} found on target at last probe.` : `${provider} missing on target at last probe.`) : "Target CLI availability unknown."} This action does not install or sign in to an agent.
       </div>}
       <label>Copy to {machine.name} from
-        <select disabled={busy} value={source} onChange={e => { setSource(e.target.value); setPreview(null); setMessage(""); }}>
+        <select disabled={busy} value={source} onChange={e => { setSource(e.target.value); setPreview(null); setMessage(""); setError(""); }}>
           {machines.filter(m => m.kind === "machine" && m.name !== machine.name).map(m =>
             <option key={m.name} value={m.name}>{m.name === "local" ? "This server" : m.name}</option>)}
         </select>
@@ -213,10 +228,12 @@ function AgentCopy({ machine, machines, onChanged, providers, defaultProvider }:
       <div className="muted">{source === "local" ? "Server forwarding options." : "Saved machine forwarding rules only."} {provider === "opencode" ? (source === "local" ? "Also supports sanitized OpenCode defaults (models, provider lists, regions and variable references)." : "Choose This server for sanitized OpenCode defaults.") : "Provider config copying is unsupported."} No remote environment, logins or keys are copied. Forwarding affects all agents and commands on the target.</div>
       <div><button className="btn small" disabled={busy || !providers[provider]} onClick={() => void run()}>Preview changes</button></div>
       {message && <div role="status">{message}</div>}
+      {showStatus && <div role="status">{configStatus}</div>}
+      {error && <div role="alert" className="error-text">{error}</div>}
       {preview && <>
         {preview.notes.map(note => <div key={note}>{note}</div>)}
-        {!Object.keys(preview.choices).length && <div>No changes available.</div>}
-        {Object.entries(preview.choices).map(([action, label]) => <div key={action}>
+        {!choices.length && <div>No changes available.</div>}
+        {choices.map(([action, label]) => <div key={action}>
           {label} <button className="btn small" disabled={busy} onClick={() => void run(action)}>Copy {action}…</button>
         </div>)}
       </>}
@@ -262,7 +279,7 @@ function EnvSection(props: EnvProps) {
         <div className="small" data-testid="machine-env-summary">
           {summary.length ? summary.join(" · ") : <span className="muted">Nothing: the machine uses only its own environment.</span>}
           {machine.source === "config" && <div className="muted small">Set in the config file (forward_env, env_vars, forward_proxy, ca_bundle).</div>}
-          <AgentCopy key={machine.name} {...props} />
+          <AgentCopy key={`${machine.name}:${machine.ssh}:${machine.work_dir}`} {...props} />
         </div>
       )}
       {edit && (

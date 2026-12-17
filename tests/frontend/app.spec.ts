@@ -6359,6 +6359,30 @@ test("Machines: add a bastion and a machine behind it, check hop by hop, trust h
   const agent = env.getByRole("combobox", { name: "Agent", exact: true });
   await agent.selectOption("opencode");
   await expect(env).toContainText("sanitized OpenCode defaults");
+  // A successful create consumes just that choice. Even a failed later preview keeps the result.
+  const copyUrl = `**/machines/box-${tag}/agent-copy`;
+  let previews = 0;
+  await page.route(copyUrl, async route => {
+    if (route.request().postDataJSON().action === "config") return route.fulfill({ json: { applied: "config" } });
+    if (++previews === 2) return route.fulfill({ status: 503, json: { error: { code: "OFFLINE", message: "Preview unavailable" } } });
+    return route.fulfill({ json: { choices: { config: "Create opencode.json", proxy: "Enable proxy" }, notes: [], revision: "test" } });
+  });
+  const preview = env.getByRole("button", { name: "Preview changes" });
+  const copyConfig = env.getByRole("button", { name: "Copy config…" });
+  await preview.click();
+  await copyConfig.click();
+  await page.getByTestId("confirm-ok").click();
+  await expect(env).toContainText("Created opencode.json");
+  await expect(copyConfig).toHaveCount(0);
+  await expect(env.getByRole("button", { name: "Copy proxy…" })).toBeEnabled();
+  await preview.click();
+  await expect(env).toContainText("Preview unavailable");
+  await expect(env).toContainText("Created opencode.json");
+  await expect(env.getByRole("button", { name: "Copy proxy…" })).toBeEnabled();
+  await preview.click();
+  await expect(env.getByRole("button", { name: "Copy proxy…" })).toBeEnabled();
+  await expect(copyConfig).toHaveCount(0);
+  await page.unroute(copyUrl);
   for (const provider of ["codex", "antigravity"]) {
     await agent.selectOption(provider);
     await expect(env.getByRole("button", { name: "Copy proxy…" })).toHaveCount(0);

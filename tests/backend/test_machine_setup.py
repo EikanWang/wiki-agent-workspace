@@ -27,7 +27,7 @@ from test_development import make_source, new_branch_ws, wait_editor, wait_run
 from backend.app.agents.base import configure_env_script
 from backend.app.config import DevHost, DevSettings
 from backend.app.development import targets
-from backend.app.machines import bootstrap, envfwd, agent_copy
+from backend.app.machines import agent_copy, bootstrap, envfwd, registry
 
 TOKEN_VALUE = "tok-SECRET-0123456789"
 PROXY_WITH_CREDS = "http://alice:pr0xy-pass@proxy.example:3128"
@@ -261,6 +261,41 @@ async def test_terminal_on_a_machine_gets_the_environment(running_app, fwd_setti
         await api.delete(f"/api/v1/terminals/{t['id']}")
 
 
+def test_agent_copy_skips_invalid_actions(tmp_path):
+    target = DevHost(name='dst', ssh='dst', source='ui', forward_env=True,
+                     env_vars=[f'VAR{i}' for i in range(registry.MAX_ENV_VARS)])
+    source = DevHost(name='src', ssh='src', forward_env=True, env_vars=['EXTRA'],
+                     ca_bundle=str(tmp_path / 'missing.pem'), forward_proxy=True)
+    preview, changes, _ = agent_copy.plan(target, source, False, 'codex')
+    assert set(preview['choices']) == set(changes) == {'proxy'}
+    assert any('Skipped names' in note and str(registry.MAX_ENV_VARS) in note for note in preview['notes'])
+    assert any('Skipped ca' in note and 'does not exist' in note for note in preview['notes'])
+
+
+def test_agent_copy_partial_provider_and_script_refs(clean):
+    config = clean / '.config/opencode/opencode.json'
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({
+        'model': 'custom-bedrock/special', 'small_model': 'other/standard',
+        'enabled_providers': ['other', 'custom-bedrock'], 'disabled_providers': ['alternate'],
+        'provider': {
+            'custom-bedrock': {'npm': 'custom-adapter', 'models': {'special': {'name': 'custom'}},
+                               'options': {'region': 'us-west-2', 'apiKey': '{env:PROCESS_TOKEN}'}},
+            'alternate': {'models': {'empty': {}}},
+        }}))
+    target = DevHost(name='target', ssh='dst', source='ui', forward_env=True)
+    preview, changes, cfg = agent_copy.plan(target, None, True, 'opencode')
+    assert cfg == {'small_model': 'other/standard', 'provider': {'custom-bedrock': {'options': {
+        'region': 'us-west-2', 'apiKey': '{env:PROCESS_TOKEN}'}}}}
+    notes = ' '.join(preview['notes'])
+    assert 'custom provider adapters' in notes and 'model, enabled_providers, disabled_providers' in notes
+    assert 'PROCESS_TOKEN' in notes and 'server process' in notes and 'names' not in changes
+    target.forward_env = False
+    preview, changes, _ = agent_copy.plan(target, None, True, 'opencode')
+    assert 'no process-only' in preview['choices']['script']
+    assert changes['names']['env_vars'] == ['PROCESS_TOKEN']
+
+
 def test_agent_copy_preserves_conflicting_forwarding_modes():
     named = DevHost(name='named', ssh='one', source='ui', forward_env=True, env_vars=['A'], ca_bundle='/one.pem')
     all_vars = DevHost(name='all', ssh='two', source='ui', forward_env=True, ca_bundle='/two.pem')
@@ -340,10 +375,11 @@ async def test_agent_copy(running_app, tmp_path, workspace, fake_env, clean):
     applied = await api.post(url, json=body)
     assert applied.status_code == 200, applied.text
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
-    assert json.loads(path.read_text()) == {'model': 'bedrock/x', 'provider': {'bedrock': {'options': {
+    assert json.loads(path.read_text()) == {'provider': {'bedrock': {'options': {
         'token': '{env:ACCESS_TOKEN}', 'region': 'us-west-2'}}}}
     path.write_text('target specific')
-    assert (await api.post(url, json=body)).status_code == 409
+    existing = await api.post(url, json=body)
+    assert existing.status_code == 409 and existing.json()['error']['code'] == 'CONFIG_EXISTS'
     assert path.read_text() == 'target specific'
     assert 'secret-value' not in _all_ssh_args(fake_env)
 

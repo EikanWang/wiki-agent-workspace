@@ -1138,14 +1138,20 @@ Bastions have only ✎.
   separately. A machine contributes its saved forwarding rules only: named variables are combined, existing CA
   bundles are kept, and all-script and named forwarding cannot replace each other. Named suggestions skip
   server-local names, agent home/config overrides and other agents' prefixes. All-script forwarding is broader:
-  it uses the shared script, including future additions. Forwarding applies to every
+  it uses the shared script, including future additions, but misses variables set only in the server process.
+  Preview lists references without explicit named forwarding; check them in **Edit** or set them on the target.
+  No values are checked. Invalid changes (such as a missing CA file or more than 200 merged names) are
+  skipped with an explanation. Forwarding applies to every
   command on the target and can supply credentials at runtime. Config-file machines manage forwarding there.
   **This server** offers proxy and configured agent script forwarding. These rules are shared by all agents.
   `codex` and `antigravity` support forwarding only; copying their configuration files is unsupported.
   Only `opencode` with **This server** as source can also create a new 0600
   `<work folder>/opencode/opencode.json` with supported model settings, provider lists, regions and `{env:NAME}`
-  references. Forwarding referenced names is a separate choice. Preview works offline; creation requires SSH and
-  fails if the file exists. No SSH settings, installs, remote shell environment, login files or keys are cloned.
+  references. Custom adapters, model definitions and unsupported options are omitted, along with dependent
+  default models and provider lists. Preview flags these omissions; configure custom models separately on the
+  target. Forwarding referenced names is a separate choice. Preview works offline; creation requires SSH.
+  Once the file is created or found to exist, the panel shows that result in place of the copy button and keeps
+  forwarding available. No SSH settings, installs, remote shell environment, login files or keys are cloned.
 
 A machine cannot be renamed (workspaces refer to it by name) or removed while a workspace runs on it or another
 machine is reached through it.

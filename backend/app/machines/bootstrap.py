@@ -170,7 +170,7 @@ def _clean(v: Any, secret: bool = False) -> Any:
     return None if secret else v
 
 
-def sanitized_opencode_config(files: list[Path] | None = None) -> tuple[dict[str, Any], list[str]]:
+def sanitized_opencode_config(files: list[Path] | None = None, *, partial: set[str] | None = None) -> tuple[dict[str, Any], list[str]]:
     """(the settings a machine gets, the {env:NAME} variables they refer to)."""
     merged: dict[str, Any] = {}
     for f in files if files is not None else opencode_config_files():
@@ -186,6 +186,13 @@ def sanitized_opencode_config(files: list[Path] | None = None) -> tuple[dict[str
                     else:
                         merged[k] = d[k]
     clean = _clean(merged) or {}
+    # Record dependency information before empty/secret-only definitions disappear. Never
+    # pass the unsanitized definitions back to callers.
+    if partial is not None and isinstance(merged.get('provider'), dict):
+        for name, definition in merged['provider'].items():
+            if (not isinstance(definition, dict) or definition.keys() - {'options'}
+                    or clean.get('provider', {}).get(name) != definition):
+                partial.add(name)
     refs = sorted(set(re.findall(r"\{env:([A-Za-z_][A-Za-z0-9_]*)\}", json.dumps(clean))))
     return clean, refs
 
