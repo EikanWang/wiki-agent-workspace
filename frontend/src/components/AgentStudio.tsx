@@ -18,7 +18,7 @@ import {
 } from "./agentStudioApi";
 import { cap, errText, type Msg, short, Status } from "./studio/common";
 import { StudioLibrary } from "./studio/StudioCatalog";
-import StudioDesigner from "./studio/StudioDesigner";
+import StudioDesigner, { type OpenChoice } from "./studio/StudioDesigner";
 import ComponentEditor from "./studio/StudioEditors";
 import { ProjectPanel } from "./studio/StudioComposition";
 import StudioProjectAgent from "./studio/StudioProjectAgent";
@@ -698,10 +698,18 @@ function StudioProject({ shown, store, project, projectName, item, library, forc
     else { setComponent(sel.definition); onLibrary(true); }
   }, [sel?.definition, sel?.kind, onLibrary]);
   useEffect(() => { onWorkflow(flowItem?.definition ?? null); }, [flowItem?.definition, onWorkflow]);
-  const open = (id: string, kind = "workflow") => {
+  const select = (id: string, kind = "workflow") => {
     setCatalog(false);
     onSelect(id);
     if (kind !== "workflow") onLibrary(true);
+  };
+  // a workflow opened from the library goes through the Designer's guard, as its own Open… does: a workflow open in
+  // one of its tabs is shown there, another one replaces it after a confirmation when unsaved changes would be lost
+  const guard = useRef<((definition: string) => Promise<OpenChoice>) | undefined>(undefined);
+  const open = (id: string, kind = "workflow") => {
+    const g = guard.current;
+    if (kind !== "workflow" || !g || !flowItem) { select(id, kind); return; }
+    void g(id).then((c) => { if (c !== "cancel") select(c === "shown" ? flowItem.definition : id); });
   };
   const lastFocus = useRef<HTMLElement | null>(null);
   const comps = usePane("studio.project.components", 220, 170, 420);
@@ -711,7 +719,7 @@ function StudioProject({ shown, store, project, projectName, item, library, forc
   if (!items) return <div className="agentsys-empty muted">Opening project…</div>;
   return <>
     {flowItem && <div className="as-keep" hidden={!inDesigner} data-testid="as-designer-slot" data-shown={shown && inDesigner}>
-      <StudioDesigner key={flowItem.definition} store={store} project={project} projectName={projectName} item={flowItem} items={items} onChanged={reload} onOpen={open} shown={shown && inDesigner} linkedRun={linkedRun} />
+      <StudioDesigner key={flowItem.definition} store={store} project={project} projectName={projectName} item={flowItem} items={items} onChanged={reload} onOpen={select} guard={guard} shown={shown && inDesigner} linkedRun={linkedRun} />
     </div>}
     {(forces || forcesSeen) && <div className="as-keep" hidden={!forces} data-testid="as-forces-slot" data-shown={shown && forces}>
       <ForcePanel store={store} project={project} shown={shown && forces} revisions={revisionsKey} onChanged={reload} onOpenRun={openRun} onCancelRun={cancelRun} />

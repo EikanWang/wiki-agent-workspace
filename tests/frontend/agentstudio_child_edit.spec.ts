@@ -493,14 +493,138 @@ test("Agent Studio child tabs: nested Edit child and Open child tabs keep each t
   await lv.getByTestId("as-child-back").click();
   await expect(tabOf(wf, mid, "view")).toHaveAttribute("data-active", "true");
   await expect(op(designerCanvas(mv), "Call")).toBeFocused();
-  // the call panel's Open child refocuses the open Leaf r1 tab
+  // Open child of the same call refocuses the open Leaf r1 tab
   await selectNode(designerCanvas(mv), "Call");
-  await designerCanvas(mv).getByTestId("as-d-call-open").click();
+  await designerCanvas(mv).getByTestId("cmp-open-child").click();
   await expect(tabOf(wf, leaf, "view")).toHaveAttribute("data-active", "true");
   await expect(wf.getByTestId("as-wtab")).toHaveCount(3);
   // closing the clean Middle r1 closes Leaf r1 too, without a question
   await tabOf(wf, mid, "view").getByTestId("as-wtab-close").click();
   await expect(dialog).toHaveCount(0);
   await expect(wf.getByTestId("as-tabs")).toHaveCount(0);
+  expect(errs).toEqual([]);
+});
+
+/** The next frozen revision of an existing workflow. */
+async function revise(call: Call, store: string, project: string, definition: string, body: unknown) {
+  const api = `/studio/stores/${store}`;
+  const d = await call("POST", `${api}/drafts`, { project, definition, body, layout: {}, requestId: `r-${definition}-${Date.now()}` });
+  expect(d.status, JSON.stringify(d.body)).toBe(201);
+  const cur = (await call("GET", `${api}/drafts/${d.body.draft}`)).body;
+  const f = await call("POST", `${api}/drafts/${d.body.draft}/freeze`, { generation: cur.generation, requestId: `rf-${definition}-${Date.now()}` });
+  expect(f.status, JSON.stringify(f.body)).toBe(201);
+}
+
+test("Agent Studio child tabs: Open… and the project catalog show an open tab or ask before unsaved work is discarded; a rename keeps a tab's edits; a rebound call pins nothing; the tab strip keeps the keyboard focus and scrolls to the active tab", async ({ page }) => {
+  const { call, errs } = await login(page);
+  const store = `chg-${Date.now().toString(36)}`;
+  const { view, project } = await blankProject(page, store);
+  const leaf = await frozen(call, store, project, "Leaf", CHILD);
+  const mid = await frozen(call, store, project, "Middle", ONE_CALL(leaf));
+  const other = await frozen(call, store, project, "Other", CHILD);
+  await revise(call, store, project, other, CHILD);
+  const main = await frozen(call, store, project, "Main", parent(mid, other));
+  // Main r2: A calls Other r1 (Other r2 is newer), no longer Middle
+  await revise(call, store, project, main, parent(other, other));
+  const wf = await openFlow(page, view, store, "Main");
+  const cv = designerCanvas(wf);
+  const dialog = page.getByTestId("confirm-dialog");
+
+  // Edit child of A in Main r1 (where A calls Middle)
+  await wf.getByTestId("as-revision").first().selectOption("1");
+  await selectNode(cv, "A");
+  await expect(cv.getByTestId("as-d-call")).toHaveAttribute("data-workflow", mid);
+  await cv.getByTestId("as-d-call-edit").click();
+  const m = childOf(wf, mid);
+  await expect(m.getByTestId("as-title").first()).toHaveText("Middle");
+  await expect(m.getByTestId("as-child-pin")).toHaveText("A pins r1 (the newest)");
+  // back on Main r2, A calls Other r1 with r2 newer: Middle's caller bar offers no pin of Other at A
+  await rootTab(wf).getByTestId("as-wtab-go").click();
+  await wf.getByTestId("as-revision").first().selectOption("2");
+  await selectNode(cv, "A");
+  await expect(cv.getByTestId("as-d-call")).toHaveAttribute("data-workflow", other);
+  await tabOf(wf, mid, "edit").getByTestId("as-wtab-go").click();
+  await expect(m.getByTestId("as-child-pin")).toHaveText("A no longer calls Middle");
+  await expect(m.getByTestId("as-child-pin")).toHaveAttribute("data-calls", "false");
+  await expect(m.getByTestId("as-child-adopt")).toHaveCount(0);
+
+  // the keyboard: the arrow keys move between tabs and the focus stays on the tab strip (each tab has a node
+  // selected, which gets the focus again when its tab is shown otherwise)
+  await selectNode(designerCanvas(m), "Call");
+  const go = (t: Locator) => t.getByTestId("as-wtab-go");
+  await go(tabOf(wf, mid, "edit")).focus();
+  await go(tabOf(wf, mid, "edit")).press("ArrowLeft");
+  await expect(rootTab(wf)).toHaveAttribute("data-active", "true");
+  await expect(go(rootTab(wf))).toBeFocused();
+  await go(rootTab(wf)).press("ArrowRight");
+  await expect(tabOf(wf, mid, "edit")).toHaveAttribute("data-active", "true");
+  await expect(go(tabOf(wf, mid, "edit"))).toBeFocused();
+
+  // a rename of Middle (the catalog read again after a save) relabels its tab and keeps its unsaved edit
+  const mcv = designerCanvas(m);
+  await stencil(mcv, "data").click();
+  await expect(m).toHaveAttribute("data-unsaved", "true");
+  await page.route(`**/api/v1/studio/stores/${store}/projects/*/catalog`, async (r) => {
+    const res = await r.fetch();
+    const body = await res.json();
+    for (const d of body.definitions) if (d.definition === mid) d.name = "Middle renamed";
+    await r.fulfill({ response: res, json: body });
+  });
+  await go(rootTab(wf)).click();
+  await stencil(cv, "data").click();
+  await wf.getByTestId("as-d-save").first().click();
+  await expect(wf).toHaveAttribute("data-unsaved", "false");
+  await expect(go(tabOf(wf, mid, "edit"))).toHaveText("Middle renamed ●");
+  await expect(m).toHaveAttribute("data-unsaved", "true");
+  await expect(mcv.locator('[data-testid="dat-node"][data-data="data"]')).toHaveCount(1);
+
+  // the strip scrolls the active tab into view when it overflows (here a tab shown by Open…, not focused)
+  const strip = wf.getByTestId("as-tabs");
+  await strip.evaluate((el) => { (el as HTMLElement).style.maxWidth = "90px"; });
+  await expect.poll(() => strip.evaluate((el) => el.scrollLeft)).toBe(0);
+  await wf.getByTestId("as-d-open").first().selectOption({ label: "Middle renamed" });
+  await expect(tabOf(wf, mid, "edit")).toHaveAttribute("data-active", "true");
+  await expect.poll(() => strip.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+  await go(tabOf(wf, mid, "edit")).focus();
+  await go(tabOf(wf, mid, "edit")).press("Home");
+  await expect.poll(() => strip.evaluate((el) => el.scrollLeft)).toBe(0);
+
+  // Open… of another workflow with Main and Middle unsaved asks first; Cancel keeps both as they are
+  await stencil(cv, "data").click();
+  await expect(wf).toHaveAttribute("data-unsaved", "true");
+  await wf.getByTestId("as-d-open").first().selectOption({ label: "Leaf" });
+  await expect(dialog).toContainText("Main, Middle renamed have unsaved changes");
+  await dialog.getByTestId("confirm-cancel").click();
+  await expect(wf.getByTestId("as-title").first()).toHaveText("Main");
+  await expect(wf).toHaveAttribute("data-unsaved", "true");
+  await expect(wf.getByTestId("as-wtab")).toHaveCount(2);
+
+  // the project catalog: a workflow open in a tab is shown there (nothing is asked or lost)
+  const lib = async (definition: string) => {
+    await view.getByTestId("as-tab-library").click();
+    await view.getByTestId("as-library-catalog").click();
+    const l = view.getByTestId("as-library");
+    await l.locator(`[data-testid="lib-item"][data-kind="workflow"][data-id="${definition}"]`).click();
+    await l.getByTestId("lib-open-workflow").click();
+  };
+  await lib(mid);
+  await expect(view.getByTestId("as-designer-slot")).toBeVisible();
+  await expect(tabOf(wf, mid, "edit")).toHaveAttribute("data-active", "true");
+  await expect(m).toHaveAttribute("data-unsaved", "true");
+  await lib(main);
+  await expect(rootTab(wf)).toHaveAttribute("data-active", "true");
+  await expect(wf).toHaveAttribute("data-unsaved", "true");
+  // another workflow asks before Main and its tabs are replaced: Cancel keeps them, confirmed it opens
+  await lib(leaf);
+  await expect(dialog).toContainText("Main, Middle renamed have unsaved changes");
+  await dialog.getByTestId("confirm-cancel").click();
+  await expect(dialog).toHaveCount(0);
+  await expect(view.getByTestId("as-workflow").first()).toHaveAttribute("data-definition", main);
+  await lib(leaf);
+  await dialog.getByTestId("confirm-ok").click();
+  const lw = view.getByTestId("as-workflow").first();
+  await expect(lw).toHaveAttribute("data-definition", leaf);
+  await expect(view.getByTestId("as-designer-slot")).toBeVisible();
+  await expect(lw.getByTestId("as-tabs")).toHaveCount(0);
   expect(errs).toEqual([]);
 });

@@ -660,9 +660,12 @@ one edit tab per workflow (the root's own workflow included), because drafts and
 **Open child** (`view`; also Enter or a double-click on a selected call, and **open** in the call hierarchy,
 which opens a tab per level) loads the pinned revision (`?revision=N`) read-only (`Source.readOnly`): no draft is
 read and no layout is stored. An open tab with the same key (edit: the definition; view: definition and revision)
-is shown again instead, and moves under its new caller unless that caller is below it. **Open…** in a child tab
-shows the tab of that workflow when one is open, else replaces the root Designer, asking first when a child tab
-has unsaved changes. Closing a tab closes the tabs opened from it, after a confirmation when one has unsaved
+is shown again instead, and moves under its new caller unless that caller is below it. **Open…** in any tab, a
+workflow Designer in the dock and the project Library's **Open workflow** (AgentStudio's `StudioProject`, through
+the root's `guard`) share one decision: the tab of that workflow is shown when one is open, else the root Designer
+is replaced, after a confirmation when the root or a child tab has unsaved changes. A rename (a new catalog name)
+relabels the tabs without loading any Designer again. The caller bar of a tab checks that its call site still
+names the tab's workflow: a rebound or removed call shows no pin and pins nothing. Closing a tab closes the tabs opened from it, after a confirmation when one has unsaved
 changes. Leaving a tab (Back, a caller in the trail, **Open…**) first stores its pending layout change (`settle`),
 so a reload right after keeps moved nodes. A child that cannot be loaded still shows its caller bar, with
 **Retry**. Tabs live in the page only: a reload starts with the root workflow alone.

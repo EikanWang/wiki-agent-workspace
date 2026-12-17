@@ -2403,12 +2403,17 @@ which close with Escape.
     every child tab, in the order you opened them; ● marks unsaved changes. Each tab keeps its own zoom, selection,
     unsaved edits and undo history while you switch between tabs. Opening a child that is already open (the same
     workflow with Edit child, or the same pinned revision with Open child) shows its tab again instead of a second
-    copy. **Open…** of a workflow that is open in a tab shows that tab. **×** (or a middle click) closes a tab and
-    the tabs opened from it; when one of them has unsaved changes you are asked first (the stored draft and
-    revisions stay). The first tab cannot be closed. Open tabs are not kept across a page reload.
+    copy. **Open…** of a workflow that is open in a tab, or **Open workflow** in the project Library's catalog,
+    shows that tab. Opening any other workflow replaces the Designer and closes its tabs: when the first tab or a
+    child tab has unsaved changes you are asked first, and **Cancel** keeps everything as it was. **×** (or a middle
+    click) closes a tab and the tabs opened from it; when one of them has unsaved changes you are asked first (the
+    stored draft and revisions stay). The first tab cannot be closed. In the tab strip, the arrow keys, Home and End
+    move between tabs and keep the focus on the strip; the strip scrolls to the shown tab when it does not fit. Open
+    tabs are not kept across a page reload.
   - **Callers and pins.** The bar above a child tab shows the callers (each name shows its tab, with the focus on
     the call), the call and its pinned revision, and **← Back to *caller*** shows the caller's tab exactly as you
-    left it, with the focus on the call. Each child keeps its own layout, so moving nodes in one child does not
+    left it, with the focus on the call. When that call no longer calls the child (you rebound or removed it in the
+    caller), the bar says ***call* no longer calls *child*** and offers no pin. Each child keeps its own layout, so moving nodes in one child does not
     move them in a sibling or in the caller. Freezing the child does not change the caller: the call keeps its
     revision and the inspector says **r*N* is newer**. **Pin r*N* here** (or **Pin r*N* at *call*** in the bar)
     switches the call to it in the caller's draft, with its ports, data and routes reconciled. **Undo** reverts

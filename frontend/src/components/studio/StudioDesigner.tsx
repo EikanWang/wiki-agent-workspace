@@ -35,13 +35,21 @@ import { confirmAction } from "../Confirm";
 export interface DesignerProps { store: string; project: string; projectName: string; item: Item; items: Item[]; onChanged: () => void; onOpen: (definition: string) => void; shown?: boolean;
   /** a run to show (`at` tells two requests for the same run apart) */
   linkedRun?: { run: string; at: number };
+  /** The root Designer's guard of the workflows opened from outside it (the project catalog, the component list): set
+      to a function that shows the tab of that workflow when one is open ("shown"), or, after a confirmation when
+      this Designer or a child tab has unsaved changes, lets the host replace it ("replace"; "cancel" if declined).
+      `onOpen` itself replaces the Designer without asking. */
+  guard?: React.MutableRefObject<((definition: string) => Promise<OpenChoice>) | undefined>;
   /** Set when this Designer is a child tab of a root Designer (Edit child, Open child): the caller bar on top. */
   tab?: TabProps }
+export type OpenChoice = "shown" | "replace" | "cancel";
 /** A workflow above a child tab; `back` shows its tab again (every tab stays open). */
 interface Crumb { definition: string; name: string; back: () => void }
 /** What the caller bar of an edited child shows: the trail of callers, the call site, the revision the site pins
     (null: the call names no revision) and, when the child has a newer one, its explicit adoption at the site. */
-interface Caller { trail: Crumb[]; site: string; pinned: number | null; newest: number | null; adopt: (() => void) | null; adoptHint: string; unsaved: boolean; msg: Msg }
+interface Caller { trail: Crumb[]; site: string; pinned: number | null; newest: number | null; adopt: (() => void) | null; adoptHint: string; unsaved: boolean; msg: Msg;
+  /** false: the call at `site` no longer calls this child (it was rebound or removed): no pin is shown or adopted */
+  calls: boolean }
 /** The child workflow tabs of a root Designer, as in a file editor: each tab is a Designer kept mounted (its working
     copy, undo history, selection and viewport stay) until it is closed. `edit`: the child workflow itself (its draft
     or newest revision; one tab per workflow). `view`: the revision a call pins, read-only (one tab per revision).
@@ -52,7 +60,9 @@ interface TabSpec { id: string; definition: string; mode: TabMode; revision: num
 const ROOT = "root";
 /** What each tab tells the root about itself: unsaved changes, and the caller bar of a tab opened from its call `site`
     (`sig` changes whenever any of that does, so the root draws the tabs and the caller bars again). */
-interface Report { unsaved: boolean; callerAt: (site: string) => Omit<Caller, "trail">; sig: string }
+interface Report { unsaved: boolean;
+  /** edits of the working copy that are stored nowhere (closing or replacing the tab loses them: asked first) */
+  loses: boolean; callerAt: (site: string, definition: string) => Omit<Caller, "trail">; sig: string }
 interface Hub {
   open: (from: string, site: string, definition: string, mode: TabMode, revision: number | null, then?: string[]) => void;
   /** Show the tab `id`; `site`: the call there gets the focus (Back, a caller in the trail). */
@@ -61,7 +71,7 @@ interface Hub {
   /** Open… of a workflow: its open tab (the root's own workflow, or the tab editing it), else it opens at the root. */
   openWorkflow: (definition: string) => void;
 }
-interface TabProps { spec: TabSpec; hub: Hub; caller: Caller; sites: string[]; back: { site: string; n: number } | null }
+interface TabProps { spec: TabSpec; hub: Hub; caller: Caller; sites: { site: string; definition: string }[]; back: { site: string; n: number } | null }
 type DockTab = "inspector" | "diagnostics" | "runs" | "interact" | "discussion" | "component" | "debugger";
 /** What the author was looking at, per workflow, while the Designer was closed (a return, or a reload, restores it).
     `side`: kept since the dock is the side panel (an older record's bottom-dock tab and state are not restored). */
@@ -123,7 +133,7 @@ export default function StudioDesigner(p: DesignerProps) {
   return <CanvasApiContext.Provider value={capi}><Designer {...p} capi={capi} skill={skill} agent={agent} kid={kid} /></CanvasApiContext.Provider>;
 }
 
-function Designer({ store, project, projectName, item, items, onChanged, onOpen, shown = true, tab, capi, skill, agent, kid, linkedRun }: DesignerProps & { capi: CanvasApi; skill: React.MutableRefObject<CanvasApi["openSkill"]>; agent: React.MutableRefObject<CanvasApi["newAgent"]>; kid: React.MutableRefObject<CanvasApi["openChild"]> }) {
+function Designer({ store, project, projectName, item, items, onChanged, onOpen, shown = true, guard, tab, capi, skill, agent, kid, linkedRun }: DesignerProps & { capi: CanvasApi; skill: React.MutableRefObject<CanvasApi["openSkill"]>; agent: React.MutableRefObject<CanvasApi["newAgent"]>; kid: React.MutableRefObject<CanvasApi["openChild"]> }) {
   // a pinned revision opened with Open child: read-only, its own selection and viewport
   const fixed = tab?.spec.mode === "view" ? tab.spec.revision : null;
   const key = `${store}|${item.definition}${fixed != null ? `@${fixed}` : ""}`;
@@ -159,6 +169,8 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   const [naming, setNaming] = useState<string | null>(null);
   // the root Designer holds the child tabs (StudioDesigner of a child, mounted beside it, hidden when not shown)
   const host = !tab;
+  const onOpenNow = useRef(onOpen);
+  onOpenNow.current = onOpen;
   const myTab = tab?.spec.id ?? ROOT;
   const [tabs, setTabs] = useState<TabSpec[]>([]);
   const tabsNow = useRef(tabs);
@@ -170,7 +182,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   const reports = useRef(new Map<string, Report>());
   const [, setTick] = useState(0);
   const seq = useRef(0);
-  const openAny = useRef<(d: string) => void>(() => undefined);
+  const openAny = useRef<(d: string) => Promise<OpenChoice>>(async () => "replace");
   const ownHub = useMemo<Hub>(() => {
     const above = (id: string): string[] => { const out: string[] = []; for (let t = tabsNow.current.find((x) => x.id === id); t; t = tabsNow.current.find((x) => x.id === t!.parent)) out.push(t.id); return out; };
     const show = (id: string, site?: string) => { setActive(id); if (site) setBack({ tab: id, site, n: ++seq.current }); };
@@ -196,7 +208,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
         reports.current.set(id, r);
         if (was?.sig !== r.sig) setTick((n) => n + 1);
       },
-      openWorkflow: (d) => openAny.current(d),
+      openWorkflow: (d) => void openAny.current(d).then((c) => { if (c === "replace") onOpenNow.current(d); }),
     };
   }, [item.definition]);
   const hub = tab?.hub ?? ownHub;
@@ -238,7 +250,8 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
       const reg = await capi.registry("studio@1", agentPins(((d && !revision ? d.body : v.body) ?? { nodes: {} }) as WDef));
       const draft: DraftInfo | null = d ? { definition: asDef(v, d.body), layout: d.layout, baseRevision: v.revisions.find((r) => r.revision === d.baseRevision)?.number ?? null, token: `${d.draft}:${d.generation}` } : null;
       const head = Math.max(0, ...v.revisions.map((r) => r.number));
-      const readOnly = fixed != null ? `${item.name} r${fixed} is the revision a call pins: read-only. Choose Edit child to change ${item.name} itself.` : undefined;
+      // the name as read with the revision (a rename later does not load the Designer again)
+      const readOnly = fixed != null ? `${v.name} r${fixed} is the revision a call pins: read-only. Choose Edit child to change ${v.name} itself.` : undefined;
       setSt({ view: v, reg: { ...reg, source: capi.key }, src: { stamp: ++stamp.current, id: item.definition, saved: v.body ? asDef(v, v.body, v.number) : null, layout: revisionLayout(store, v.revision, v.layout), draft, head, readOnly } });
       setView(v);
       setLoadError(null);
@@ -248,7 +261,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
       setMsg({ text, error: true });
       setLoadError(text);
     }
-  }, [base, capi, item.definition, item.name, fixed, loadRuns]);
+  }, [base, capi, item.definition, fixed, loadRuns]);
   useEffect(() => { void load(); }, [load]);
   // a Designer that could not load tries again each time it is shown again (an edited child reopened)
   const shownBefore = useRef(shown);
@@ -302,24 +315,26 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
     try { await edNow.current?.settle(); } catch { /* a failed layout save reports itself */ }
     go();
   })();
-  const open = (d: string) => leave(() => (host ? openAny.current(d) : onOpen(d)));
-  // the root: Open… of a workflow shows its tab when one is open; another one replaces the root Designer, and so
-  // closes every child tab (after a confirmation when one has unsaved changes)
-  openAny.current = (d: string) => {
-    if (d === item.definition) { ownHub.show(ROOT); return; }
+  const open = (d: string) => leave(() => (host ? void openAny.current(d).then((c) => { if (c === "replace") onOpen(d); }) : onOpen(d)));
+  // the root, for Open… in any tab and for the host's own opens (`guard`: the project catalog): a workflow open in a
+  // tab (the root's own, or a child tab editing it) is shown; another one replaces the root Designer, so this
+  // workflow and every child tab close (after a confirmation when one of them has unsaved changes)
+  openAny.current = async (d: string): Promise<OpenChoice> => {
+    if (d === item.definition) { ownHub.show(ROOT); return "shown"; }
     const t = tabsNow.current.find((x) => x.definition === d && x.mode === "edit");
-    if (t) { ownHub.show(t.id); return; }
+    if (t) { ownHub.show(t.id); return "shown"; }
     const to = items.find((i) => i.definition === d)?.name ?? "the workflow";
-    void discard(tabsNow.current.map((x) => x.id), { title: `Open ${to}?`, confirmLabel: `Discard and open ${to}`,
-      message: (names) => `Opening ${to} closes the child tabs of ${item.name}. ${names} ${names.includes(",") ? "have" : "has"} unsaved changes: they are discarded (the stored drafts and revisions stay).` })
-      .then((ok) => { if (ok) onOpen(d); });
+    const ok = await discard([ROOT, ...tabsNow.current.map((x) => x.id)], { title: `Open ${to}?`, confirmLabel: `Discard and open ${to}`,
+      message: (names, n) => `Opening ${to} closes ${item.name}${tabsNow.current.length ? " and its child tabs" : ""}. ${names} ${n > 1 ? "have" : "has"} unsaved changes: they are discarded (the stored drafts and revisions stay).` });
+    return ok ? "replace" : "cancel";
   };
-  // a confirmation when some of the tabs `ids` have unsaved changes (none: nothing to ask)
-  const discard = async (ids: string[], o: { title: string; confirmLabel: string; message: (names: string) => string }) => {
-    const dirty = tabsNow.current.filter((t) => ids.includes(t.id) && reports.current.get(t.id)?.unsaved);
+  if (host && guard) guard.current = (d) => new Promise((res) => leave(() => void openAny.current(d).then(res)));
+  // a confirmation when some of the tabs `ids` (ROOT: this Designer) have unsaved changes (none: nothing to ask)
+  const discard = async (ids: string[], o: { title: string; confirmLabel: string; message: (names: string, n: number) => string }) => {
+    const dirty = [...(ids.includes(ROOT) && reports.current.get(ROOT)?.loses ? [item.name] : []),
+      ...tabsNow.current.filter((t) => ids.includes(t.id) && reports.current.get(t.id)?.loses).map((t) => tabLabel(items.find((i) => i.definition === t.definition)?.name ?? t.definition, t))];
     if (!dirty.length) return true;
-    const names = dirty.map((t) => items.find((i) => i.definition === t.definition)?.name ?? t.definition).join(", ");
-    return confirmAction({ title: o.title, message: o.message(names), confirmLabel: o.confirmLabel });
+    return confirmAction({ title: o.title, message: o.message(dirty.join(", "), dirty.length), confirmLabel: o.confirmLabel });
   };
   const closeTab = (id: string) => void (async () => {
     const l = tabsNow.current, t = l.find((x) => x.id === id);
@@ -327,7 +342,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
     const gone = below(l, new Set<string>(), [id]);
     const name = items.find((i) => i.definition === t.definition)?.name ?? t.definition;
     const ok = await discard([...gone], { title: `Close ${name}?`, confirmLabel: "Discard and close",
-      message: (names) => `${names} ${names.includes(",") ? "have" : "has"} unsaved changes. Closing ${gone.size > 1 ? `${name} and the tabs opened from it` : name} discards them (the stored draft and revisions stay).` });
+      message: (names, n) => `${names} ${n > 1 ? "have" : "has"} unsaved changes. Closing ${gone.size > 1 ? `${name} and the tabs opened from it` : name} discards them (the stored draft and revisions stay).` });
     if (!ok) return;
     if (gone.has(activeNow.current)) ownHub.show(t.parent, t.site);
     setTabs((x) => x.filter((y) => !gone.has(y.id)));
@@ -413,6 +428,8 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   // the focus comes back when the Designer is shown again (it stays mounted while another component is edited)
   useEffect(() => {
     if (!ready || !here) return;
+    // a tab chosen in the tab strip keeps the focus there (the arrow keys go on to the next tab)
+    if (document.activeElement?.closest(".as-tabs")) return;
     const el = root.current;
     const f = focus.current ?? (sel ? `[data-testid="dat-op"][data-node="${CSS.escape(sel)}"]` : null);
     if (el && f) (el.querySelector(f) as HTMLElement | null)?.focus({ preventScroll: true });
@@ -425,7 +442,8 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
       const t = e.target as HTMLElement;
       const id = t.getAttribute?.("data-testid");
       // a child Designer inside this one (Edit child, the dock) keeps its own focus
-      if (!id || t.closest?.(".as-designer") !== el) return;
+      // (the tab strip is not the Designer's own: a tab button is not focused again on return)
+      if (!id || t.closest?.(".as-designer") !== el || t.closest?.(".as-tabs")) return;
       const attrs = ["data-node", "data-data", "data-port", "data-stencil"].map((a) => (t.getAttribute(a) ? `[${a}="${CSS.escape(t.getAttribute(a)!)}"]` : "")).join("");
       focus.current = `[data-testid="${CSS.escape(id)}"]${attrs}`;
       const m = memo.get(key);
@@ -444,7 +462,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   }, [ret, ready, here]);
   // what this Designer tells the root (each render; the root draws again only when it changed)
   const report = useRef<Report | null>(null);
-  useEffect(() => { hub.report(myTab, report.current ?? { unsaved: false, callerAt: (site) => ({ site, pinned: null, newest: null, adopt: null, adoptHint: "", unsaved: false, msg: null }), sig: "" }); });
+  useEffect(() => { hub.report(myTab, report.current ?? { unsaved: false, loses: false, callerAt: (site) => ({ site, pinned: null, newest: null, adopt: null, adoptHint: "", unsaved: false, msg: null, calls: true }), sig: "" }); });
   // the calls below an opened hierarchy path open once this tab is loaded
   const then = tab?.spec.then;
   const went = useRef(0);
@@ -495,8 +513,8 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
     setRun(r); setReplay(!!r); void loadRuns();
   };
   useEffect(() => {
-    // a linked run is shown in this workflow's own Designer: an edited child on top closes (it stays mounted)
-    if (linkedRun) { if (child) closeChild(); pickRun(linkedRun.run); setFollow(true); openDock("runs"); }
+    // A linked run selects the root workflow without closing any child tabs.
+    if (linkedRun) { ownHub.show(ROOT); pickRun(linkedRun.run); setFollow(true); openDock("runs"); }
   }, [linkedRun?.at]); // eslint-disable-line react-hooks/exhaustive-deps
   const openLaunch = (mode: LaunchMode, from?: string) => {
     if (!st?.view.revisions.length) { setMsg({ text: "Freeze the workflow first: a run starts on a frozen revision.", error: true }); return; }
@@ -610,8 +628,10 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
     if (!c.ref || !c.item) { setMsg({ text: `Open child — ${c.ref ? `the workflow called by ${site} is not in this project` : `${site} names no child workflow`}`, error: true }); return; }
     hub.open(myTab, site, c.item.definition, "view", c.ref.revision, rest);
   };
-  const adoptCall = (site: string) => void (async () => {
+  // `child`: the workflow the call must still name (the caller bar of that child's tab), else nothing is pinned
+  const adoptCall = (site: string, child?: string) => void (async () => {
     const c = callOf(site), was = c.ref;
+    if (child && was?.id !== child) throw new Error(`${site} no longer calls that workflow: nothing was pinned`);
     if (!was || !c.item || c.newest == null) return;
     const reg = await palette();
     const call = reg.calls?.find((x) => x.id === was.id && x.revision === c.newest);
@@ -627,30 +647,35 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
     setMsg({ text: `${site} pins ${c.item.name} r${c.newest} now (Undo restores r${was.revision}; freeze to keep it)${r.notes.length ? ` — to check: ${r.notes.join("; ")}` : ""}` });
   })().catch((x) => setMsg({ text: `Pin the newer child — ${errText(x)}`, error: true }));
   const newerOf = (c: ReturnType<typeof callOf>) => !!c.ref && c.newest != null && c.newest > c.ref.revision;
-  // the caller bar of a tab opened from the call `site` here
-  const callerAt = (site: string): Omit<Caller, "trail"> => {
+  // the caller bar of a tab of the child `definition` opened from the call `site` here; a call since rebound to
+  // another workflow (or removed) is not that child's caller any more: nothing is pinned there for it
+  const callerAt = (site: string, definition: string): Omit<Caller, "trail"> => {
     const c = callOf(site);
+    if (c.ref?.id !== definition) return { site, pinned: null, newest: null, adopt: null, adoptHint: "", unsaved, msg, calls: false };
     return {
-      site, pinned: c.ref?.revision ?? null, newest: c.newest, adopt: newerOf(c) && !ed.readOnly ? () => adoptCall(site) : null,
-      adoptHint: ed.readOnly ?? `Pin r${c.newest} at ${site} in ${item.name}'s draft (Undo restores r${c.ref?.revision}; freeze ${item.name} to keep it)`, unsaved, msg,
+      site, pinned: c.ref.revision, newest: c.newest, calls: true,
+      adopt: newerOf(c) && !ed.readOnly ? () => adoptCall(site, definition) : null,
+      adoptHint: ed.readOnly ?? `Pin r${c.newest} at ${site} in ${item.name}'s draft (Undo restores r${c.ref.revision}; freeze ${item.name} to keep it)`, unsaved, msg,
     };
   };
-  const sites = host ? tabs.filter((t) => t.parent === ROOT).map((t) => t.site) : tab.sites;
+  const childOf = (id: string) => tabs.filter((x) => x.parent === id).map((x) => ({ site: x.site, definition: x.definition }));
+  const sites = host ? childOf(ROOT) : tab.sites;
   // the caller bar of the tab `t`: its caller's call (as that tab reports it) and the trail of tabs above it
   const callerOf = (t: TabSpec): Caller => {
-    const f = reports.current.get(t.parent)?.callerAt(t.site);
+    const f = reports.current.get(t.parent)?.callerAt(t.site, t.definition);
     const up: TabSpec[] = [];
     for (let p = tabs.find((x) => x.id === t.parent); p; p = tabs.find((x) => x.id === p!.parent)) up.unshift(p);
     const line = [{ id: ROOT, name: item.name }, ...up.map((p) => ({ id: p.id, name: tabLabel(items.find((i) => i.definition === p.definition)?.name ?? p.definition, p) }))];
     return {
-      site: t.site, pinned: f?.pinned ?? null, newest: f?.newest ?? null, adoptHint: f?.adoptHint ?? "", unsaved: f?.unsaved ?? false, msg: f?.msg ?? null,
-      adopt: f?.adopt ? () => reports.current.get(t.parent)?.callerAt(t.site).adopt?.() : null,
+      site: t.site, pinned: f?.pinned ?? null, newest: f?.newest ?? null, adoptHint: f?.adoptHint ?? "", unsaved: f?.unsaved ?? false, msg: f?.msg ?? null, calls: f?.calls ?? true,
+      adopt: f?.adopt ? () => reports.current.get(t.parent)?.callerAt(t.site, t.definition).adopt?.() : null,
       // each one shows its tab with the focus on the call that leads down here
       trail: line.map((c, i) => ({ definition: i ? up[i - 1].definition : item.definition, name: c.name, back: () => ownHub.show(c.id, i < up.length ? up[i].site : t.site) })),
     };
   };
   const shownTab = host ? tabs.find((t) => t.id === active) ?? null : null;
-  report.current = { unsaved, callerAt, sig: JSON.stringify([unsaved, [...new Set(sites)].map((x) => ({ ...callerAt(x), adopt: !!callerAt(x).adopt }))]) };
+  // (a workflow never saved has nothing to lose until it is edited, though it counts as unsaved)
+  report.current = { unsaved, loses: ed.dirty, callerAt, sig: JSON.stringify([unsaved, ed.dirty, sites.map((x) => { const c = callerAt(x.site, x.definition); return { ...c, adopt: !!c.adopt }; })]) };
   const callPanel = (path: string) => {
     const c = callOf(path), newer = newerOf(c);
     if (running || !c.ref) return null;
@@ -663,8 +688,6 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
         <div className="as-row">
           <button type="button" className="btn small primary" disabled={!c.item} onClick={() => editChild(path)} data-testid="as-d-call-edit"
             title="Edit the child workflow itself (its draft, graph and layout) in a tab of its own; this workflow stays open in its tab as you left it">Edit child</button>
-          <button type="button" className="btn small" disabled={!c.item} onClick={() => kid.current?.([path])} data-testid="as-d-call-open"
-            title={`Open r${c.ref.revision}, the revision this call pins, read-only in a tab of its own`}>Open child</button>
           {newer && <button type="button" className="btn small" disabled={!!ed.readOnly} onClick={() => adoptCall(path)} data-testid="as-d-call-adopt"
             title={ed.readOnly ?? `Pin r${c.newest} at ${path} (a change of this draft: Undo restores r${c.ref.revision}, freeze to keep it)`}>Pin r{c.newest} here</button>}
         </div>
@@ -731,7 +754,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
             setRun={(r) => { pickRun(r); vals.reload(); }} mode={runMode} onLaunch={openLaunch} launched={launched} onView={setRunView} follow={follow} machineFocus={machineFocus} />
         </div>
         {openItem && <div hidden={dock !== "component"}>{openItem.kind === "workflow"
-          ? <StudioDesigner key={`${store}|${openItem.definition}`} store={store} project={project} projectName={projectName} item={openItem} items={items} onChanged={onChanged} onOpen={onOpen} />
+          ? <StudioDesigner key={`${store}|${openItem.definition}`} store={store} project={project} projectName={projectName} item={openItem} items={items} onChanged={onChanged} onOpen={open} />
           : <ComponentEditor key={`${store}|${openItem.definition}|${pinnedRev?.number ?? ""}`} store={store} project={project} item={openItem} items={items} onChanged={onChanged}
             revision={pinnedRev?.number} note={pinnedRev?.note} />}</div>}
       </div>
@@ -876,7 +899,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
         return it && (
           <div key={t.id} className="as-child-slot" hidden={!on} role="tabpanel" aria-label={tabLabel(it.name, t)} data-testid="as-child-slot" data-tab={t.id} data-definition={t.definition} data-mode={t.mode} data-revision={t.revision ?? ""}>
             <StudioDesigner store={store} project={project} projectName={projectName} item={it} items={items} onChanged={onChanged} onOpen={ownHub.openWorkflow} shown={shown && on}
-              tab={{ spec: t, hub: ownHub, caller: callerOf(t), sites: tabs.filter((x) => x.parent === t.id).map((x) => x.site), back: back?.tab === t.id ? back : null }} />
+              tab={{ spec: t, hub: ownHub, caller: callerOf(t), sites: childOf(t.id), back: back?.tab === t.id ? back : null }} />
           </div>
         );
       })}
@@ -895,16 +918,22 @@ function TabStrip({ root, tabs, active, items, reports, show, close }: { root: {
       const parent = t.parent === ROOT ? root.name : (() => { const p = tabs.find((x) => x.id === t.parent); return p ? tabLabel(nameOf(p), p) : ""; })();
       return { id: t.id, name: tabLabel(nameOf(t), t), mode: t.mode, definition: t.definition, revision: t.revision, unsaved: !!reports.get(t.id)?.unsaved, from: `${t.site} in ${parent}` };
     })];
+  // the active tab is scrolled into view when the strip overflows (a tab opened, refocused or reached by the keys)
+  const strip = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = strip.current?.querySelector(`[data-tab="${CSS.escape(active)}"]`) as HTMLElement | null;
+    el?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [active, tabs.length]);
   const keys = (e: React.KeyboardEvent, i: number) => {
     const to = e.key === "ArrowRight" ? i + 1 : e.key === "ArrowLeft" ? i - 1 : e.key === "Home" ? 0 : e.key === "End" ? all.length - 1 : null;
     if (to == null) return;
     e.preventDefault();
     const t = all[(to + all.length) % all.length];
     show(t.id);
-    (e.currentTarget.parentElement?.parentElement?.querySelector(`[data-tab="${t.id}"] [role="tab"]`) as HTMLElement | null)?.focus();
+    (strip.current?.querySelector(`[data-tab="${CSS.escape(t.id)}"] [role="tab"]`) as HTMLElement | null)?.focus();
   };
   return (
-    <div className="as-tabs" role="tablist" aria-label="Open workflows" data-testid="as-tabs">
+    <div ref={strip} className="as-tabs" role="tablist" aria-label="Open workflows" data-testid="as-tabs">
       {all.map((t, i) => (
         <span key={t.id} className={`as-tab${t.id === active ? " active" : ""}`} data-testid="as-wtab" data-tab={t.id} data-definition={t.definition} data-mode={t.mode} data-revision={t.revision ?? ""}
           data-active={t.id === active ? "true" : "false"} data-unsaved={t.unsaved ? "true" : "false"} onAuxClick={(e) => { if (e.button === 1 && t.id !== ROOT) { e.preventDefault(); close(t.id); } }}>
@@ -923,7 +952,7 @@ function TabStrip({ root, tabs, active, items, reports, show, close }: { root: {
     revision. Shown while the child loads, and when it could not be loaded, too. */
 function CallerBar({ caller, name, leave }: { caller: Caller; name: string; leave: (go: () => void) => void }) {
   const back = caller.trail[caller.trail.length - 1];
-  const newer = caller.pinned != null && caller.newest != null && caller.newest > caller.pinned;
+  const newer = caller.calls && caller.pinned != null && caller.newest != null && caller.newest > caller.pinned;
   if (!back) return null;
   return (
     <div className="agentsys-head as-topbar as-child-bar" role="navigation" aria-label="Child workflow" data-testid="as-child-bar" data-site={caller.site} data-pinned={caller.pinned ?? ""} data-newest={caller.newest ?? ""}>
@@ -932,9 +961,9 @@ function CallerBar({ caller, name, leave }: { caller: Caller; name: string; leav
         {caller.trail.map((c, i) => <span key={i}><button className="link-btn" onClick={() => leave(c.back)} data-testid="as-child-crumb" data-level={i}>{c.name}</button><span className="muted"> › </span></span>)}
         <code>{caller.site}</code><span className="muted"> › </span><b aria-current="page">{name}</b>
       </nav>
-      <span className="small" data-testid="as-child-pin" data-newer={newer ? "true" : "false"}
+      <span className="small" data-testid="as-child-pin" data-newer={newer ? "true" : "false"} data-calls={caller.calls ? "true" : "false"}
         title="A freeze here makes the child's next revision; the call keeps the revision it pins until a newer one is pinned at the call">
-        {caller.pinned == null ? "no revision pinned" : `${caller.site} pins r${caller.pinned}`}{newer ? ` · r${caller.newest} is newer` : caller.pinned === caller.newest ? " (the newest)" : ""}
+        {!caller.calls ? `${caller.site} no longer calls ${name}` : caller.pinned == null ? "no revision pinned" : `${caller.site} pins r${caller.pinned}`}{newer ? ` · r${caller.newest} is newer` : caller.pinned != null && caller.pinned === caller.newest ? " (the newest)" : ""}
       </span>
       {newer && <button className="btn small primary" disabled={!caller.adopt} onClick={() => caller.adopt?.()} title={caller.adoptHint} data-testid="as-child-adopt">Pin r{caller.newest} at {caller.site}</button>}
       {caller.unsaved && <span className="small muted" data-testid="as-child-caller-unsaved">{back.name}: unsaved changes, kept</span>}
