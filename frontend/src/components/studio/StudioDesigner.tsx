@@ -531,11 +531,10 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   const compose = (path: string | null) => <ComposeSite store={store} project={project} ed={ed} view={st.view} path={path} ro={!!ed.readOnly || running} catalog={items}
     onConverted={(r) => { memo.set(`${store}|${r.child.definition}`, { sel: r.firstNode, dock: "inspector", open: true, focus: null, side: true }); setMsg({ text: `${r.child.name} r${r.child.number} created: ${r.site} calls it (Undo restores the Agent)` }); setOpened(r.child.definition); openDock("component"); changed(); }}
     onRevision={(_r, text) => { setMsg({ text }); void load(); onChanged(); }} onExtracted={(r) => { setMsg({ text: `extracted as ${r.callNode}` }); void load(); onChanged(); }} />;
-  // the side panel beside the canvas: its inspector and the tools around the workflow, one tab at a time; it takes the
-  // inspector's width (the canvas's bar beside it resizes it), folds to its tabs on the edge, or takes the whole designer
+  // The side panel shares the inspector's saved size, folds to its tabs, or fills the designer.
   const side = (
     <aside className="as-dock as-side" data-testid="as-dock" data-open={dockOpen ? "true" : "false"} data-focus={dockMax && dockOpen ? "true" : "false"} data-tab={dock}
-      aria-label="Side panel" style={dockOpen && !dockMax ? { width: panes.inspector.size } : undefined}>
+      aria-label="Side panel" style={dockOpen && !dockMax ? { inlineSize: panes.inspector.size } : undefined}>
       <div className="agentsys-tabs as-dock-tabs" role="tablist" aria-label="Side panel" aria-orientation={dockOpen ? "horizontal" : "vertical"}>
         <button role="tab" aria-selected={dockOpen && dock === "inspector"} className={dockOpen && dock === "inspector" ? "active" : ""} onClick={() => openDock("inspector")} data-testid="as-tab-inspector">Inspector</button>
         <button role="tab" aria-selected={dockOpen && dock === "diagnostics"} className={dockOpen && dock === "diagnostics" ? "active" : ""} onClick={() => openDock("diagnostics")} data-testid="as-tab-diagnostics"><span data-testid="ncv-diagnostics" data-state={ed.diag.state} data-count={errors.length}>Diagnostics ({ed.diag.state === "pending" ? "…" : ed.diag.error ? "!" : errors.length})</span></button>
