@@ -8080,17 +8080,14 @@ test("Agent sessions: every recent discussion and chat (side questions too) in o
     await pg.hover();
     await panel.getByTestId("conv-panel-search").focus();
     await page.keyboard.press("Tab");
-    await expect(row).toBeFocused();
+    const open = row.getByRole("button", { name: "Open CRI cache with the wiki", exact: true });
+    await expect(open).toBeFocused();
+    await expect(row.locator(':is(button, [role="button"]) :is(button, input)')).toHaveCount(0);
     await page.keyboard.press("Tab");
     await page.keyboard.press("Tab");
     await expect(pin).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(card(main).getByTestId("conv-pin")).toHaveAttribute("title", "Pin to the top");
-    await row.hover();
-    await row.getByTestId("conv-mini-delete").click();
-    await expect(page.getByTestId("confirm-dialog")).toContainText("1 side question");
-    await page.getByTestId("confirm-cancel").click();
-    await expect(card(main)).toBeVisible();
     // rename a session (a chat's conversation: the chat itself is renamed) and pin it: first in the list
     await card(local).hover();
     await card(local).getByTestId("conv-label").click();
@@ -8108,7 +8105,8 @@ test("Agent sessions: every recent discussion and chat (side questions too) in o
     await expect(page.getByTestId("chats-page").getByTestId("chat-title")).toHaveText("CRI cache with the wiki");
     await expect(panel.locator(`[data-testid="conv-mini"][data-thread="${main}"]`)).toHaveClass(/active/);
     // a side question: its chat with the side question shown
-    await panel.locator(`[data-testid="conv-mini"][data-thread="${side}"]`).click();
+    const sideRow = panel.locator(`[data-thread="${side}"]`);
+    await sideRow.click({ position: { x: 8, y: 8 } }); // the icon area also opens the session
     await expect(page.getByTestId("chat-side").locator(".panel-title")).toContainText("Side question");
     await expect(page.getByTestId("chat-side").locator('[data-testid="message-agent"]').first()).toContainText("Why that size?");
     // a local folder's chat: Local files, that chat
@@ -8131,8 +8129,9 @@ test("Agent sessions: every recent discussion and chat (side questions too) in o
     await mini.getByTestId("conv-mini-label-input").fill("not kept");
     await mini.getByTestId("conv-mini-label-input").press("Escape");
     await expect(mini.getByTestId("conv-mini-topic")).toHaveText("📌 Build scripts of src");
-    await mini.focus();
-    await mini.press("F2");
+    await mini.getByRole("button", { name: "Open Build scripts of src" }).press("F2");
+    await expect(mini.getByRole("textbox", { name: "Session name" })).toBeFocused();
+    await expect(mini.getByRole("button")).toHaveCount(0);
     await mini.getByTestId("conv-mini-label-input").fill("Check the build scripts");
     await mini.getByTestId("conv-mini-label-input").press("Enter");
     await expect(mini.getByTestId("conv-mini-topic")).toHaveText("📌 Check the build scripts");
@@ -8145,11 +8144,16 @@ test("Agent sessions: every recent discussion and chat (side questions too) in o
     await page.getByTestId("conv-show-all").click();
     await page.getByTestId("conv-search").fill("");
     // archive: out of the list (still there under "archived"), unarchive brings it back
-    const sideRow = panel.locator(`[data-thread="${side}"]`);
     await sideRow.hover();
     await sideRow.getByTestId("conv-mini-archive").click();
     await expect(sideRow).toHaveCount(0);
     await expect(card(side)).toHaveCount(0);
+    // The confirmation must cover side questions missing from the recent list.
+    await row.hover();
+    await row.getByRole("button", { name: "Delete" }).click();
+    await expect(page.getByTestId("confirm-dialog")).toContainText("Any associated side questions are also deleted, including archived ones.");
+    await page.getByTestId("confirm-cancel").click();
+    await expect(card(main)).toBeVisible();
     await page.getByTestId("conv-archived").check();
     await expect(pg.getByTestId("conv-item")).toHaveCount(1);
     await expect(card(side).getByTestId("conv-pin")).toHaveCount(0);

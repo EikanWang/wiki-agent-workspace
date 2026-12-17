@@ -240,7 +240,7 @@ export default function ConversationsPage({ items: recentItems, error: recentErr
   const [showArchived, setShowArchived] = useState(false);
   const archivedList = useConversations(showArchived, f.reviews, f.hidden ?? [], true);
   const items = showArchived ? archivedList.items : recentItems;
-  const actions = useSessionActions(items, () => {
+  const actions = useSessionActions(() => {
     onChanged();
     if (showArchived) void archivedList.reload();
   });
@@ -351,7 +351,7 @@ export default function ConversationsPage({ items: recentItems, error: recentErr
 const nameOf = (c: Conversation) => c.label || (!c.side && c.chat_title) || "";
 const renameTitle = (c: Conversation) => (!c.side && c.chat_title && !c.label ? "Rename (renames the chat)" : "Rename: what this session is for (shown first)");
 
-function useSessionActions(items: Conversation[] | null, onChanged: () => void) {
+function useSessionActions(onChanged: () => void) {
   const [actionErr, setActionErr] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -376,10 +376,10 @@ function useSessionActions(items: Conversation[] | null, onChanged: () => void) 
     if (draft.trim() !== nameOf(c).trim()) void save(c, { name: draft });
   };
   const remove = async (c: Conversation) => {
-    const sides = (items ?? []).filter((x) => x.side_of === c.thread_id).length;
     const ok = await confirmAction({
       title: "Delete this session?",
-      message: `«${topicOf(c)}» (${AREA[c.area].label}) and all its messages are deleted for good${sides ? `, with its ${sides} side question${sides > 1 ? "s" : ""}` : ""}.`
+      message: `«${topicOf(c)}» (${AREA[c.area].label}) and all its messages are deleted for good.`
+        + (c.side ? "" : " Any associated side questions are also deleted, including archived ones.")
         + (c.side ? "" : c.chat_title ? " A chat left without a conversation is archived." : "")
         + " Files the agent changed stay as they are. To only take it out of this list, archive it instead.",
       confirmLabel: "Delete",
@@ -416,7 +416,7 @@ export function ConversationsPanel({ items, error, active, onOpen, onShowAll, on
 }) {
   const [f, setF] = useConvFilters();
   const visible = useMemo(() => (items ?? []).filter((c) => matches(c, f)), [items, f]);
-  const actions = useSessionActions(items, onChanged);
+  const actions = useSessionActions(onChanged);
   const { editing, setEditing, draft, setDraft, startRename, rename, actionErr } = actions;
   return (
     <div className="conv-panel" data-testid="conversations-panel">
@@ -434,24 +434,23 @@ export function ConversationsPanel({ items, error, active, onOpen, onShowAll, on
           const where = whereOf(c).slice(0, 2).map((w) => w.text).join(" › ");
           return (
             <div key={c.thread_id} className={`conv-mini area-${c.area} ${active === c.thread_id ? "active" : ""} ${editing === c.thread_id ? "editing" : ""}`}
-              role="button" tabIndex={0} onClick={() => { if (editing !== c.thread_id) onOpen(c); }}
-              onKeyDown={(e) => {
-                if (editing === c.thread_id || e.target !== e.currentTarget) return;
-                if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpen(c); }
-                if (e.key === "F2" && actions.busy !== c.thread_id) { e.preventDefault(); startRename(c); }
-              }}
               title={`${A.label}: ${topicOf(c)}\n${whereOf(c).map((w) => w.text).join(" › ")}`} data-testid="conv-mini" data-thread={c.thread_id}>
               <span className="conv-mini-icon"><A.icon size={14} /></span>
               <span className="conv-mini-body">
                 {editing === c.thread_id ? (
                   <input className="conv-label-input conv-mini-input" autoFocus value={draft} maxLength={120} placeholder="What is this session for?" onFocus={(e) => e.target.select()}
-                    onClick={(e) => e.stopPropagation()} onChange={(e) => setDraft(e.target.value)} data-testid="conv-mini-label-input"
+                    aria-label="Session name" onChange={(e) => setDraft(e.target.value)} data-testid="conv-mini-label-input"
                     onKeyDown={(e) => {
                       e.stopPropagation();
                       if (e.key === "Enter") void rename(c);
                       if (e.key === "Escape") setEditing(null);
                     }} onBlur={() => { if (editing === c.thread_id) void rename(c); }} />
-                ) : <span className="conv-mini-topic" data-testid="conv-mini-topic">{c.side ? "↳ " : ""}{c.pinned ? "📌 " : ""}{topicOf(c)}</span>}
+                ) : (
+                  <button className="conv-mini-topic" data-testid="conv-mini-topic" aria-label={`Open ${topicOf(c)}`}
+                    onClick={() => onOpen(c)} onKeyDown={(e) => {
+                      if (e.key === "F2" && actions.busy !== c.thread_id) { e.preventDefault(); startRename(c); }
+                    }}>{c.side ? "↳ " : ""}{c.pinned ? "📌 " : ""}{topicOf(c)}</button>
+                )}
                 <span className="conv-mini-where muted">{where}</span>
               </span>
               <span className="conv-mini-side">

@@ -2506,12 +2506,16 @@ a.ghc-sha:hover { color: var(--primary); text-decoration: underline; }
 .conv-mini-icon { color: var(--area); flex: none; padding-top: 2px; }
 .conv-mini-body { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .conv-mini-topic, .conv-mini-where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.conv-mini-topic { font-size: 13px; }
+/* Stretch the open button across the row, keeping the action buttons above it. */
+.conv-mini { position: relative; }
+.conv-mini-topic { font: inherit; font-size: 13px; text-align: left; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+.conv-mini-topic::after { content: ""; position: absolute; inset: 0; border-radius: 6px; }
+.conv-mini-topic:focus-visible::after { outline: 2px solid var(--primary); }
 .conv-mini-where { font-size: 11.5px; }
 .conv-mini-actions { display: inline-flex; position: absolute; opacity: 0; pointer-events: none; }
 .conv-mini-actions .icon-btn { padding: 0 4px; line-height: 1.2; }
-.conv-mini:is(:hover, :focus-visible, :has(.conv-mini-actions:focus-within)) .conv-mini-actions { position: static; opacity: 1; pointer-events: auto; }
-.conv-mini:is(:hover, :focus-visible, :has(.conv-mini-actions:focus-within)):not(.editing) .conv-mini-side > .muted { display: none; }
+.conv-mini:is(:hover, :has(.conv-mini-topic:focus-visible, .conv-mini-actions:focus-within)) .conv-mini-actions { position: relative; opacity: 1; pointer-events: auto; }
+.conv-mini:is(:hover, :has(.conv-mini-topic:focus-visible, .conv-mini-actions:focus-within)):not(.editing) .conv-mini-side > .muted { display: none; }
 .conv-mini.editing { cursor: default; }
 .conv-mini-input { font-weight: 400; font-size: 13px; padding: 1px 5px; }
 .conv-mini-side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; font-size: 11px; }
