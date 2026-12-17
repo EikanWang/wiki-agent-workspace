@@ -14,7 +14,7 @@ from ..deps import AppContext, require_auth, require_auth_mutating
 from ..errors import ApiError
 from . import pipeline as pl
 from . import settings as st
-from . import store
+from . import report_news, store
 
 router = APIRouter()
 
@@ -115,6 +115,9 @@ def read_file(path: str = Query(..., max_length=4096), ctx: AppContext = Depends
     text = p.read_text(encoding="utf-8", errors="replace")
     m = store.HEADER.search(text[:400])
     read = store.read_new(ctx, m["repo"]).get(f"f:{p.name}", []) if m else []
+    if m and m['a'] == m['b']:
+        header, _, content = text.partition('\n')
+        text = header + '\n\n' + report_news.consolidate(content.lstrip())
     return {"path": str(p), "name": p.name, "text": text, "repo": m["repo"] if m else None, "read_new": read}
 
 

@@ -1,4 +1,4 @@
-"""Collect marked additions in period reports, including reports written with the old prompts."""
+"""Collect marked additions in daily summaries and period reports, including older files."""
 
 import re
 
@@ -142,10 +142,11 @@ def consolidate(text: str, *, reclassified: bool = False) -> str:
 
     if not items and not had_section:
         return text
-    if extra or reclassified or sum(note.startswith('**Summary:**') for note in notes) != 1:
-        notes = [note for note in notes if not note.startswith('**Summary:**')]
-        if items:
-            notes.insert(0, _summary(names, extensions))
+    summaries = [note for note in notes if note.startswith('**Summary:**')]
+    notes = [note for note in notes if not note.startswith('**Summary:**')]
+    if items:
+        keep = len(summaries) == 1 and not extra and not reclassified
+        notes.insert(0, summaries[0] if keep else _summary(names, extensions))
     # A section made entirely of moved bullets would otherwise leave an empty heading.
     end = len(body)
     for start in reversed(body_headings):

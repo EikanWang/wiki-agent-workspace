@@ -5564,7 +5564,8 @@ test("Repo Insights: the history in the folder, a week's report (daily summaries
   // what is new is highlighted: the "What's new" section boxed, the marks as NEW badges, the new things' bullets tinted
   const dayView = page.getByTestId("insights-file-view");
   await expect(dayView.locator("section.waw-new-section h2.waw-new-head")).toHaveText("NEWWhat's new");
-  await expect(dayView.locator("section.waw-new-section li")).toHaveCount(1);
+  await expect(dayView.locator("h1 + section.waw-new-section h2 + p")).toHaveText("Summary: 2 new additions: Ring buffer API, Device mesh; 1 extension: Mesh slicing.");
+  await expect(dayView.locator("section.waw-new-section li")).toHaveCount(3);
   await expect(dayView.locator("section.waw-new-section")).not.toContainText("did a thing"); // the section ends at the next heading
   await expect(dayView.locator(".waw-new-badge")).toHaveCount(3);
   await expect(dayView.locator("li.waw-new")).toHaveCount(2);

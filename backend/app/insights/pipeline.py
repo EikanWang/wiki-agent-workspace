@@ -434,7 +434,7 @@ async def daily_summary(ctx: Any, repo: str, day: str, j: dict[str, Any] | None 
     async with lock:
         hit = store.daily(ctx, repo, day)
         if hit and not force:
-            return store.body(hit["path"])
+            return report_news.consolidate(store.body(hit["path"])).strip()
         step(j, f"issues and PRs of {day}: reading GitHub")
         items = await gh.items_of_day(ctx, repo, day)
         a, b = gh.window(day)
@@ -454,11 +454,13 @@ async def daily_summary(ctx: Any, repo: str, day: str, j: dict[str, Any] | None 
             refused: list[int] = []
             text = await llm.summarize(ctx, "daily", [gh.text_of(it, a, b) for it in items], ins, prompts.COMBINE,
                                        skipped=refused, repo=repo, item_urls=[it["url"] for it in items])
+            before = store.new_names(text)
             text, _ = store.unmark(text, keys)
             if prev:
                 text, chk = await check_new(ctx, repo, text, "0001-01-01", prev, f"the daily summary of {day}", f"everything before {day}")
                 if chk:
                     store.write_check(ctx, repo, day, chk)
+            text = report_news.consolidate(text.strip(), reclassified=before != store.new_names(text)).strip()
             if refused:
                 step(j, f"issues and PRs of {day}: the model provider refused {len(refused)} item(s); the summary is made without them")
                 text = "\n\n".join(x for x in (text.strip(), _refused_note([items[i] for i in sorted(set(refused))])) if x)

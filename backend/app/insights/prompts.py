@@ -15,6 +15,15 @@ NEW_RULE = """- Highlight everything new to the project: a new feature, API, opt
   link". Leave the section out when nothing is new.
 """
 
+DAILY_NEWS = """
+- Immediately after the # title, put all additions in one section, "## 🆕 What's new". Omit it if nothing is new.
+  Begin with **Summary:** and one or two sentences explaining the main additions and why they matter, without markers
+  or counts. Then list each first appearance (feature, API, option, component, term, concept, RFC, proposal, etc.)
+  once. Start its bullet with "🆕 " and bold the name: - 🆕 **Name** (new feature): description and exact links.
+  Merge duplicates, keeping every link. Do not repeat additions or markers elsewhere. Put fixes and other changes
+  to existing things under separate ## headings below.
+"""
+
 DAILY = """
 You are provided with a list of GitHub issues and pull requests (PRs), each between "---" lines with labelled fields
 (Title, URL, Description, …) and its comments.
@@ -23,15 +32,15 @@ Please generate a summary of the following list of GitHub issues and pull reques
 
 - Be concise.
 
-- Describe every item in this batch in one or two sentences, with its exact URL in the main summary, even if also listed under What's new.
+- Describe every item in this batch in one or two sentences, with its exact URL.
 
 - Mention the "URL" when referring to any issue or PR for easy reference, as a Markdown link, e.g. [PR #123](https://github.com/...).
 
 - Logically group related issues and PRs under short Markdown headings (##) to enhance readability.
 
-- Start with a top-level heading (#) naming the main themes of the day and one short paragraph introducing them.
+- Start with a top-level heading (#) naming the main themes of the day.
 
-""" + NEW_RULE + """
+""" + DAILY_NEWS + """
 Below is the detailed information for generating the summary:
 
 """
@@ -42,8 +51,8 @@ Requirements:
  - You may rearrange the content according to their relevance and re-group them accordingly.
  - Please retain all the information of issues and PRs. DO NOT miss any. DO NOT miss any. DO NOT miss any.
  - Keep the Markdown links to issues and PRs.
- - Keep every "🆕" marker, and merge the "## 🆕 What's new" sections into one (without duplicates), placed right after
-   the introduction.
+ - Start with one # title for the whole day. Combine the batch summaries into one overview of what's new.
+""" + DAILY_NEWS + """
 
 Below are the concatenated summaries:
 

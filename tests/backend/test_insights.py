@@ -777,6 +777,26 @@ async def test_highlights_per_day_and_flat_without_duplicates(running_app, tmp_p
     assert r.status_code == 409 and r.json()["error"]["code"] == "NO_HIGHLIGHTS"
 
 
+async def test_daily_news_grouped_on_generation_and_open(running_app, tmp_path):
+    h, _, _ = await make(running_app, tmp_path, {'acme/proj': proj_nodes()['acme/proj'][:2]})
+    raw = ("# Day\n\nIntro.\n\n## Changes\n- 🆕 **Cache**: [Issue](https://github.com/acme/proj/issues/10)\n"
+           "- Other fixes\n\n## 🆕 What's new\n- 🆕 **Cache**: saves memory\n\n"
+           "## What's new\n- 🆕 **Graphs**: [Issue](https://github.com/acme/proj/issues/11)")
+    old = store.write_summary(h.ctx, 'acme/proj', DAY, DAY, raw)
+    original = old.read_text()
+    opened = (await h.api.get('/api/v1/insights/file', params={'path': str(old)})).json()['text']
+    cached = await pl.daily_summary(h.ctx, 'acme/proj', DAY)
+    assert opened == original.split('\n')[0] + '\n\n' + cached + '\n'
+    assert old.read_text() == original
+    h.ctx.extra['insights_llm'] = lambda task, prompt, as_json: raw if task == 'daily' else '{}'
+    generated = await pl.daily_summary(h.ctx, 'acme/proj', DAY, force=True)
+    assert store.body(store.daily(h.ctx, 'acme/proj', DAY)['path']) == generated
+    for text in (cached, generated):
+        assert text.startswith("# Day\n\n## 🆕 What's new\n\n**Summary:** 2 new additions: Cache, Graphs.")
+        assert text.count("What's new") == text.count('🆕 **Cache**') == 1
+        assert text.index('issues/10') < text.index('issues/11') < text.index('Intro.') < text.index('Other fixes')
+
+
 async def test_new_things_are_marked_remembered_and_counted(running_app, tmp_path):
     h, _, model = await make(running_app, tmp_path, proj_nodes())
     # an earlier day already flagged something as new: later days and reports are told, so it is not flagged again
@@ -799,7 +819,7 @@ async def test_new_things_are_marked_remembered_and_counted(running_app, tmp_pat
     h.ctx.extra["insights_llm"] = answer
     await pl.daily_summary(h.ctx, "acme/proj", DAY)
     prompt = next(p for t, p in model.calls if t == "daily")
-    assert "## 🆕 What's new" in prompt and 'with "🆕 "' in prompt
+    assert "## 🆕 What's new" in prompt and 'with "🆕 "' in prompt and '**Summary:**' in prompt
     # day to day: against everything before the day (the summary of 2026-11-01 and what it flagged new)
     assert "baseline: everything before 2026-11-03 (1 day(s) with a summary)" in prompt and "Known in the baseline: Ring buffer API" in prompt
     assert prompt.index("everything before") < prompt.index("Below is the detailed information") < prompt.index("Number: 10\n")
