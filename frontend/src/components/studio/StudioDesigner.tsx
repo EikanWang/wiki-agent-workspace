@@ -697,7 +697,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
         )}
         <div ref={canvasBox} className="as-d-main" data-testid="as-d-main">
           <div className="as-d-canvas" data-testid="as-d-canvas">
-            <NativeCanvas tools={(content) => tools && createPortal(<MoreTools>{content}</MoreTools>, tools)} ed={{ ...ed, diag: { ...ed.diag, errors } }} reg={st.reg} sel={running ? runSel : sel} onSel={pickOnCanvas(running ? setRunSel : setSel)} viewer={viewer} fixtures={vals.fixtures} runs={rows} run={run} setRun={pickRun}
+            <NativeCanvas tools={(content) => tools && createPortal(<MoreTools>{content}</MoreTools>, tools)} ed={{ ...ed, diag: { ...ed.diag, errors } }} reg={st.reg} sel={running ? runSel : sel} onSel={pickOnCanvas(running ? setRunSel : setSel)} selectionPerContext viewer={viewer} fixtures={vals.fixtures} runs={rows} run={run} setRun={pickRun}
               shown={shown && !child && !(dockMax && dockOpen)} replay={running} onReplay={(on) => on ? setReplay(true) : backToDesign()} followed={followed?.token} pointer={followed?.pointer} defs={defs} panes={panes} side={(inspector) => slot && createPortal(inspector, slot)}
               onCommitted={async (rev, text) => { setMsg({ text }); await load(rev); onChanged(); }}
               dataEditor={(key) => <StudioData key={`${key}|${ed.stamp}`} store={store} project={project} ed={ed} reg={st.reg} dkey={key} items={items} values={vals.values} reloadValues={vals.reload}

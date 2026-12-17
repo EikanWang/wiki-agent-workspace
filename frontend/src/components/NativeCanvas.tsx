@@ -2607,6 +2607,9 @@ export function execOf(ed: Editor, w: CanvasWords = CANVAS_WORDS): { blocked: bo
 }
 
 export interface CanvasProps {
+  /** The host keeps a selection of its own for design and for the replayed run (`sel` and `onSel` follow the shown
+      one): leaving a view on a design ↔ run switch gives its selection back to the context it was in. */
+  selectionPerContext?: boolean;
   /** `quiet`: a selection given back (no other panel is brought forward for it). */
   ed: Editor; reg: NRegistry; sel: string | null; onSel: (k: string | null, how?: { quiet?: boolean }) => void; viewer: string; fixtures: Fixture[]; runs: RunRow[]; run: string | null; setRun: (r: string) => void;
   /** The Data editor / operation details of the saved revision (null when the saved revision has no such node). */
@@ -2635,7 +2638,7 @@ export interface CanvasProps {
 interface LibAgent { id: string; title: string; description?: string; placed?: boolean; workflow?: string; revision?: number; agent?: string; release?: string; handler?: string; spec?: AgentSpec; types?: string[] }
 export interface PaletteDef { key: string; name: string; kind: string; revision: string; usage: string; stencil?: string; open?: () => void; active?: boolean; hint?: string }
 const clamp = (z: number) => Math.round(Math.min(2, Math.max(0.3, z)) * 100) / 100;
-export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, runs, run, setRun, dataEditor, opDetails, overview, onCommitted, replay, onReplay, followed, pointer, defs, tools, shown: visible = true, panes, side }: CanvasProps) {
+export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, runs, run, setRun, dataEditor, opDetails, overview, onCommitted, replay, onReplay, followed, pointer, defs, tools, shown: visible = true, panes, side, selectionPerContext }: CanvasProps) {
   const capi = useContext(CanvasApiContext);
   const host = capi.host ?? {}, words = wordsOf(capi);
   const agentOpts = useAgentOptions(capi.library && ed.def.schemaVersion === 4);
@@ -2661,12 +2664,16 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
   useEffect(() => { setIter(null); setLoopPick(null); }, [run]);
   const replaying = replayOn && !!run;
   // another graph, a reload, design ↔ replay or another run: the isolation (and its menu) ends there, back to the
-  // pan it left. A host with a selection per context (design, run) has switched to the other one: the context the
-  // isolation was in gets back the selection it had, through that context's own setter.
-  const isoSel = useRef<string | null>(null);
+  // pan it left. When design ↔ replay (or the run) changed and the host keeps a selection per context, the context
+  // the isolation was in gets back the selection it had, through that context's own setter; the new one is untouched.
   const leaving = useRef<(switched: boolean) => void>(() => {});
-  const context = `${ed.id}|${ed.stamp}|${replaying ? run : ""}`;
-  useEffect(() => { leaving.current(sel !== isoSel.current); }, [context]);
+  const stage = replaying ? `run:${run}` : "design", context = `${ed.id}|${ed.stamp}|${stage}`;
+  const lastStage = useRef(stage);
+  useEffect(() => {
+    const switched = lastStage.current !== stage;
+    lastStage.current = stage;
+    leaving.current(switched && !!selectionPerContext);
+  }, [context]);
   const def = replaying ? rp?.def ?? null : ed.def;
   // the Agents the shown graph places (a replay shows the run's own revision) are handlers of its release
   const reg = useMemo(() => withAgents(release, def ?? ed.def), [release, def, ed.def]);
@@ -2727,14 +2734,19 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
     const there = !back.sel || (back.sel.startsWith("data:") ? dataList(d).some((x) => x.key === back.sel!.slice(5)) : !!nodeAt(d, back.sel));
     setIso(null);
     setSeek({ x: back.x, y: back.y, n: Date.now() });
-    if (switched) { if (isoSel.current !== back.sel) back.onSel(back.sel, { quiet: true }); return; }
+    if (switched) { back.onSel(back.sel, { quiet: true }); return; }
     if (sel !== (there ? back.sel : null)) onSel(there ? back.sel : null);
     focusEl(there ? back.sel ?? iso.key : null);
   };
   leaving.current = leaveIso;
-  useEffect(() => { if (iso) isoSel.current = sel; }, [sel, iso]);
-  // a replay held at a stop the isolated flow does not draw (the debugger stepped on): the full view shows it
-  useEffect(() => { if (iso && held?.node && geo && !geo.op[held.node]) { setIso(null); setCtx(null); setSeek({ x: iso.back.x, y: iso.back.y, n: Date.now() }); } }, [held?.node, iso?.key]);
+  // the debugger stepping on to a stop the isolated flow does not draw: the full view shows it. Only a new stop does
+  // this; isolating a node away from the stop it is held at stays isolated.
+  const lastHeld = useRef(held?.node);
+  useEffect(() => {
+    const was = lastHeld.current;
+    lastHeld.current = held?.node;
+    if (iso && held?.node && was !== held.node && geo && !geo.op[held.node]) { setIso(null); setCtx(null); setSeek({ x: iso.back.x, y: iso.back.y, n: Date.now() }); }
+  }, [held?.node]);
   const fit = (most = 2) => {
     const b = box.current;
     if (!b || !geo || !b.clientWidth || !b.clientHeight) return;

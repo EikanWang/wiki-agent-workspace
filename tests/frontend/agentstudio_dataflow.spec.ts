@@ -444,6 +444,92 @@ test("View data flow only ends on a switch between design and a run replay, and 
   await expect(bar).toHaveCount(0);
   await expect(inspector).toHaveAttribute("data-node", "X");
   await expect.poll(() => panOf(box)).toEqual(pan);
+
+  // the same node selected in both contexts: the run has Y selected, the design isolates Y (so selects it too); the
+  // switch gives the design back X and leaves the run on Y
+  const runInspector = cv.getByTestId("ncv-replay-inspector");
+  await wf.getByTestId("as-d-to-run").click();
+  await expect(wf).toHaveAttribute("data-selection", "run");
+  await focusOnly(op(cv, "Y"));
+  await page.keyboard.press("Enter");
+  await expect(runInspector).toHaveAttribute("data-node", "Y");
+  await wf.getByTestId("as-r-design").click();
+  await expect(inspector).toHaveAttribute("data-node", "X");
+  await isolate(page, box, op(cv, "Y"));
+  await expect(bar).toHaveAttribute("data-key", "Y");
+  await expect(inspector).toHaveAttribute("data-node", "Y");
+  await wf.getByTestId("as-d-to-run").click();
+  await expect(wf).toHaveAttribute("data-selection", "run");
+  await expect(bar).toHaveCount(0);
+  await expect(runInspector).toHaveAttribute("data-node", "Y");
+  await page.waitForTimeout(300);
+  await expect(runInspector).toHaveAttribute("data-node", "Y");
+  await wf.getByTestId("as-r-design").click();
+  await expect(inspector).toHaveAttribute("data-node", "X");
+  // and the other way: isolating in the run gives the run back its Y, the design keeps X
+  await wf.getByTestId("as-d-to-run").click();
+  await isolate(page, box, op(cv, "X"));
+  await expect(bar).toHaveAttribute("data-key", "X");
+  await expect(runInspector).toHaveAttribute("data-node", "X");
+  await wf.getByTestId("as-r-design").click();
+  await expect(bar).toHaveCount(0);
+  await expect(inspector).toHaveAttribute("data-node", "X");
+  await wf.getByTestId("as-d-to-run").click();
+  await expect(runInspector).toHaveAttribute("data-node", "Y");
   await expect(wf).not.toHaveAttribute("data-unsaved", "true");
+  expect(errs).toEqual([]);
+});
+
+const CHAIN = {
+  schemaVersion: 4, registry: "studio@1", entry: "X", returns: ["completed"],
+  data: { x: { type: "Integer", input: "x" }, a: { type: "Integer" }, b: { type: "Integer" }, c: { type: "Integer" }, d: { type: "Integer" }, r: { type: "Integer" } },
+  nodes: { X: add("x", "x", "a", "Y"), Y: add("a", "a", "b", "Z"), Z: add("b", "b", "c", "V"), V: add("c", "c", "d", "End"),
+    End: { kind: "end", handler: "core.value-end@1", in: { value: "d" }, out: { value: "r" } } },
+};
+
+test("View data flow only while the debugger is held: a node away from the stop stays isolated, and stepping on to a stop outside the flow shows the full view", async ({ page }) => {
+  test.setTimeout(120_000);
+  const { call, errs } = await login(page);
+  const store = `dfd-${Date.now().toString(36)}`;
+  const { view, project } = await blankProject(page, store);
+  await draft(call, store, project, "Chain", { view: { mode: "combined", zoom: 1, x: 0, y: 0 } }, CHAIN);
+  const wf = await openFlow(page, view, store, "Chain");
+  const cv = designerCanvas(wf), box = cv.getByTestId("ncv-box"), bar = cv.getByTestId("ncv-iso-bar");
+  await wf.getByTestId("as-d-freeze").click();
+  await expect(wf).toHaveAttribute("data-draft", "false");
+  await wf.getByTestId("as-d-debug").click();
+  await expect(wf.getByTestId("as-run-mode")).toHaveValue("debug");
+  for (const site of ["X", "End"]) {
+    await wf.getByTestId("as-run-rule-site").selectOption(site);
+    await wf.getByTestId("as-run-rule-add").click();
+  }
+  await wf.locator('[data-testid="as-run-input"][data-port="x"]').fill("1");
+  await wf.getByTestId("as-launch-go").click();
+  const runBar = wf.getByTestId("as-run-bar");
+  await expect(runBar.getByTestId("as-r-state")).toHaveText(/held at X/, { timeout: 20000 });
+  await expect(cv.getByTestId("ncv-pointer")).toHaveAttribute("data-node", "X");
+
+  // held at X: Z's flow (Y, Z, V) does not draw X, and it stays; so does isolating V from there
+  await isolate(page, box, op(cv, "Z"));
+  await expect(bar).toHaveAttribute("data-key", "Z");
+  expect(await shownOps(cv)).toEqual(["V", "Y", "Z"]);
+  await page.waitForTimeout(600);
+  await expect(bar).toHaveAttribute("data-key", "Z");
+  await isolate(page, box, op(cv, "V"));
+  await expect(bar).toHaveAttribute("data-key", "V");
+  await page.waitForTimeout(600);
+  await expect(bar).toHaveAttribute("data-key", "V");
+  await isolate(page, box, op(cv, "Z"));
+  await page.waitForTimeout(600);
+  await expect(bar).toHaveAttribute("data-key", "Z");
+
+  // Continue: the run is held at End, outside Z's flow: the full view shows the stop
+  await runBar.getByTestId("as-r-continue").click();
+  await expect(runBar.getByTestId("as-r-state")).toHaveText(/held at End/, { timeout: 20000 });
+  await expect(bar).toHaveCount(0);
+  await expect(cv.getByTestId("dat-op")).toHaveCount(5);
+  await expect(cv.getByTestId("ncv-pointer")).toHaveAttribute("data-node", "End");
+  await runBar.getByTestId("as-r-continue").click();
+  await expect(runBar.getByTestId("as-r-state")).toHaveText("completed", { timeout: 20000 });
   expect(errs).toEqual([]);
 });
