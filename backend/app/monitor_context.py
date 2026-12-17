@@ -314,18 +314,30 @@ def _since(st: _State, seen: str | None) -> int | None:
 # ---------------------------------------------------------------------- summaries
 
 
-def _condense(msgs: list[dict[str, Any]], directory: str | None, stamp: bool = False) -> list[str]:
-    """Messages as short lines: each request and answer, runs of tool calls folded into one line."""
-    out: list[str] = []
-    run: list[dict[str, Any]] = []
+def _condense(msgs: list[dict[str, Any]], directory: str | None, stamp: bool = False, limit: int | None = None,
+              what: str = "updates") -> list[str]:
+    """Messages as short lines: each request and answer, runs of tool calls folded into one line. With `limit`, at
+    most that many lines: the latest ones, after "… N earlier <what>". Only those are worked out (an answer's
+    outcome is the costly part); the earlier ones are just counted."""
+    # entries: ("tools", first, end) for a run of tool calls, ("msg", i) for a request / answer
+    entries: list[tuple[Any, ...]] = []
+    run_start: int | None = None
+    for i, m in enumerate(msgs):
+        if m.get("role") == "tool":
+            run_start = i if run_start is None else run_start
+            continue
+        if run_start is not None:
+            entries.append(("tools", run_start, i))
+            run_start = None
+        entries.append(("msg", i))
+    if run_start is not None:
+        entries.append(("tools", run_start, len(msgs)))
 
     def hhmm(m: dict[str, Any]) -> str:
         t = _ts(m.get("time"))
         return datetime.fromtimestamp(t, tz=timezone.utc).strftime("%H:%M ") if stamp and t else ""
 
-    def flush() -> None:
-        if not run:
-            return
+    def tools_line(run: list[dict[str, Any]]) -> str:
         counts: dict[str, int] = {}
         files: dict[str, None] = {}
         for m in run:
@@ -337,25 +349,37 @@ def _condense(msgs: list[dict[str, Any]], directory: str | None, stamp: bool = F
         if files:
             fl = list(files)
             line += "; edited " + ", ".join(fl[:4]) + (f" +{len(fl) - 4} more" if len(fl) > 4 else "")
-        out.append(line)
-        run.clear()
+        return line
 
-    for m in msgs:
-        if m.get("role") == "tool":
-            run.append(m)
-            continue
-        flush()
-        text = brief(m.get("text"), 140) if m.get("role") == "user" else outcome(m.get("text"), 140)
-        if text:
-            out.append(f"{hhmm(m)}{'You' if m.get('role') == 'user' else 'Agent'}: {text}")
-    flush()
-    return out
+    def render(e: tuple[Any, ...]) -> str:
+        if e[0] == "tools":
+            return tools_line(msgs[e[1]:e[2]])
+        m = msgs[e[1]]
+        user = m.get("role") == "user"
+        text = brief(m.get("text"), 140) if user else outcome(m.get("text"), 140)
+        return f"{hhmm(m)}{'You' if user else 'Agent'}: {text}" if text else ""
 
+    def shown(e: tuple[Any, ...]) -> bool:
+        # whether an earlier entry would give a line, without working it out (for the count of earlier ones)
+        if e[0] == "tools":
+            return True
+        m = msgs[e[1]]
+        return bool(brief(m.get("text"), 140)) if m.get("role") == "user" else bool(re.search(r"\w", m.get("text") or ""))
 
-def _cap(lines: list[str], n: int, what: str) -> list[str]:
-    if len(lines) <= n:
-        return lines
-    return [f"… {len(lines) - (n - 1)} earlier {what}"] + lines[-(n - 1):]
+    if limit is None:
+        return [x for x in (render(e) for e in entries) if x]
+    out: list[str] = []
+    idx = len(entries) - 1
+    while idx >= 0 and len(out) < limit:
+        line = render(entries[idx])
+        if line:
+            out.append(line)
+        idx -= 1
+    out.reverse()
+    earlier = sum(1 for e in entries[:idx + 1] if shown(e))
+    if not earlier:
+        return out
+    return [f"… {earlier + 1} earlier {what}"] + out[1:]
 
 
 def _next_from(text: str) -> str:
@@ -439,16 +463,15 @@ def derive(key: str, snap: Any, status: dict[str, Any], seen: str | None, goal: 
     since = _since(st, seen)
     if since is None:  # never marked seen: the last request and what followed it
         start = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=max(0, len(msgs) - 8))
-        changes = _condense(msgs[start:], snap.directory)
+        changes = _condense(msgs[start:], snap.directory, limit=MAX_CHANGES)
     else:
-        changes = _condense(msgs[since:], snap.directory)
-    changes = _cap(changes, MAX_CHANGES, "updates")
+        changes = _condense(msgs[since:], snap.directory, limit=MAX_CHANGES)
 
     t0 = day
     first_today = len(st.times)
     while first_today > 0 and (st.times[first_today - 1] or 0) >= t0:
         first_today -= 1
-    today = _cap(_condense(msgs[first_today:], snap.directory, stamp=True), MAX_TODAY, "today")
+    today = _condense(msgs[first_today:], snap.directory, stamp=True, limit=MAX_TODAY, what="today")
     last_t = next((t for t in reversed(st.times) if t), None)
     updated = max(x for x in (last_t, getattr(snap, "updated", None), 0.0) if x is not None) or None
 

@@ -486,3 +486,35 @@ def test_answer_excerpts_give_the_outcome_not_the_first_line():
     # catch-up lines use it for answers, the first line for requests
     msgs = [{"role": "user", "text": "Please fix it\nthanks"}, {"role": "assistant", "text": "Checking.\n\nFixed the bug."}]
     assert mctx._condense(msgs, None) == ["You: Please fix it", "Agent: Fixed the bug."]
+
+
+def test_long_history_works_out_only_the_visible_lines(monkeypatch):
+    """A busy session with thousands of long answers: only the shown lines' outcomes are worked out per changed
+    read, with the tool runs folded and the earlier lines counted exactly as before."""
+    mctx.forget()
+    base = TODAY.timestamp()
+    msgs: list[dict] = [{"role": "user", "text": "start", "time": iso(TODAY)}]
+    para = "Working through the step. " * 40
+    for i in range(3000):
+        t = iso(datetime.fromtimestamp(base + i, tz=timezone.utc))
+        msgs.append({"role": "assistant", "text": f"{para}\n\nStep {i} done.", "time": t})
+        msgs += [{"role": "tool", "tool": "bash", "status": "completed", "text": "ls", "time": t},
+                 {"role": "tool", "tool": "edit", "status": "completed", "text": "f", "time": t, "paths": [f"/proj/f{i}.py"]}]
+    snap0 = monitor.Snapshot("claude", "cl-big")
+    snap0.found, snap0.directory, snap0.messages = True, "/proj", msgs[:1]
+    cursor = mctx.derive("claude:cl-big", snap0, {"state": "idle"}, None, None, time.time())["cursor"]
+    snap = monitor.Snapshot("claude", "cl-big")
+    snap.found, snap.directory, snap.messages = True, "/proj", msgs
+    calls = []
+    real = mctx.outcome
+    monkeypatch.setattr(mctx, "outcome", lambda text, n=160: (calls.append(1), real(text, n))[1])
+    d = mctx.derive("claude:cl-big", snap, {"state": "idle"}, cursor, None, time.time())
+    assert len(calls) <= mctx.MAX_CHANGES + mctx.MAX_TODAY
+    # the same lines as working everything out, then capping
+    full = mctx._condense(msgs[1:], "/proj")
+    assert len(full) == 6000 and full[-1] == "2 tool calls (bash, edit); edited f2999.py" and full[-2] == "Agent: Step 2999 done."
+    assert d["changes"] == [f"… {6000 - (mctx.MAX_CHANGES - 1)} earlier updates"] + full[-(mctx.MAX_CHANGES - 1):]
+    today = mctx._condense(msgs, "/proj", stamp=True)
+    assert d["today"] == [f"… {len(today) - (mctx.MAX_TODAY - 1)} earlier today"] + today[-(mctx.MAX_TODAY - 1):]
+    # nothing to cap: unchanged
+    assert mctx._condense(msgs[-3:], "/proj", limit=5) == mctx._condense(msgs[-3:], "/proj")
