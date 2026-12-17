@@ -3194,7 +3194,11 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
       title="Move the marked nodes of one scope (or the selected one) into a new child workflow called in their place (preview first)">Extract as Agent{ed.marks.length ? ` (${ed.marks.length})` : ""}</button>}
     {!hideEdit && <button className="btn small" disabled={ro || !sel} onClick={() => setPending(sel)} data-testid="ncv-delete" title="Delete the selection (shows what it takes with it first)">Delete…</button>}
   </>;
-  const more = <>{secondary}{replayPick}</>;
+  const compact = !!defs && !replaying;
+  const modes = Object.keys(MODES) as Mode[];
+  const switchMode = (m: Mode) => { leaveIso(); setView({ mode: m }); };
+  const zoomSelection = <button className="btn small" disabled={!selBox} onClick={() => zoomSel()} data-testid="ncv-zoom-sel">Zoom to selection</button>;
+  const more = <>{compact && zoomSelection}{secondary}{replayPick}</>;
   const legend = (
   <div className="agentsys-legend small">
     <span>▤ data node (dashed border, no control ports)</span><span>● input · ■ output · ▶ outcome</span><span>— solid arrow: control · ┄ dashed: data · ↺ repeat · ⇥ exit</span>
@@ -3251,21 +3255,24 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
       )}
       {panes && (!ro || (defs && !replaying)) && <Splitter dir="x" side="before" pane={panes.palette} label="palette" testId="ncv-palette-splitter" keyboard fold={false} />}
       <div className="agentsys-canvas">
-        <div className={defs && !replaying ? "as-viewport" : "agentsys-toolbar ncv-toolbar"} role={defs && !replaying ? "group" : "toolbar"} aria-label="Canvas tools">
+        <div className={compact ? "as-viewport" : "agentsys-toolbar ncv-toolbar"} role={compact ? "group" : "toolbar"} aria-label="Canvas tools">
           {!host.ownUndo && !hideEdit && <>
             <button className="btn small" disabled={ro || !ed.canUndo} onClick={ed.undo} title="Undo (Ctrl+Z)" data-testid="ncv-undo">↶ Undo</button>
             <button className="btn small" disabled={ro || !ed.canRedo} onClick={ed.redo} title="Redo (Ctrl+Shift+Z or Ctrl+Y)" data-testid="ncv-redo">↷ Redo</button>
           </>}
           <span role="group" aria-label="View" className="ncv-seg">
-            {(Object.keys(MODES) as Mode[]).map((m) => <button key={m} className={`btn small${mode === m ? " toggle on" : ""}`} aria-pressed={mode === m && !iso} onClick={() => { leaveIso(); setView({ mode: m }); }} data-testid={`ncv-mode-${m}`}
+            {compact ? <select aria-label="Canvas view" data-testid="ncv-mode" value={iso ? "" : mode} onChange={(e) => switchMode(e.target.value as Mode)}>
+              {iso && <option value="" disabled>Data flow only</option>}
+              {modes.map((m) => <option key={m} value={m}>{MODES[m]}</option>)}
+            </select> : modes.map((m) => <button key={m} className={`btn small${mode === m ? " toggle on" : ""}`} aria-pressed={mode === m && !iso} onClick={() => switchMode(m)} data-testid={`ncv-mode-${m}`}
               title={m === "focus" ? "Main flow: the main workflow only; Loops, child workflows and data nodes stay folded until you open each one (layout only)" : m === "combined" ? "Full view: control arrows and data connectors" : m === "data" ? "Data connectors; control arrows dimmed" : "Control arrows; produced data folded into its producer"}>{MODES[m]}</button>)}
           </span>
           <span role="group" aria-label="Zoom" className="ncv-seg">
             <button className="btn small" aria-label="Zoom out" onClick={() => setZoom({ zoom: clamp(zoom - 0.1) })} data-testid="ncv-zoom-out">−</button>
             <span className="small" data-testid="ncv-zoom" aria-live="polite">{Math.round(zoom * 100)}%</span>
             <button className="btn small" aria-label="Zoom in" onClick={() => setZoom({ zoom: clamp(zoom + 0.1) })} data-testid="ncv-zoom-in">+</button>
-            <button className="btn small" disabled={!selBox} onClick={() => zoomSel()} data-testid="ncv-zoom-sel">Zoom to selection</button>
-            <button className="btn small" onClick={() => fit()} data-testid="ncv-fit">Fit to graph</button>
+            {!compact && zoomSelection}
+            <button className="btn small" onClick={() => fit()} data-testid="ncv-fit" title="Fit to graph" aria-label="Fit to graph">{compact ? "Fit" : "Fit to graph"}</button>
           </span>
           {tools && !replaying ? tools(<>{more}{legend}</>) : !defs ? <>
             {replayPick}

@@ -146,6 +146,7 @@
 .as-d-state { flex: 0 1 auto; min-width: 0; overflow: hidden; }
 .as-d-state > span { overflow: hidden; text-overflow: ellipsis; }
 .as-d-status { flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.as-d-status:has([role=status]:not(:empty)) { min-width: min(16ch, 100%); }
 .as-d-status > * { display: block; overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 1150px) {
   .as-d-status:has([role=status]:not(:empty)) { flex-basis: 100%; }

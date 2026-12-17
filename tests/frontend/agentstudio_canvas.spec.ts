@@ -8,7 +8,7 @@ test("Resize one card at zoom, undo it, and size a data card independently", asy
   const { view } = await blankProject(page, `size-${Date.now().toString(36)}`);
   const wf = await create(view, "workflow", "Sizes");
   await place(page, wf, "core.value-end@1", "End");
-  await wf.getByTestId("ncv-mode-combined").click();
+  await wf.getByTestId("ncv-mode").selectOption("combined");
   await wf.getByTestId("ncv-zoom-out").click();
   const node = op(wf, "End"), rect = node.locator(":scope > rect");
   const before = (await rect.boundingBox())!;

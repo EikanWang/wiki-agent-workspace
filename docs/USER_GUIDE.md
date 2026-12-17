@@ -1607,6 +1607,8 @@ profile (see **Runs** below). See
 
   Main flow, **Fold all** / **Expand all**, the zoom buttons, **Zoom to selection** and **Fit to graph** change the
   layout only: they never create a revision.
+- **Designer bottom bar.** Choose Main flow, Combined, Data or Control from the view dropdown. Use **−** and
+  **+** to zoom, **Fit** to see the whole graph, or **More → Zoom to selection** to focus on the selected card.
 - **Right-click empty canvas space** to fit the graph or add an Agent or data card at that spot. **Tidy layout**
   restores automatic positions and sizes and fits the graph in one undoable step. Main flow has its own layout;
   Combined, Data and Control share one. Tidy keeps folds and pinned fields. In Main flow, right-click a node to

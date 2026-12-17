@@ -113,7 +113,7 @@ test("Agent Studio Designer: an incomplete draft is saved and reopened, blocked 
 
   // the three views keep the selection and never change the draft
   for (const m of ["data", "control", "combined"]) {
-    await wf.getByTestId(`ncv-mode-${m}`).click();
+    await wf.getByTestId("ncv-mode").selectOption(m);
     await expect(wf.getByTestId("dat-graph")).toHaveAttribute("data-mode", m);
     await expect(inspector).toHaveAttribute("data-node", "Sum");
   }
@@ -224,7 +224,7 @@ test("Agent Studio Designer: one shared value feeds two readers in every view; a
   await expect(op(wf, "End")).toHaveAttribute("data-hl", "false");
   await expect(wf.locator('[data-testid="dat-route"][data-to="a"]')).toHaveCount(0);
   for (const m of ["data", "control", "combined"]) {
-    await wf.getByTestId(`ncv-mode-${m}`).click();
+    await wf.getByTestId("ncv-mode").selectOption(m);
     await expect(wf.getByTestId("dat-graph")).toHaveAttribute("data-mode", m);
     if (m !== "control") await expect(readers).toHaveCount(2);
     await expect(inspector).toHaveAttribute("data-data", "a");
@@ -279,7 +279,7 @@ test("Agent Studio Designer: one shared value feeds two readers in every view; a
   expect(now.draft).toBeNull();
 
   // folding and zoom are layout only: kept across a reload, the revision unchanged
-  await wf.getByTestId("ncv-mode-control").click();
+  await wf.getByTestId("ncv-mode").selectOption("control");
   await wf.getByTestId("as-more").click();
   await wf.getByTestId("ncv-fold-all").click();
   await expect(op(wf, "Sum").locator('[data-testid="ncv-folded"][data-data="value"]')).toHaveCount(1);

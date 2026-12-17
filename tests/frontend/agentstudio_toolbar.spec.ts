@@ -21,10 +21,14 @@ for (const width of [1366, 1024]) {
     const size = await box.boundingBox();
     expect(size!.height).toBeGreaterThanOrEqual(360);
     await expect(box).toBeInViewport({ ratio: 0.99 });
+    const viewMode = wf.getByRole("combobox", { name: "Canvas view" });
+    await expect(viewMode).toBeInViewport();
+    await expect(wf.getByTestId("ncv-fit")).toBeInViewport();
     await writeFile(info.outputPath("graph-size.json"), JSON.stringify(size));
     await selectNode(wf, "End");
     await page.screenshot({ path: info.outputPath(`studio-${width}.png`) });
     await wf.getByTestId("as-more").press("Enter");
+    await expect(wf.getByTestId("ncv-zoom-sel")).toBeEnabled();
     await expect(wf.getByTestId("ncv-fold-all")).toBeInViewport();
     const trigger = (await wf.getByTestId("as-more").boundingBox())!;
     const menu = (await wf.locator(".as-more[open] > .as-more-panel").boundingBox())!;

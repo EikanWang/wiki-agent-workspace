@@ -257,7 +257,7 @@ test("View data flow only in Main flow: hidden data and nodes inside a folded Lo
   const inspector = cv.getByTestId("ncv-node-inspector");
   await expect(inspector).toHaveAttribute("data-kind", "loop");
   const loop = (await inspector.getAttribute("data-node"))!;
-  await cv.getByTestId("ncv-mode-focus").click();
+  await cv.getByTestId("ncv-mode").selectOption("focus");
   await expect(cv.getByTestId("ncv-focus-bar")).toHaveAttribute("data-loops", "1");
   await expect(cv.getByTestId("dat-node")).toHaveCount(0);
   await selectNode(cv, "A");

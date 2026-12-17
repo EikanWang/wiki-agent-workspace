@@ -105,8 +105,7 @@ test("Agent Studio Main flow view: only the main workflow is drawn; each Loop an
   await expect(inspector).toHaveAttribute("data-node", `${loop}/C`);
 
   // Main flow: the main workflow, A → the Loop → End; the Loop is one node, every data node folded, no data ports drawn
-  await expect(cv.getByTestId("ncv-mode-focus")).toHaveText("Main flow");
-  await cv.getByTestId("ncv-mode-focus").click();
+  await cv.getByTestId("ncv-mode").selectOption({ label: "Main flow" });
   await expect(inspector).toHaveAttribute("data-node", loop);
   await expect(cv.getByTestId("dat-graph")).toHaveAttribute("data-mode", "focus");
   const bar = cv.getByTestId("ncv-focus-bar");
@@ -265,7 +264,7 @@ for (const width of [1024, 1680]) {
     await rename(cv, "ncv-name", LONG);
     await expect(op(cv, `${LONG}/B`)).toBeVisible();
 
-    await cv.getByTestId("ncv-mode-focus").click();
+    await cv.getByTestId("ncv-mode").selectOption("focus");
     const values = cv.getByTestId("ncv-focus-values"), list = cv.getByTestId("ncv-focus-list");
     await values.locator("summary").click();
     await expect(list).toBeVisible();
@@ -337,7 +336,7 @@ test("Agent Studio Main flow view: child workflows fold independently of the ful
   await expect(callToggle("B")).toHaveAttribute("data-expanded", "false");
 
   // Main flow starts with both children folded: its own expansion, not the full view's
-  await cv.getByTestId("ncv-mode-focus").click();
+  await cv.getByTestId("ncv-mode").selectOption("focus");
   const bar = cv.getByTestId("ncv-focus-bar");
   for (const n of ["A", "B"]) await expect(callToggle(n)).toHaveAttribute("data-expanded", "false");
   await expect(bar).toHaveAttribute("data-calls", "2");
