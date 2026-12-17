@@ -35,6 +35,10 @@ test("With the sidebar hidden a late New project result updates the picker but c
   await expect(title).toHaveText("First");
   await expect(view.getByTestId("ncv-data-input")).toBeVisible();
   await picker.selectOption({ label: "Delayed" });
+  const dialog = page.getByTestId("confirm-dialog");
+  await expect(dialog).toContainText("First has unsaved changes");
+  await expect(title).toHaveText("First");
+  await dialog.getByRole("button", { name: "Discard changes" }).click();
   await expect(title).toHaveText("Delayed");
   expect(errs).toEqual([]);
 });
