@@ -6,6 +6,7 @@
    Nothing here knows a particular workflow: stencils come from the registry release, ports from its handlers. */
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
+import { createPortal } from "react-dom";
 import { ApiError, get, type ModelList, post } from "../api";
 import MoreMenu from "./MoreMenu";
 import { type BoundSite, CANVAS_WORDS, type CanvasApi, CanvasApiContext, type CanvasWords, type ExposeAdded as Added, wordsOf } from "./canvasApi";
@@ -804,6 +805,69 @@ function geometry(def: WDef, reg: NRegistry, layout: NLayout, mode: Mode, values
     width: Math.max(320, ...boxes.map(b => b.x + b.w)) + 60 - left,
     height: Math.max(200, ...boxes.map(b => b.y + b.h)) + 50 - top };
 }
+/** "View data flow only" (a temporary view; never stored): one node or data node and what is directly connected to it
+    through data, in columns of their own. A node: the producers of what it reads, its inputs, itself, its outputs and
+    their consumers. A data node: its producers, itself, its consumers. No control route is drawn and no Loop is
+    opened: Main flow's folding and every stored position are ignored and kept as they are. */
+interface Iso { key: string; found: boolean; ins: string[]; outs: string[]; producers: string[]; consumers: string[]; flow: (node: string, id: string, write: boolean) => boolean }
+function isolatedGeometry(def: WDef, reg: NRegistry, layout: NLayout, key: string, values = false): { geo: Geo; iso: Iso } {
+  const full = geometry(def, reg, layout, "combined", values);
+  const isData = key.startsWith("data:"), target = isData ? key.slice(5) : key;
+  const byId = new Map(full.data.map((d) => [d.id, d]));
+  const refs: (DRef & { id: string })[] = [];
+  eachData(def, (id, r) => refs.push({ ...r, id }));
+  const uniq = (xs: string[]) => [...new Set(xs)];
+  const focusData = isData ? full.data.find((d) => d.key === target) : undefined;
+  const focusEnt = isData ? undefined : full.ents.find((e) => e.path === target);
+  let ins: string[] = [], outs: string[] = [], producers: string[] = [], consumers: string[] = [];
+  let flow: Iso["flow"] = () => false;
+  if (focusData) {
+    const mine = refs.filter((r) => r.id === focusData.id);
+    producers = uniq(mine.filter((r) => r.write).map((r) => r.node));
+    consumers = uniq(mine.filter((r) => !r.write).map((r) => r.node)).filter((n) => !producers.includes(n));
+    flow = (_n, id) => id === focusData.id;
+  } else if (focusEnt) {
+    const mine = refs.filter((r) => r.node === target && byId.has(r.id));
+    ins = uniq(mine.filter((r) => !r.write).map((r) => r.id));
+    outs = uniq(mine.filter((r) => r.write).map((r) => r.id)).filter((id) => !ins.includes(id));
+    producers = uniq(refs.filter((r) => r.write && r.node !== target && ins.includes(r.id)).map((r) => r.node));
+    consumers = uniq(refs.filter((r) => !r.write && r.node !== target && outs.includes(r.id)).map((r) => r.node)).filter((n) => !producers.includes(n));
+    const from = new Set(producers), to = new Set(consumers);
+    flow = (n, id, write) => n === target || (write ? from.has(n) && ins.includes(id) : to.has(n) && outs.includes(id));
+  }
+  const loops = new Set(full.ents.filter((e) => e.node.kind === "loop").map((e) => e.path));
+  const nodeBox = (p: string): Size => {
+    if (!loops.has(p)) return { w: full.op[p].w, h: full.op[p].h };
+    const ps = full.ports[p];
+    return { w: NW, h: HEAD + ROW * Math.max(ps.ins.length, ps.outs.length + ps.outcomes.length, 1) + 8 };
+  };
+  const keyOf = (id: string) => byId.get(id)!.key;
+  const columns: { kind: "op" | "data"; items: string[] }[] = focusData
+    ? [{ kind: "op", items: producers }, { kind: "data", items: [focusData.key] }, { kind: "op", items: consumers }]
+    : focusEnt ? [{ kind: "op", items: producers }, { kind: "data", items: ins.map(keyOf) }, { kind: "op", items: [target] }, { kind: "data", items: outs.map(keyOf) }, { kind: "op", items: consumers }] : [];
+  const sizeOf = (kind: "op" | "data", k: string): Size => (kind === "op" ? nodeBox(k) : { w: full.dat[k].w, h: full.dat[k].h });
+  const shown = columns.filter((c) => c.items.length);
+  const heights = shown.map((c) => c.items.reduce((h, k) => h + sizeOf(c.kind, k).h, 0) + 24 * Math.max(0, c.items.length - 1));
+  const tall = Math.max(0, ...heights);
+  const op: Record<string, Box> = {}, dat: Record<string, Box> = {};
+  let x = 40;
+  shown.forEach((c, i) => {
+    let y = 40 + (tall - heights[i]) / 2;
+    const w = Math.max(...c.items.map((k) => sizeOf(c.kind, k).w));
+    for (const k of c.items) {
+      const s = sizeOf(c.kind, k);
+      (c.kind === "op" ? op : dat)[k] = { x: x + (w - s.w) / 2, y, w: s.w, h: s.h };
+      y += s.h + 24;
+    }
+    x += w + GAP + 34;
+  });
+  const ents = full.ents.filter((e) => op[e.path]), data = full.data.filter((d) => dat[d.key]);
+  const fold: Fold = { on: false, shut: new Set(ents.filter((e) => loops.has(e.path)).map((e) => e.path)), compact: new Set(), touch: new Map(), shown: new Set(), hidden: { nodes: 0, data: 0 } };
+  const boxes = [...Object.values(op), ...Object.values(dat)];
+  const geo: Geo = { ents, data, edges: [], ports: Object.fromEntries(ents.map((e) => [e.path, full.ports[e.path]])), op, dat, producer: full.producer, folded: new Map(), fold, left: 0, top: 0,
+    width: Math.max(320, ...boxes.map((b) => b.x + b.w)) + 60, height: Math.max(200, ...boxes.map((b) => b.y + b.h)) + 50 };
+  return { geo, iso: { key, found: !!(focusData || focusEnt), ins, outs, producers, consumers, flow } };
+}
 function diagramPoint(e: { clientX: number; clientY: number }, svg: SVGSVGElement | null, zoom: number) {
   const r = svg?.getBoundingClientRect(), origin = svg?.viewBox.baseVal;
   return { x: (e.clientX - (r?.left ?? 0)) / zoom + (origin?.x ?? 0),
@@ -1301,8 +1365,58 @@ function FocusValues({ summary, children }: { summary: string; children: React.R
     </details>
   );
 }
-function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, problems, overlay, pointer, readOnly, onSel, onMove, onResize, onWire, onExpand, onMark, onMarks, onOpen, onToggleCall, onFoldLoop, onShowData }: {
+/** The context menu of a node or a data node: arrow keys move between its items, Esc closes it (back to the node),
+    and a click or a wheel elsewhere, a resize or leaving the window closes it. */
+function NodeMenu({ at, isolated, mode, onIsolate, onBack, onClose }: {
+  at: { key: string; x: number; y: number }; isolated: string | null; mode: string;
+  onIsolate: () => void; onBack: () => void; onClose: (refocus: boolean) => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    ref.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+    const away = (e: Event) => { if (!ref.current?.contains(e.target as Node)) close.current(false); };
+    const off = () => close.current(false);
+    window.addEventListener("pointerdown", away, true);
+    window.addEventListener("wheel", away, { capture: true, passive: true });
+    window.addEventListener("resize", off);
+    window.addEventListener("blur", off);
+    return () => {
+      window.removeEventListener("pointerdown", away, true); window.removeEventListener("wheel", away, { capture: true });
+      window.removeEventListener("resize", off); window.removeEventListener("blur", off);
+    };
+  }, [at]);
+  const name = at.key.startsWith("data:") ? at.key.slice(5) : at.key;
+  const keys = (e: React.KeyboardEvent) => {
+    const items = [...(ref.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [])];
+    const i = items.indexOf(document.activeElement as HTMLButtonElement);
+    const go = (j: number) => { e.preventDefault(); items[(j + items.length) % items.length]?.focus(); };
+    e.stopPropagation();
+    if (e.key === "ArrowDown") go(i + 1);
+    else if (e.key === "ArrowUp") go(i - 1);
+    else if (e.key === "Home") go(0);
+    else if (e.key === "End") go(items.length - 1);
+    else if (e.key === "Escape") { e.preventDefault(); close.current(true); }
+    else if (e.key === "Tab") { e.preventDefault(); close.current(true); }
+  };
+  return createPortal(
+    <div ref={ref} className="activity-menu ncv-menu" role="menu" aria-label={`Actions for ${name}`} data-testid="ncv-menu" data-key={at.key} onKeyDown={keys}
+      onContextMenu={(e) => e.preventDefault()} style={{ left: Math.max(4, Math.min(at.x, window.innerWidth - 260)), top: Math.max(4, Math.min(at.y, window.innerHeight - 110)) }}>
+      <div className="muted small" aria-hidden="true">{name}</div>
+      <button role="menuitem" disabled={isolated === at.key} onClick={onIsolate} data-testid="ncv-menu-isolate"
+        title="A temporary view of this node, the data it reads and writes and the nodes connected through that data: nothing else is drawn and nothing is saved">View data flow only</button>
+      {isolated && <button role="menuitem" onClick={onBack} data-testid="ncv-menu-back" title="Return to the view you had: its pan, zoom and selection">Back to {mode}</button>}
+    </div>,
+    document.body,
+  );
+}
+function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, problems, overlay, pointer, readOnly, onSel, onMove, onResize, onWire, onExpand, onMark, onMarks, onOpen, onToggleCall, onFoldLoop, onShowData, only, onMenu }: {
   onResize?: (key: string, size?: Size) => void;
+  /** View data flow only: the connectors drawn are this isolation's own (no control route, no start arrow). */
+  only?: Iso | null;
+  /** A node's or a data node's context menu: right-click, the Menu key or Shift+F10 (at the viewport point). */
+  onMenu?: (key: string, x: number, y: number) => void;
   def: WDef; reg: NRegistry; layout: NLayout; geo: Geo; mode: Mode; zoom: number; sel: string | null; marks: string[]; problems: Problem[]; overlay: Replay | null; pointer?: Pointer | null; readOnly: boolean;
   onSel: (k: string | null) => void; onMove: (key: string, dx: number, dy: number) => void; onWire: (from: WireFrom, to: WireTo | null) => void;
   onExpand: (id: string) => void; onMark: (path: string) => void;
@@ -1408,7 +1522,7 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
   const badPort = (p: string, port: string) => where.some((w) => w.node === p && w.port === port);
   const badData = (key: string) => where.some((w) => w.data === key);
   const refs: DRef[] = [], hl = new Set<string>();
-  eachData(def, (id, r) => { refs.push({ ...r, what: `${r.what}|${id}` }); if (id === selData) hl.add(r.node); });
+  eachData(def, (id, r) => { if (only && !only.flow(r.node, id, r.write)) return; refs.push({ ...r, what: `${r.what}|${id}` }); if (id === selData) hl.add(r.node); });
   const active = new Set<string>();
   for (const r of overlay?.routes ?? []) active.add(r.kind === "node" ? `${r.from}|${r.outcome}` : r.kind === "exit" ? `${overlay?.loop}|${r.outcome}` : `${r.from}|body`);
   const dimNode = (p: string) => !!overlay && overlay.nodes[p]?.state !== "ran" && pointer?.node !== p;
@@ -1460,7 +1574,11 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
     if (!b || !nb) return [];
     const slot = slotOf(r.port);
     let d: string, label = "";
-    if (what === "feedback") {
+    if (what === "feedback" && only) {
+      const e = { x: nb.x, y: nb.y + 26 }, a = side(b, e.x);
+      d = curve(a.x, a.y, a.s, e.x, e.y, -1);
+      label = `↺ ${slot} ← ${id}`;
+    } else if (what === "feedback") {
       const x = b.x + b.w / 2, top = nb.y + 26;
       d = `M${x},${b.y} L${x},${top}`;
       label = `↺ ${slot} ← ${id}`;
@@ -1478,10 +1596,25 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
     return [{ ...r, what, id, d, label, x: b.x + b.w / 2, y: nb.y + 22 }];
   });
   const stateOf = (p: string, port: string) => overlay?.nodes[p]?.inputs[port]?.state;
+  const menu = (key: string) => onMenu && {
+    onContextMenu: (e: React.MouseEvent<SVGGElement>) => {
+      e.preventDefault(); e.stopPropagation();
+      const r = e.currentTarget.getBoundingClientRect();
+      // a context menu opened from the keyboard has no pointer position: it opens at the node
+      if (e.clientX === 0 && e.clientY === 0) onMenu(key, r.left + 12, r.top + 12); else onMenu(key, e.clientX, e.clientY);
+    },
+    onKeyDownCapture: (e: React.KeyboardEvent<SVGGElement>) => {
+      if (e.target !== e.currentTarget || !(e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))) return;
+      e.preventDefault(); e.stopPropagation();
+      const r = e.currentTarget.getBoundingClientRect();
+      onMenu(key, r.left + 12, r.top + 12);
+    },
+  };
   return (
     <svg ref={svg} className={`wf-graph dat-graph ncv-graph m-${mode}${acting === "wire" ? " wiring" : ""}`} width={geo.width * zoom} height={geo.height * zoom} viewBox={`${geo.left} ${geo.top} ${geo.width} ${geo.height}`}
       style={acting === "move" || acting === "box" ? { overflow: "visible" } : undefined}
-      onPointerDown={lasso} data-testid="dat-graph" data-mode={mode} role="group" aria-label={`Graph of ${def.id}: ${ents.length} operations and ${data.length} data nodes, ${MODES[mode]} view`} onClick={() => { if (!moved.current) onSel(null); moved.current = false; }}>
+      onPointerDown={lasso} data-testid="dat-graph" data-mode={mode} data-isolated={only ? only.key : undefined} role="group"
+      aria-label={only ? `Data flow of ${only.key.startsWith("data:") ? only.key.slice(5) : only.key} only: ${ents.length} operations and ${data.length} data nodes` : `Graph of ${def.id}: ${ents.length} operations and ${data.length} data nodes, ${MODES[mode]} view`} onClick={() => { if (!moved.current) onSel(null); moved.current = false; }}>
       <defs>
         <marker id="ncv-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" className="wf-arrowhead forward" /></marker>
         <marker id="ncv-arrow-data" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9" className="ncv-arrowhead-data" fill="none" /></marker>
@@ -1506,7 +1639,8 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
         return (
           <g key={e.path} className={`wf-node dat-op k-${kind}${sel === e.path ? " selected" : ""}${bad ? " bad" : ""}${dimNode(e.path) ? " dim" : ""}${hl.has(e.path) ? " hl" : ""}${marks.includes(e.path) ? " marked" : ""}${here ? " pointer" : ""}`} transform={`translate(${b.x},${b.y})`}
             tabIndex={0} role="button" aria-pressed={sel === e.path} aria-label={`Operation ${e.path} (${meta})${bad ? `, ${bad} diagnostics` : ""}${st ? `, ${STATE[st.state] ?? st.state}` : ""}${here ? `, ${here.label}` : ""}`}
-            onClick={click(e.path)} onKeyDown={onKey(() => (kind === "workflowAgent" && sel === e.path && onOpen ? onOpen(e.path) : onSel(e.path)))}
+            onClick={click(e.path)} onKeyDown={onKey(() => (kind === "workflowAgent" && sel === e.path && onOpen ? onOpen(e.path) : onSel(e.path)))} {...menu(e.path)}
+            aria-haspopup={onMenu ? "menu" : undefined}
             onPointerDown={(ev) => { if (!(ev.target as Element).classList?.contains("ncv-body")) press(e.path)(ev); }}
             onDoubleClick={kind === "workflowAgent" && onOpen ? (ev) => { ev.stopPropagation(); onOpen(e.path); } : undefined}
             data-testid="dat-op" data-node={e.path} data-kind={kind} data-bad={bad ? "true" : "false"} data-state={st?.state} data-pointer={here?.phase} data-hl={hl.has(e.path) ? "true" : "false"} data-marked={marks.includes(e.path) ? "true" : "false"}>
@@ -1575,19 +1709,19 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
             </g>
           );
         })}
-        {!overlay && def.entry && op[def.entry] && <g className="wf-edge forward" data-testid="ncv-start"><path d={`M${op[def.entry].x - 30},${op[def.entry].y + 14} L${op[def.entry].x - 2},${op[def.entry].y + 14}`} markerEnd="url(#ncv-arrow)" fill="none" /><text x={op[def.entry].x - 30} y={op[def.entry].y + 8}>▶ start</text></g>}
+        {!overlay && !only && def.entry && op[def.entry] && <g className="wf-edge forward" data-testid="ncv-start"><path d={`M${op[def.entry].x - 30},${op[def.entry].y + 14} L${op[def.entry].x - 2},${op[def.entry].y + 14}`} markerEnd="url(#ncv-arrow)" fill="none" /><text x={op[def.entry].x - 30} y={op[def.entry].y + 8}>▶ start</text></g>}
       </g>
       <g className={`ncv-dataflow${mode === "control" ? " dim" : ""}`} data-dim={mode === "control" ? "true" : "false"}>
         {flows.map((f) => {
           const on = f.id === selData;
           return f.what === "feedback" ? (
-            <g key={`${f.node}.${f.port}`} className={`dat-flow ncv-feedback${on ? " hl" : ""}`} data-testid="ncv-feedback" data-node={f.node} data-slot={slotOf(f.port) ?? ""} data-dest={f.port.split(".")[3]} data-data={f.id}>
+            <g key={`${f.node}.${f.port}.${f.write ? "w" : "r"}`} className={`dat-flow ncv-feedback${on ? " hl" : ""}`} data-testid="ncv-feedback" data-node={f.node} data-slot={slotOf(f.port) ?? ""} data-dest={f.port.split(".")[3]} data-data={f.id}>
               <title>{`Feedback of ${f.node}: when the body repeats at ${f.port.split(".")[3]}, the slot ${slotOf(f.port)} takes ${f.id}`}</title>
               <path d={f.d} fill="none" markerEnd="url(#ncv-arrow-data)" />
               <text x={f.x + 5} y={f.y + 14}>{cut(f.label, 30)}</text>
             </g>
           ) : (
-            <g key={`${f.node}.${f.port}`} className={`dat-flow ${f.write ? "out" : "in"}${on ? " hl" : ""}${f.what === "publication" ? " ncv-publish" : ""}`} data-testid={f.what === "publication" ? "ncv-publish" : "dat-flow"}
+            <g key={`${f.node}.${f.port}.${f.write ? "w" : "r"}`} className={`dat-flow ${f.write ? "out" : "in"}${on ? " hl" : ""}${f.what === "publication" ? " ncv-publish" : ""}`} data-testid={f.what === "publication" ? "ncv-publish" : "dat-flow"}
               data-node={f.node} data-port={f.port} data-data={f.id} data-dir={f.write ? "out" : "in"} data-what={f.what} data-hl={on ? "true" : "false"}>
               <title>{f.write ? `${f.node}.${f.port} → ${f.id} (${f.what})` : `${f.id} → ${f.node}.${f.port} (${f.what})`}</title>
               <path d={f.d} fill="none" markerEnd="url(#ncv-arrow-data)" />
@@ -1604,7 +1738,7 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
         return (
           <g key={d.key} className={`wf-node dat-node${sel === `data:${d.key}` ? " selected" : ""}${badData(d.key) ? " bad" : ""}${mode === "control" || (overlay && v?.state !== "committed") ? " dim" : ""}`} transform={`translate(${b.x},${b.y})`}
             tabIndex={0} role="button" aria-pressed={sel === `data:${d.key}`} aria-label={`Data node ${d.key} (${meta})${v ? `, ${v.state === "committed" ? `value ${show(v.value)}` : v.state}` : ""}`}
-            onClick={click(`data:${d.key}`)} onKeyDown={onKey(() => onSel(`data:${d.key}`))} onPointerDown={press(`data:${d.key}`)} data-testid="dat-node" data-data={d.key} data-state={v?.state} data-dim={mode === "control" ? "true" : "false"}>
+            onClick={click(`data:${d.key}`)} onKeyDown={onKey(() => onSel(`data:${d.key}`))} onPointerDown={press(`data:${d.key}`)} {...menu(`data:${d.key}`)} aria-haspopup={onMenu ? "menu" : undefined} data-testid="dat-node" data-data={d.key} data-state={v?.state} data-dim={mode === "control" ? "true" : "false"}>
             <title>{`${d.key} — ${meta}${pr ? ` · produced by ${pr.node}.${pr.port}` : ""}`}</title>
             <rect width={b.w} height={b.h} rx={14} />
             <text x={12} y={16} className="name">▤ {cut(d.id, Math.floor((b.w - (fold.on ? 48 : 32)) / 7.5))}</text>
@@ -2503,6 +2637,10 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
   const [loopPick, setLoopPick] = useState<string | null>(null);
   const [extracting, setExtracting] = useState(false);
   useEffect(() => { setExtracting(false); }, [ed.id]);
+  // View data flow only: a temporary view of its own (zoom included) over the shown graph; `back` is the view it left
+  const [iso, setIso] = useState<{ key: string; zoom: number; back: { x: number; y: number; sel: string | null } } | null>(null);
+  const [ctx, setCtx] = useState<{ key: string; x: number; y: number } | null>(null);
+  useEffect(() => { setIso(null); setCtx(null); }, [ed.id, ed.stamp]);
   const rp = useReplay(replayOn ? run : null, iter, viewer, loopPick, followed);
   useEffect(() => { setIter(null); setLoopPick(null); }, [run]);
   const replaying = replayOn && !!run;
@@ -2512,9 +2650,11 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
   const overlay = replaying && rp?.def ? rp.replay : null;
   const held = overlay && (!pointer?.round || !overlay.loop || overlay.iteration === pointer.round) ? pointer ?? null : null;
   const ro = !!ed.readOnly || replaying;
-  const layout = ed.layout, view = layout.view ?? {}, mode = modeOf(layout), zoom = clamp(typeof view.zoom === "number" ? view.zoom : 1);
+  const layout = ed.layout, view = layout.view ?? {}, mode = modeOf(layout), zoom = iso ? iso.zoom : clamp(typeof view.zoom === "number" ? view.zoom : 1);
   const calls = useCallInterfaces(def);
-  const geo = useMemo(() => (def ? geometry(def, reg, layout, mode, !!overlay) : null), [def, reg, layout, mode, !!overlay, calls]);
+  const fullGeo = useMemo(() => (def ? geometry(def, reg, layout, mode, !!overlay) : null), [def, reg, layout, mode, !!overlay, calls]);
+  const isolated = useMemo(() => (iso && def ? isolatedGeometry(def, reg, layout, iso.key, !!overlay) : null), [iso?.key, def, reg, layout, !!overlay, calls]);
+  const geo = isolated?.geo ?? fullGeo;
   const problems = replaying ? [] : ed.diag.errors;
   const exec = execOf(ed, words);
   const hideEdit = replaying && !!host.hideEditTools;
@@ -2522,30 +2662,56 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
   // pan is the scroll position of the box: restored when a graph is opened, stored (layout only) when it settles
   useEffect(() => {
     const b = box.current;
-    if (b && visible) { b.scrollLeft = view.x ?? 0; b.scrollTop = view.y ?? 0; }
+    if (b && visible && !live.current.iso) { b.scrollLeft = view.x ?? 0; b.scrollTop = view.y ?? 0; }
   }, [ed.stamp, visible, !!defs && replaying]);
   useEffect(() => { const b = box.current; if (b && seek) { b.scrollLeft = seek.x; b.scrollTop = seek.y; } }, [seek]);
   const scrollT = useRef(0);
-  const live = useRef({ ed, replaying });
-  live.current = { ed, replaying };
+  const live = useRef({ ed, replaying, iso: !!iso });
+  live.current = { ed, replaying, iso: !!iso };
   const onScroll = () => {
     if (!visible) return;
     window.clearTimeout(scrollT.current);
     scrollT.current = window.setTimeout(() => {
       const b = box.current, e = live.current.ed, v = e.layout.view ?? {};
       // A hidden Designer reports zero scroll offsets, not a new user pan.
-      if (!b || (defs && !b.clientHeight) || live.current.replaying || ((v.x ?? 0) === b.scrollLeft && (v.y ?? 0) === b.scrollTop)) return;
+      if (!b || (defs && !b.clientHeight) || live.current.replaying || live.current.iso || ((v.x ?? 0) === b.scrollLeft && (v.y ?? 0) === b.scrollTop)) return;
       e.setLayout({ ...e.layout, view: { ...v, x: b.scrollLeft, y: b.scrollTop } });
     }, 300);
   };
   useEffect(() => () => window.clearTimeout(scrollT.current), []);
   const setView = (v: NonNullable<NLayout["view"]>) => ed.setLayout({ ...layout, view: { ...view, ...v } });
+  // the isolated view zooms on its own: the stored view stays the one it returns to
+  const setZoom = (v: { zoom: number; x?: number; y?: number }) => (iso ? setIso({ ...iso, zoom: v.zoom }) : setView(v));
+  const focusEl = (key: string | null) => {
+    if (!key) return;
+    const sel = key.startsWith("data:") ? `[data-testid="dat-node"][data-data="${CSS.escape(key.slice(5))}"]` : `[data-testid="dat-op"][data-node="${CSS.escape(key)}"]`;
+    requestAnimationFrame(() => box.current?.querySelector<SVGGElement>(sel)?.focus({ preventScroll: true }));
+  };
+  const enterIso = (key: string) => {
+    if (!def) return;
+    const b = box.current, g = isolatedGeometry(def, reg, layout, key, !!overlay).geo;
+    const z = b?.clientWidth && b.clientHeight ? clamp(Math.floor(Math.min(1, b.clientWidth / g.width, b.clientHeight / g.height) * 100) / 100) : zoom;
+    setIso({ key, zoom: z, back: iso?.back ?? { x: b?.scrollLeft ?? 0, y: b?.scrollTop ?? 0, sel } });
+    setSeek({ x: 0, y: 0, n: Date.now() });
+    if (sel !== key) onSel(key);
+    focusEl(key);
+  };
+  /** Back to the view the isolation left: its pan, zoom (never changed) and selection, when that still exists. */
+  const leaveIso = () => {
+    if (!iso) return;
+    const { back } = iso, d = def ?? ed.def;
+    const there = !back.sel || (back.sel.startsWith("data:") ? dataList(d).some((x) => x.key === back.sel!.slice(5)) : !!nodeAt(d, back.sel));
+    setIso(null); setCtx(null);
+    setSeek({ x: back.x, y: back.y, n: Date.now() });
+    if (sel !== (there ? back.sel : null)) onSel(there ? back.sel : null);
+    focusEl(there ? back.sel ?? iso.key : null);
+  };
   const fit = (most = 2) => {
     const b = box.current;
     if (!b || !geo || !b.clientWidth || !b.clientHeight) return;
     // Round down to a whole percent: rounding up can put the last node behind a scrollbar.
     const ratio = Math.min(most, b.clientWidth / geo.width, b.clientHeight / geo.height);
-    setView({ zoom: clamp(Math.floor(ratio * 100) / 100), x: 0, y: 0 });
+    setZoom({ zoom: clamp(Math.floor(ratio * 100) / 100), x: 0, y: 0 });
     setSeek({ x: 0, y: 0, n: Date.now() });
   };
   const boxOf = (k: string | null) => {
@@ -2577,7 +2743,7 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
   const shown = useRef<{ stamp: number; w: number; h: number } | null>(null);
   useEffect(() => {
     const b = box.current;
-    if (!host.keepInView || !visible || !b?.clientWidth || !b.clientHeight || !geo || replaying || childOpen) return;
+    if (!host.keepInView || !visible || !b?.clientWidth || !b.clientHeight || !geo || replaying || childOpen || iso) return;
     const fits = (x: number, y: number, w: number, h: number) => x * zoom >= b.scrollLeft && y * zoom >= b.scrollTop && (x + w) * zoom <= b.scrollLeft + b.clientWidth && (y + h) * zoom <= b.scrollTop + b.clientHeight;
     const before = shown.current, p = boxOf(placed);
     shown.current = { stamp: ed.stamp, w: geo.width, h: geo.height };
@@ -2592,7 +2758,7 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
     if (!b || !selBox) return;
     const z = clamp(Math.min(b.clientWidth / (selBox.w + 120), b.clientHeight / (selBox.h + 120)));
     const x = Math.max(0, Math.round((selBox.x - 60) * z)), y = Math.max(0, Math.round((selBox.y - 60) * z));
-    setView({ zoom: z, x, y });
+    setZoom({ zoom: z, x, y });
     setSeek({ x, y, n: Date.now() });
   };
   const setFolded = (ids: string[], folded: boolean) => ed.setLayout({ ...layout, data: { ...(layout.data ?? {}), ...Object.fromEntries(ids.map((id) => [id, { ...(layout.data?.[id] ?? {}), folded }])) } });
@@ -2631,6 +2797,8 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
   // opens the Loops around it and shows it, even when the graph it names arrives later.
   const track = useRef<{ sel: string | null; focusing: boolean; reveal: string | null } | null>(null);
   useEffect(() => {
+    // an isolated view shows what it shows: Main flow reveals nothing for its selection
+    if (iso) { track.current = { sel, focusing, reveal: null }; return; }
     const was = track.current, entered = !was || (focusing && !was.focusing);
     const reveal = !entered && sel && was!.sel !== sel ? sel : entered ? null : was?.reveal ?? null;
     track.current = { sel, focusing, reveal: def ? null : reveal };
@@ -2640,7 +2808,7 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
     if (reveal === sel) ed.setLayout({ ...layout, focus: revealIn(focus, key, isData) });
     else keepShown(focus);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sel, focusing, def]);
+  }, [sel, focusing, def, !!iso]);
 
   // placement: by keyboard at the next free position (inside the selected Loop), by drag where it is dropped
   const loops = entries(ed.def).filter((e) => e.node.kind === "loop").map((e) => e.path);
@@ -2770,13 +2938,15 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
       .finally(() => setMaking(false));
   };
   const put = (stencil: string, into: string, at?: { x: number; y: number }, make?: (into: string) => Res) => {
+    // a placed node is not in the isolated flow: the full view shows it
+    leaveIso();
     if (!make && stencil === NEW_AGENT && capi.newAgent) return makeAgent(into, at);
     const r = make ? make(into) : stencil === NEW_AGENT ? placeAgent(ed.def, reg, newAgentSpec(reg, agentOpts.opts), "agent", into) : place(ed.def, reg, stencil, isEnd(stencil) && scopePick === "auto" ? "" : into);
     return putOn(ed, r, at);
   };
   const drop = (e: React.DragEvent) => {
     const stencil = e.dataTransfer.getData("text/plain");
-    if (!stencil.startsWith("ncv:") || ro || !geo) return;
+    if (!stencil.startsWith("ncv:") || ro || !geo || iso) return;
     e.preventDefault();
     const p = diagramPoint(e, e.currentTarget.querySelector("svg"), zoom);
     const into = loops.filter((l) => { const b = geo.op[l]; return b && p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h; }).sort((a, b) => b.length - a.length)[0] ?? "";
@@ -2836,6 +3006,7 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
   };
   const keys = (e: React.KeyboardEvent) => {
     const t = e.target as HTMLElement;
+    if (iso && !ctx && e.key === "Escape" && t.closest?.(".ncv-box, .ncv-iso-bar")) { e.preventDefault(); leaveIso(); return; }
     if (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || ro) return;
     const k = e.key.toLowerCase();
     if ((e.ctrlKey || e.metaKey) && k === "z") { e.preventDefault(); if (e.shiftKey) ed.redo(); else ed.undo(); }
@@ -2943,13 +3114,13 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
             <button className="btn small" disabled={ro || !ed.canRedo} onClick={ed.redo} title="Redo (Ctrl+Shift+Z or Ctrl+Y)" data-testid="ncv-redo">↷ Redo</button>
           </>}
           <span role="group" aria-label="View" className="ncv-seg">
-            {(Object.keys(MODES) as Mode[]).map((m) => <button key={m} className={`btn small${mode === m ? " toggle on" : ""}`} aria-pressed={mode === m} onClick={() => setView({ mode: m })} data-testid={`ncv-mode-${m}`}
+            {(Object.keys(MODES) as Mode[]).map((m) => <button key={m} className={`btn small${mode === m ? " toggle on" : ""}`} aria-pressed={mode === m && !iso} onClick={() => { leaveIso(); setView({ mode: m }); }} data-testid={`ncv-mode-${m}`}
               title={m === "focus" ? "Main flow: the main workflow only; Loops, child workflows and data nodes stay folded until you open each one (layout only)" : m === "combined" ? "Full view: control arrows and data connectors" : m === "data" ? "Data connectors; control arrows dimmed" : "Control arrows; produced data folded into its producer"}>{MODES[m]}</button>)}
           </span>
           <span role="group" aria-label="Zoom" className="ncv-seg">
-            <button className="btn small" aria-label="Zoom out" onClick={() => setView({ zoom: clamp(zoom - 0.1) })} data-testid="ncv-zoom-out">−</button>
+            <button className="btn small" aria-label="Zoom out" onClick={() => setZoom({ zoom: clamp(zoom - 0.1) })} data-testid="ncv-zoom-out">−</button>
             <span className="small" data-testid="ncv-zoom" aria-live="polite">{Math.round(zoom * 100)}%</span>
-            <button className="btn small" aria-label="Zoom in" onClick={() => setView({ zoom: clamp(zoom + 0.1) })} data-testid="ncv-zoom-in">+</button>
+            <button className="btn small" aria-label="Zoom in" onClick={() => setZoom({ zoom: clamp(zoom + 0.1) })} data-testid="ncv-zoom-in">+</button>
             <button className="btn small" disabled={!selBox} onClick={zoomSel} data-testid="ncv-zoom-sel">Zoom to selection</button>
             <button className="btn small" onClick={() => fit()} data-testid="ncv-fit">Fit to graph</button>
           </span>
@@ -2980,7 +3151,22 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
           </div>
         )}
         {ed.notice && !replaying && <div className={`small ncv-notice${ed.notice.error ? " error-text" : ""}`} role={ed.notice.error ? "alert" : "status"} data-testid="ncv-notice" data-error={ed.notice.error ? "true" : "false"}>{ed.notice.text}</div>}
-        {focusing && geo && !childOpen && (() => {
+        {iso && isolated && !childOpen && (() => {
+          const name = iso.key.startsWith("data:") ? iso.key.slice(5) : iso.key, isData = iso.key.startsWith("data:"), i = isolated.iso;
+          const n = (k: number, one: string) => `${k} ${one}${k === 1 ? "" : "s"}`;
+          const what = !i.found ? <><b>{name}</b> is no longer in this graph.</>
+            : isData ? (i.producers.length || i.consumers.length ? <>{n(i.producers.length, "producer")}, {n(i.consumers.length, "consumer")}.</> : <>No node writes or reads <b>{name}</b>.</>)
+              : i.ins.length || i.outs.length ? <>{n(i.ins.length, "input")}, {n(i.outs.length, "output")}, {n(i.producers.length, "producer")} upstream, {n(i.consumers.length, "consumer")} downstream.</>
+                : <><b>{name}</b> reads and writes no data.</>;
+          return (
+            <div className="small ncv-focus-bar ncv-iso-bar" role="status" data-testid="ncv-iso-bar" data-key={iso.key} data-found={i.found ? "true" : "false"}
+              data-ins={i.ins.length} data-outs={i.outs.length} data-producers={i.producers.length} data-consumers={i.consumers.length}>
+              <span><b>Data flow only</b> · <code>{name}</code> · <span data-testid="ncv-iso-summary">{what}</span> <span className="muted">Temporary: control routes and other nodes are hidden; nothing is saved.</span></span>
+              <button className="btn small" onClick={leaveIso} data-testid="ncv-iso-exit" title="Return to the view you had: its pan, zoom and selection (Esc)">← Back to {MODES[mode]}</button>
+            </div>
+          );
+        })()}
+        {focusing && geo && !childOpen && !iso && (() => {
           const calls = geo.ents.filter((e) => e.node.kind === "workflowAgent" && !callExpanded(layout, e.path) && callableSet.has(e.path)).length;
           const parts = [geo.fold.shut.size ? `${geo.fold.shut.size} Loop${geo.fold.shut.size === 1 ? "" : "s"} (${geo.fold.hidden.nodes} node${geo.fold.hidden.nodes === 1 ? "" : "s"})` : "",
             calls ? `${calls} child workflow${calls === 1 ? "" : "s"}` : "", geo.fold.hidden.data ? `${geo.fold.hidden.data} data node${geo.fold.hidden.data === 1 ? "" : "s"}` : ""].filter(Boolean);
@@ -3008,13 +3194,16 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
             </div>
           );
         })()}
+        {ctx && <NodeMenu at={ctx} isolated={iso?.key ?? null} mode={MODES[mode]} onIsolate={() => { setCtx(null); enterIso(ctx.key); }} onBack={() => { setCtx(null); leaveIso(); }}
+          onClose={(refocus) => { setCtx(null); if (refocus) focusEl(ctx.key); }} />}
         {childOpen && <ChildView ed={ed} viewer={viewer} ro={ro} onSel={onSel} onCommitted={onCommitted} />}
         <div className="agentsys-graph-box ncv-box" ref={box} onScroll={onScroll} onDragOver={(e) => { if (!ro) e.preventDefault(); }} onDrop={drop} data-testid="ncv-box" style={childOpen ? { display: "none" } : undefined}>
-          {def && geo ? <Sheet def={def} reg={reg} layout={layout} geo={geo} mode={mode} zoom={zoom} sel={sel} marks={replaying ? [] : ed.marks} problems={problems} overlay={overlay} pointer={held} readOnly={ro}
-            onSel={onSel} onMove={move} onResize={resize} onWire={wire} onExpand={(id) => setFolded([id], false)} onMark={ed.mark} onMarks={replaying ? undefined : ed.markMany} onOpen={replaying ? undefined : (p) => openCalls(ed, [p])} onToggleCall={replaying ? undefined : (p) => toggleCall(ed, p)}
-            onFoldLoop={foldLoop} onShowData={showData} />
+          {def && geo ? <Sheet def={def} reg={reg} layout={layout} geo={geo} mode={iso ? "combined" : mode} zoom={zoom} sel={sel} marks={replaying ? [] : ed.marks} problems={problems} overlay={overlay} pointer={held} readOnly={ro || !!iso}
+            onSel={onSel} onMove={move} onResize={iso ? undefined : resize} onWire={wire} onExpand={(id) => setFolded([id], false)} onMark={ed.mark} onMarks={replaying || iso ? undefined : ed.markMany}
+            onOpen={replaying || iso ? undefined : (p) => openCalls(ed, [p])} onToggleCall={replaying || iso ? undefined : (p) => toggleCall(ed, p)}
+            onFoldLoop={foldLoop} onShowData={showData} only={isolated?.iso} onMenu={(key, x, y) => setCtx({ key, x, y })} />
             : <div className="muted small" style={{ padding: 12 }}>{rp?.error ?? "Loading the run…"}</div>}
-          {def && geo && geo.ents.length === 0 && geo.data.length === 0 && <div className="muted ncv-empty" data-testid="ncv-empty">An empty graph: focus a stencil on the left and press Enter, or drag it here.</div>}
+          {def && geo && !iso && geo.ents.length === 0 && geo.data.length === 0 && <div className="muted ncv-empty" data-testid="ncv-empty">An empty graph: focus a stencil on the left and press Enter, or drag it here.</div>}
         </div>
         {!defs && !replaying && (
           <div className="ncv-diagnostics" role="region" aria-label="Diagnostics" data-testid="ncv-diagnostics" data-count={ed.diag.errors.length} data-state={ed.diag.state}>

@@ -1601,6 +1601,18 @@ profile (see **Runs** below). See
 
   Main flow, **Fold all** / **Expand all**, the zoom buttons, **Zoom to selection** and **Fit to graph** change the
   layout only: they never create a revision.
+- **View data flow only.** Right-click a node, a Loop or a data card (or focus it and press the Menu key or
+  Shift+F10) and choose **View data flow only**. The canvas then shows just that item and what it is connected to
+  through data:
+  - For a node or a Loop: the data it reads and writes, the nodes that produce what it reads and the nodes that read
+    what it writes.
+  - For a data card: the nodes that write it and the nodes that read it.
+
+  Control routes and every other node are hidden. Values that Main flow hides, and nodes inside a folded Loop, are
+  shown anyway; a Loop appears as one node. The bar above the graph counts what is shown, or says when the item has
+  no data connections. You can select, inspect and edit as usual, and zoom or pan; dragging and resizing are off.
+  Right-click another item there to switch to its flow. **← Back** (or Esc) returns to the view you had, with its
+  pan, zoom and selection. This view is temporary: it never changes the layout or the workflow.
 - **Replay run** (in the toolbar) draws a finished or running run on the revision it pinned, read-only. Choose the
   **Iteration** (and the **Loop**, when the graph has several). Each node shows whether it ran, was skipped or is
   pending, the route it took, and the exact value each port read in that iteration; a later value is never shown
