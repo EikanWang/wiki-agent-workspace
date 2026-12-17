@@ -16,6 +16,7 @@ import {
   asBody, asDef, type DefView, type Draft, type Item, requestId, revisionLayout, type RunRowS, type RunView, sget, spost, storePath, studioCanvasApi, type Verdict,
 } from "../agentStudioApi";
 import MoreMenu from "../MoreMenu";
+import { usePane } from "../Split";
 import StudioDebugPanes from "./StudioDebugPanes";
 import ComponentEditor from "./StudioEditors";
 import { cap, errText, type Msg, short, Status } from "./common";
@@ -112,6 +113,20 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   const [child, setChild] = useState<{ definition: string; site: string } | null>(null);
   const [children, setChildren] = useState<string[]>([]);
   const body = useRef<HTMLDivElement | null>(null);
+  // the palette and the inspector keep the account's widths (every Designer shares them); each may take only part of
+  // the room beside the run's invocations, and the inspector gives way first, so the canvas keeps 360 px or more
+  const [room, setRoom] = useState(0);
+  const watched = useRef<ResizeObserver | null>(null);
+  const canvasBox = useCallback((el: HTMLDivElement | null) => {
+    watched.current?.disconnect();
+    watched.current = null;
+    if (!el) return;
+    watched.current = new ResizeObserver(() => { if (el.clientWidth) setRoom(el.clientWidth); });
+    watched.current.observe(el);
+  }, []);
+  const w = room || 1366;
+  const palettePane = usePane("studio.designer.palette", 196, 150, Math.max(150, Math.min(420, Math.round(w * 0.3))));
+  const panes = { palette: palettePane, inspector: usePane("studio.designer.inspector", 320, 240, Math.max(240, Math.min(720, Math.round(w * 0.45), w - palettePane.size - 372))) };
   const left = useRef<string | null>(null);
   const [modes, setModes] = useState<string[]>([]);
   const focus = useRef<string | null>(kept?.focus ?? null);
@@ -577,9 +592,9 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
             </ul>
           </aside>
         )}
-        <div className="as-d-canvas" data-testid="as-d-canvas">
+        <div ref={canvasBox} className="as-d-canvas" data-testid="as-d-canvas">
           <NativeCanvas tools={(content) => tools && createPortal(<MoreTools>{content}</MoreTools>, tools)} ed={{ ...ed, diag: { ...ed.diag, errors } }} reg={st.reg} sel={running ? runSel : sel} onSel={running ? setRunSel : setSel} viewer={viewer} fixtures={vals.fixtures} runs={rows} run={run} setRun={pickRun}
-            shown={shown && !child && !(dockMax && dockOpen)} replay={running} onReplay={(on) => on ? setReplay(true) : backToDesign()} followed={followed?.token} pointer={followed?.pointer} defs={defs}
+            shown={shown && !child && !(dockMax && dockOpen)} replay={running} onReplay={(on) => on ? setReplay(true) : backToDesign()} followed={followed?.token} pointer={followed?.pointer} defs={defs} panes={panes}
             onCommitted={async (rev, text) => { setMsg({ text }); await load(rev); onChanged(); }}
             dataEditor={(key) => <StudioData key={`${key}|${ed.stamp}`} store={store} project={project} ed={ed} reg={st.reg} dkey={key} items={items} values={vals.values} reloadValues={vals.reload}
               onSelect={(n) => { setSel(n); setReplay(false); }} ro={!!ed.readOnly || running} onCommitted={async (rev, text) => { setMsg({ text }); await load(rev); onChanged(); }} />}
