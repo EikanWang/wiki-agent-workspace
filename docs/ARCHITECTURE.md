@@ -671,10 +671,11 @@ frontend/src/
                    `X-Studio-Token`, request ids); the workflow canvas is NativeCanvas through the CanvasApi context
                    (canvasApi.ts: the Workflows API by default, the Studio store's drafts and palette here, the palette
                    with the Agent revisions the graph pins, `registry(release, pins)`; its
-                   optional openSkill opens Open bound Skill's Skill in the Studio dock, and a source without the
+                   optional openSkill opens Open bound Skill's Skill in the Studio side panel, and a source without the
                    library and without openSkill offers no Open bound Skill);
                    studio/: StudioDesigner (the workflow workspace: design / run bars, definitions, the canvas kept
-                   mounted, contextual inspector, resizable dock with Diagnostics, Runs & history, Interact, Copilot (StudioCopilot),
+                   mounted, and a resizable side panel beside it with tabs for the canvas's inspector (NativeCanvas's
+                   `side` prop portals it there), Diagnostics, Runs & history, Interact, Copilot (StudioCopilot),
                    StudioDebugPanes for a selected run and contextual component editors; Edit child nests a
                    child workflow's own Designer in place of the caller, which stays mounted, with a caller bar),
                    StudioEditors (one form per component kind; ModelChoice / ModelPicker through their `source` prop),
@@ -687,7 +688,7 @@ frontend/src/
                    mounted by StudioDesigner's inspector and AgentStudio's component list)
                    StudioInteractionPanel + studioInteractionApi (the Run Time message composer, transcript and
                    clarification answers over /studio/.../messages, questions, answers, transcript; the Interact tab
-                   of StudioDesigner's dock)
+                   of StudioDesigner's side panel)
     other views    Machines, TerminalPanel (xterm.js), TerminalsPanel, AgentMonitor, Insights,
                    InsightsDiscussions, TrendChat, Radar; AgentDashboard (not imported by any view at present)
 tests/backend/     pytest: real Git + tmux, fake providers and tools (tests/fakes/: fake-opencode, fake-codex,

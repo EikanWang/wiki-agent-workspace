@@ -139,6 +139,12 @@ export async function rename(v: Locator, field: string, to: string) {
   await v.getByTestId(field).fill(to);
   await v.getByTestId(`${field}-apply`).click();
 }
+/** A Designer's canvas together with its inspector, which is drawn in the side panel beside it (the first match of
+    `scope`: the Designer itself, not a child kept in it). */
+export function designerCanvas(scope: Locator) {
+  const cv = scope.getByTestId("as-d-canvas").first();
+  return cv.or(cv.locator("xpath=following-sibling::aside[1]/*[@data-testid='as-side-inspector']"));
+}
 export async function selectNode(v: Locator, node: string) {
   await op(v, node).focus();
   await op(v, node).press("Enter");

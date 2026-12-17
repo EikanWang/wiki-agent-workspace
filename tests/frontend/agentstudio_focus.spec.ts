@@ -5,7 +5,7 @@
  * kept across a reload. The graphs are authored through the store API in a new store's blank project (a Loop is
  * grouped in the Designer); nothing calls a provider. */
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { blankProject, type Call, components, dat, login, op, port, rename, selectNode } from "./agentstudio_helpers";
+import { blankProject, type Call, components, dat, login, op, port, rename, selectNode, designerCanvas } from "./agentstudio_helpers";
 
 test.use({ viewport: { width: 1680, height: 1100 } });
 test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
@@ -80,7 +80,7 @@ test("Agent Studio Main flow view: only the main workflow is drawn; each Loop an
   const id = await frozen(call, store, project, "Flow", FLOW);
   const wf = await openFlow(page, view, store, "Flow");
   await expect(wf).toHaveAttribute("data-saved", "1");
-  const cv = wf.getByTestId("as-d-canvas").first();
+  const cv = designerCanvas(wf);
 
   // group B and C into a Loop: the definition the Focus view must keep
   await selectNode(cv, "B");
@@ -226,7 +226,7 @@ test("Agent Studio Main flow view: only the main workflow is drawn; each Loop an
 
   // a reload opens the same Focus view
   const again = await openFlow(page, view, store, "Flow");
-  const cv2 = again.getByTestId("as-d-canvas").first();
+  const cv2 = designerCanvas(again);
   await expect(cv2.getByTestId("dat-graph")).toHaveAttribute("data-mode", "focus");
   await expect(op(cv2, `${loop}/B`)).toBeVisible();
   await expect(dat(cv2, "a")).toBeVisible();
@@ -255,7 +255,7 @@ for (const width of [1024, 1680]) {
     const { view, project } = await blankProject(page, store);
     await frozen(call, store, project, "Flow", { ...FLOW, data: { ...FLOW.data, [`${LONG}_unconnected`]: { type: "Integer", literal: 1 } } });
     const wf = await openFlow(page, view, store, "Flow");
-    const cv = wf.getByTestId("as-d-canvas").first();
+    const cv = designerCanvas(wf);
     await selectNode(cv, "B");
     await cv.locator('[data-testid="dat-op"][data-node="C"]').click({ modifiers: ["Shift"] });
     await cv.locator('[data-testid="dat-op"][data-node="B"]').click({ modifiers: ["Shift"] });
@@ -328,7 +328,7 @@ test("Agent Studio Main flow view: child workflows fold independently of the ful
     nodes: { A: callOf(child, "x", "a", "B"), B: callOf(child, "a", "b", "End"), End: { kind: "end", handler: "core.value-end@1", in: { value: "b" }, out: { value: "r" } } },
   });
   const wf = await openFlow(page, view, store, "Caller");
-  const cv = wf.getByTestId("as-d-canvas").first();
+  const cv = designerCanvas(wf);
   const callToggle = (n: string) => cv.locator(`[data-testid="ncv-call-toggle"][data-node="${n}"]`);
 
   // the full view expands A inline

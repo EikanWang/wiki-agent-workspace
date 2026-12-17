@@ -163,9 +163,9 @@ test("Agent Studio workspace: UIX-03 — a child Loop is grouped, the Agent expa
   await expect(wf.getByTestId("ncv-arm-node-sum")).toHaveValue("Again");
   // the viewport and the layout: zoomed, scrolled, End moved
   // the canvas may have fitted the graph when it opened: zoom in two steps from there
-  // With the dock collapsed the graph can fit vertically even after two zoom steps.
-  const zoomed = `${parseInt((await wf.getByTestId("ncv-zoom").textContent())!, 10) + 40}%`;
-  for (let i = 0; i < 4; i++) await wf.getByTestId("ncv-zoom-in").click();
+  // The canvas is as tall as the designer (its tools are in the side panel): zoom far enough to scroll down.
+  const zoomed = `${Math.min(200, parseInt((await wf.getByTestId("ncv-zoom").textContent())!, 10) + 80)}%`;
+  for (let i = 0; i < 8; i++) await wf.getByTestId("ncv-zoom-in").click();
   await expect(wf.getByTestId("ncv-zoom")).toHaveText(zoomed);
   await op(wf, "End").scrollIntoViewIfNeeded();
   const end = (await op(wf, "End").locator("rect").first().boundingBox())!;
@@ -253,7 +253,8 @@ test("Agent Studio workspace: UIX-03 — a child Loop is grouped, the Agent expa
   await showWorkflow(page, view, "Outer");
   await expect(wf).toBeVisible();
   await expect(op(wf, "A")).toBeFocused();
-  await expect(wf.getByTestId("as-dock")).toHaveAttribute("data-tab", "component");
+  // A chosen on the canvas showed its inspector in the side panel, and the panel came back on it
+  await expect(wf.getByTestId("as-dock")).toHaveAttribute("data-tab", "inspector");
   await same();
 
   // half a Join: the Loop of one arm and J, without the Fork and the other arm (both scrolled into sight first: a
@@ -264,7 +265,9 @@ test("Agent Studio workspace: UIX-03 — a child Loop is grouped, the Agent expa
   const look = await sight(wf);
   const pre = (await defOf(call, store, definition)).draft;
   expect({ body: pre.body, nodes: pre.layout.nodes, zoom: pre.layout.view.zoom }).toEqual({ body: draft.body, nodes: draft.layout.nodes, zoom: draft.layout.view.zoom });
-  await op(wf, "Again").locator("rect").first().click({ modifiers: ["Shift"], position: { x: 30, y: 8 } });
+  // the Loop by the right end of its title bar: its left end may be scrolled out with J in sight (a click there would scroll)
+  const loop = op(wf, "Again").locator("rect").first();
+  await loop.click({ modifiers: ["Shift"], position: { x: (await loop.boundingBox())!.width - 30, y: 8 } });
   await op(wf, "J").locator("rect").first().click({ modifiers: ["Shift"] });
   await expect(op(wf, "J")).toHaveAttribute("data-marked", "true");
   await expect(op(wf, "J")).toBeFocused();

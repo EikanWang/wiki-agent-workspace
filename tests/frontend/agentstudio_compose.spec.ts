@@ -5,7 +5,7 @@
  *
  * Each test adds its own store, so nothing depends on an earlier test. */
 import { expect, test, type Locator } from "@playwright/test";
-import { blankProject, type Call, catalog, components, create, dat, freeze, input, latest, login, op, place, rename, route, selectData, selectNode, skill, stencil } from "./agentstudio_helpers";
+import { blankProject, type Call, catalog, components, create, dat, freeze, input, latest, login, op, place, rename, route, selectData, selectNode, skill, stencil, designerCanvas } from "./agentstudio_helpers";
 
 test.use({ viewport: { width: 1680, height: 1100 } });
 test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
@@ -30,7 +30,7 @@ Take at most width from remaining.
     Designer inside it, so every locator is scoped to the outer one's own parts). */
 function designer(view: Locator) {
   const wf = view.getByTestId("as-workflow").first();
-  return { wf, bar: wf.getByTestId("as-design-bar").first(), cv: wf.getByTestId("as-d-canvas").first(), dock: wf.getByTestId("as-dock").first() };
+  return { wf, bar: wf.getByTestId("as-design-bar").first(), cv: designerCanvas(wf), dock: wf.getByTestId("as-dock").first() };
 }
 const draftOf = async (call: Call, store: string, def: string) => (await call("GET", `/studio/stores/${store}/definitions/${def}`)).body;
 async function valid(wf: Locator) {
@@ -191,7 +191,8 @@ test("Agent Studio composition: an Agent leaf is converted on the canvas, its ch
   const cbody = (await call("GET", `/studio/stores/${store}/revisions/${res.child.revision}`)).body.body;
   expect(cbody).toMatchObject({ entry: "A", nodes: { A: { kind: "agent", handler: `agent.${agent}`, in: { remaining: "remaining", width: "width" } } } });
 
-  // The read-only preview has its own graph, route description and return navigation.
+  // The read-only preview has its own graph, route description and return navigation (in the caller's inspector tab).
+  await dock.getByTestId("as-tab-inspector").first().click();
   await cv.getByTestId("cmp-open-child").click();
   const preview = cv.getByTestId("cmp-child-view");
   await op(preview, "A").press("Enter");
@@ -233,7 +234,7 @@ test("Agent Studio composition: an Agent leaf is converted on the canvas, its ch
   // a second child revision, edited in the same workspace (a node placed in the child, frozen as revision 2)
   await dock.getByTestId("as-tab-component").click();
   await expect(child).toBeVisible();
-  await literal(child.getByTestId("as-d-canvas"), "extra", "7");
+  await literal(designerCanvas(child), "extra", "7");
   await valid(child);
   await child.getByTestId("as-d-freeze").click();
   await expect(child).toHaveAttribute("data-saved", "2");
@@ -245,7 +246,7 @@ test("Agent Studio composition: an Agent leaf is converted on the canvas, its ch
     return { workflow: head.body.nodes.A.workflow, spare: head.body.data.spare.literal };
   };
   // a failed adoption (the caller itself: a call cycle) changes no pin and adds no caller revision
-  await dock.getByTestId("as-tab-diagnostics").first().click();
+  await dock.getByTestId("as-tab-inspector").first().click();
   await selectNode(cv, "A");
   const site = cv.getByTestId("cmp-binding");
   await expect(site).toHaveAttribute("data-site", "nodes.A.workflow");

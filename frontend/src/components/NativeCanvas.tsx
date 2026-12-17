@@ -2475,6 +2475,8 @@ export interface CanvasProps {
   /** The host's resizable palette and inspector widths: a drag bar (focusable, the arrow keys resize) between each and
       the canvas (default: fixed widths, no bars). */
   panes?: { palette: Pane; inspector: Pane };
+  /** Draws the inspector where the host wants it (its side panel, which then takes the inspector's width). */
+  side?: (inspector: React.ReactNode) => React.ReactNode;
 }
 /** A reusable definition in the palette: its kind, revision and what it may be used for. `stencil` places it as a
     node (that stencil is shown once, in this row); `open` edits it where the host keeps it. */
@@ -2482,7 +2484,7 @@ export interface CanvasProps {
 interface LibAgent { id: string; title: string; description?: string; placed?: boolean; workflow?: string; revision?: number; agent?: string; release?: string; handler?: string; spec?: AgentSpec; types?: string[] }
 export interface PaletteDef { key: string; name: string; kind: string; revision: string; usage: string; stencil?: string; open?: () => void; active?: boolean; hint?: string }
 const clamp = (z: number) => Math.round(Math.min(2, Math.max(0.3, z)) * 100) / 100;
-export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, runs, run, setRun, dataEditor, opDetails, overview, onCommitted, replay, onReplay, followed, pointer, defs, tools, shown: visible = true, panes }: CanvasProps) {
+export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, runs, run, setRun, dataEditor, opDetails, overview, onCommitted, replay, onReplay, followed, pointer, defs, tools, shown: visible = true, panes, side }: CanvasProps) {
   const capi = useContext(CanvasApiContext);
   const host = capi.host ?? {}, words = wordsOf(capi);
   const agentOpts = useAgentOptions(capi.library && ed.def.schemaVersion === 4);
@@ -3032,7 +3034,7 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
         )}
       </div>
       {panes && <Splitter dir="x" side="after" pane={panes.inspector} label="inspector" testId="ncv-inspector-splitter" keyboard fold={false} />}
-      <div className="agentsys-inspector" data-testid="wf-inspector" ref={inspector} style={panes ? { width: panes.inspector.size } : undefined} role={defs ? "region" : undefined} aria-label={defs ? "Inspector" : undefined}>
+      {(side ?? ((x: React.ReactNode) => x))(<div className="agentsys-inspector" data-testid="wf-inspector" ref={inspector} style={panes && !side ? { width: panes.inspector.size } : undefined} role={defs ? "region" : undefined} aria-label={defs ? "Inspector" : undefined}>
         {defs && <div className="as-context">
           <strong aria-live="polite">{replaying ? "Run" : selData ? "Data" : selected?.kind === "agent" ? "Agent" : sel ? "Node" : "Workflow"}{sel ? ` · ${selData ?? sel}` : ""}</strong>
           {sel && <button className="btn small" onClick={() => onSel(null)}>Overview</button>}
@@ -3100,7 +3102,7 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
           </div>
           {overview}
         </>}
-      </div>
+      </div>)}
     </div>
   );
 }

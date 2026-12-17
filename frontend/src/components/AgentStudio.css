@@ -163,11 +163,20 @@
 .as-context { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 5px; padding: 8px 0; background: var(--bg); border-bottom: 1px solid var(--border); margin-bottom: 10px; }
 .as-context strong { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .as-section-title { font-weight: 600; margin-bottom: 8px; }
+.as-d-main { flex: 1; min-width: 0; min-height: 0; display: flex; }
 .as-d-canvas { flex: 1; min-width: 0; min-height: 0; overflow: auto; display: flex; flex-direction: column; }
-.as-dock { flex: none; display: flex; flex-direction: column; border-top: 1px solid var(--border, #8884); min-height: 32px; }
-.as-dock-resize { height: 6px; cursor: row-resize; background: var(--border, #8882); }
-.as-dock-resize:focus-visible { outline: 2px solid var(--accent, #36c); }
-.as-dock-tabs { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+/* the side panel (StudioDesigner.tsx): the inspector and the workflow's tools as tabs, beside the canvas */
+.as-dock { flex: none; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.as-dock[data-open=false] { border-left: 1px solid var(--border, #8884); }
+.as-dock-tabs { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; padding: 4px 6px; border-bottom: 1px solid var(--border, #8884); }
+.as-dock-tabs > [role=tab] { padding: 2px 8px; font-size: 13px; }
+.as-dock-tabs .as-dock-tools .btn { padding: 2px 6px; font-size: 12px; }
+.as-designer .as-side-inspector > .agentsys-inspector { flex: 1; min-height: 0; width: auto; }
+/* folded: only the tabs stay, stacked on the edge and written downwards; a tab opens the panel again */
+.as-dock[data-open=false] > .as-dock-tabs { flex-direction: column; flex-wrap: nowrap; padding: 4px 2px; border-bottom: none; overflow: auto; }
+.as-dock[data-open=false] > .as-dock-tabs > [role=tab] { writing-mode: vertical-rl; padding: 8px 3px; }
+.as-dock[data-open=false] .as-dock-tools { order: -1; margin: 0 0 4px; }
+.as-d-main:has(> .as-dock[data-open=false]) > .as-d-canvas > .ncv > [data-testid=ncv-inspector-splitter] { display: none; }
 .as-dock-tabs button { max-width: 100%; overflow-wrap: anywhere; }
 .as-interaction { display: grid; gap: 10px; padding: 6px 4px; overflow-wrap: anywhere; }
 .as-interaction [role=log]:empty { display: none; }
@@ -177,6 +186,8 @@
 .as-interaction textarea { flex: 1; min-width: 0; resize: vertical; }
 .as-interaction input { flex: 1; max-width: none; min-width: 0; }
 .as-dock-body { flex: 1; min-height: 0; overflow: auto; padding: 0 8px 8px; }
+.as-dock-body.as-side-inspector { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
+.as-dock-body.as-side-inspector[hidden] { display: none; }
 .as-form { display: flex; flex-direction: column; gap: 8px; }
 .as-type-node { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .as-type-child { margin-left: 16px; padding-left: 8px; border-left: 2px solid var(--border, #8884); flex-basis: 100%; }
@@ -244,13 +255,15 @@
 .skp-fold > summary h4 { display: inline-flex; margin: 0; }
 .skp-fold > summary h4::before { content: "▾ "; color: var(--muted); }
 .skp-fold:not([open]) > summary h4::before { content: "▸ "; }
-/* Projects dock: presets, focus (the dock takes the designer; the canvas is kept hidden) and a canvas that never vanishes */
+/* Focus: the side panel takes the designer; the canvas, the palette and the invocations are kept hidden */
 .as-dock-tools { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; flex: none; }
-.as-designer > .as-dock[data-open=true][data-focus=false] { max-height: max(160px, calc(100% - 200px)); }
-.as-designer.dock-focus > .as-dock { flex: 1; min-height: 0; }
-.as-designer.dock-focus > .as-dock > .as-dock-resize { visibility: hidden; }
-.as-dock-resize:hover { background: var(--primary); }
-.as-d-body[hidden] { display: none; }
+.as-designer.dock-focus > .as-d-body > .as-d-left, .as-designer.dock-focus > .as-d-body > .as-d-main > .as-d-canvas { display: none; }
+.as-designer.dock-focus > .as-d-body > .as-d-main > .as-dock { flex: 1; }
+@media (max-width: 900px) {
+  .as-d-main { flex-direction: column; }
+  .as-d-main > .as-dock { width: auto !important; max-height: 55vh; border-left: none; border-top: 1px solid var(--border, #8884); }
+  .as-designer .as-side-inspector > .agentsys-inspector { max-height: none; }
+}
 /* Edit child: the child's Designer takes the caller's place; the caller is kept mounted, hidden, as it was */
 .as-designer.child-open > :not(.as-child-slot) { display: none; }
 .as-child-slot { display: flex; flex-direction: column; flex: 1; min-height: 0; }
@@ -263,7 +276,6 @@
 }
 .as-resources .ncv-toolbar .as-more-panel { min-width: 260px; }
 .as-more.float > .as-more-panel { position: fixed; z-index: 40; width: max-content; flex-direction: column; align-items: flex-start; }
-.as-dock-tools .as-more.float > .as-more-panel { flex-direction: row; }
 @media (max-width: 1280px) {
   .as-resources .ncv-palette:not(.with-defs) { width: 150px; }
   .as-resources .wf-view .agentsys-inspector { width: 280px; }

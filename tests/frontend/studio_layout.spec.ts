@@ -3,7 +3,7 @@
  * 1366x768. Each test resets the account's layout first, so the tests do not depend on each other. */
 import { randomUUID } from "node:crypto";
 import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
-import { components, login, newStore, openStudio, reopenStudio } from "./agentstudio_helpers";
+import { components, login, newStore, openStudio, reopenStudio, selectNode } from "./agentstudio_helpers";
 
 test.use({ viewport: { width: 1366, height: 768 } });
 test.skip(!!process.env.WAW_REAL_AGENT, "The layout checks use the fake-provider e2e server");
@@ -378,7 +378,7 @@ test("Component library: the list resizes and folds, keeps its width, and a comp
   expect(errs).toEqual([]);
 });
 
-test("Projects: the dock has height presets and a focus mode that keeps the canvas as it was", async ({ page }, info) => {
+test("Projects: the side panel holds the inspector and the dock's tabs, folds to its tabs on the edge, and Focus keeps the canvas as it was", async ({ page }, info) => {
   const { errs } = await fresh(page);
   const { panel, view } = await newStore(page, `layout${randomUUID().slice(0, 6)}`);
   await panel.getByTestId("as-project-new").click();
@@ -387,32 +387,46 @@ test("Projects: the dock has height presets and a focus mode that keeps the canv
   const wf = view.getByTestId("as-workflow"), dock = wf.getByTestId("as-dock");
   await expect(wf.getByTestId("as-title")).toHaveText("Layout");
   const zoom = await wf.getByTestId("ncv-zoom").textContent();
-  await wf.getByTestId("as-tab-diagnostics").click();
+  // one panel on the right: the inspector first, the other tabs beside it, the canvas as tall as the designer's body
   await expect(dock).toHaveAttribute("data-open", "true");
-  const room = await height(wf);
-  await wf.getByTestId("as-dock-size").click();
-  await wf.getByTestId("as-dock-half").click();
-  await expect.poll(async () => Math.abs(Number(await dock.getAttribute("data-height")) - room / 2)).toBeLessThan(4);
-  await wf.getByTestId("as-dock-size").click();
-  await wf.getByTestId("as-dock-small").click();
-  await expect.poll(async () => Math.abs(Number(await dock.getAttribute("data-height")) - Math.max(120, room / 4))).toBeLessThan(4);
-  // End: as tall as it may get, and never so tall that the canvas disappears
-  await wf.getByTestId("as-dock-resize").focus();
-  await page.keyboard.press("End");
-  expect(await height(wf.getByTestId("as-d-canvas"))).toBeGreaterThan(150);
-  await page.keyboard.press("Home");
-  await expect(dock).toHaveAttribute("data-height", "120");
+  await expect(dock).toHaveAttribute("data-tab", "inspector");
+  await expect(wf.getByTestId("wf-inspector")).toBeVisible();
+  const side = (await dock.boundingBox())!, cv = (await wf.getByTestId("as-d-canvas").boundingBox())!;
+  expect(side.x).toBeGreaterThanOrEqual(cv.x + cv.width - 1);
+  expect(Math.abs(side.height - cv.height)).toBeLessThan(2);
+  await shoot(page, info, "side-inspector");
+  await wf.getByTestId("as-tab-diagnostics").click();
+  await expect(dock).toHaveAttribute("data-tab", "diagnostics");
+  await expect(wf.getByTestId("wf-inspector")).toBeHidden();
+  await expect(wf.getByTestId("as-d-diagnostics")).toBeVisible();
+  // a node clicked on the canvas shows its inspector again
+  await selectNode(wf, "End");
+  await expect(dock).toHaveAttribute("data-tab", "inspector");
+  await expect(wf.getByTestId("ncv-node-inspector")).toHaveAttribute("data-node", "End");
+  // folded: the canvas takes the room, the tabs stay on the edge (with no resize bar), a tab opens the panel again
+  const w0 = (await wf.getByTestId("as-d-canvas").boundingBox())!.width;
+  await wf.getByTestId("as-dock-toggle").click();
+  await expect(dock).toHaveAttribute("data-open", "false");
+  await expect(wf.getByTestId("ncv-inspector-splitter")).toBeHidden();
+  await expect(wf.getByTestId("as-tab-runs")).toBeVisible();
+  expect((await dock.boundingBox())!.width).toBeLessThan(48);
+  expect((await wf.getByTestId("as-d-canvas").boundingBox())!.width).toBeGreaterThan(w0 + 250);
+  await shoot(page, info, "side-folded");
+  await wf.getByTestId("as-tab-runs").click();
+  await expect(dock).toHaveAttribute("data-open", "true");
+  await expect(dock).toHaveAttribute("data-tab", "runs");
+  // Focus: the panel takes the whole designer, the canvas is kept as it was
   await wf.getByTestId("as-dock-focus").click();
   await expect(dock).toHaveAttribute("data-focus", "true");
   await expect(wf.getByTestId("as-d-canvas")).toBeHidden();
-  expect(await height(dock)).toBeGreaterThan(room - 140);
+  expect((await dock.boundingBox())!.width).toBeGreaterThan(side.width + cv.width - 260);
   await shoot(page, info, "dock-focus");
   await expect(wf.getByTestId("as-dock-focus")).toHaveAttribute("aria-pressed", "true");
   await wf.getByTestId("as-dock-focus").click();
   await expect(dock).toHaveAttribute("data-focus", "false");
   await expect(wf.getByTestId("as-d-canvas")).toBeVisible();
   await expect(wf.getByTestId("ncv-zoom")).toHaveText(zoom!);
-  await expect(dock).toHaveAttribute("data-height", "120");
+  expect(Math.abs((await dock.boundingBox())!.width - side.width)).toBeLessThan(2);
   // the project library's component list resizes too
   await components(view);
   const comps = view.getByTestId("as-components");
@@ -469,7 +483,7 @@ test("Projects: the palette and the inspector resize by drag and keyboard, keep 
   await drag(inspBar, -80);
   await expect.poll(() => width(insp)).toBe(i0 + 80);
   // the limits: never narrower than the minimum, never so wide that the canvas loses its room
-  const room = () => width(wf.getByTestId("as-d-canvas"));
+  const room = () => width(wf.getByTestId("as-d-main")); // the canvas with its side panel
   const body = await room();
   await drag(palBar, -400);
   await expect.poll(() => width(pal)).toBe(150);

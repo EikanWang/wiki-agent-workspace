@@ -62,9 +62,9 @@ test("a blank project is designed from plain words, refined at a selected step, 
   await panel.getByTestId("as-new-project-go").click();
   const wf = view.getByTestId("as-workflow").first();
   await expect(wf.getByTestId("as-title")).toHaveText("Wiki answers");
-  // the blank workflow suggests the Copilot (the dock stays closed: the canvas keeps its room)
+  // the blank workflow suggests the Copilot (the side panel shows the inspector until it is chosen)
   await expect(wf.getByTestId("as-d-copilot")).toHaveAttribute("data-suggested", "true");
-  await expect(wf.getByTestId("as-dock")).toHaveAttribute("data-open", "false");
+  await expect(wf.getByTestId("as-dock")).toHaveAttribute("data-tab", "inspector");
   await wf.getByTestId("as-d-copilot").click();
   await expect(wf.getByTestId("as-dock")).toHaveAttribute("data-tab", "copilot");
   const cp = wf.getByTestId("as-cp");

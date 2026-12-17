@@ -4,7 +4,7 @@
  *
  * The test adds its own store, so nothing depends on an earlier test. */
 import { expect, test, type Locator } from "@playwright/test";
-import { blankProject, type Call, catalog, components, create, freeze, input, latest, login, place, selectNode, shellMsg, skill } from "./agentstudio_helpers";
+import { blankProject, type Call, catalog, components, create, freeze, input, latest, login, place, selectNode, shellMsg, skill, designerCanvas } from "./agentstudio_helpers";
 
 test.use({ viewport: { width: 1680, height: 1100 } });
 test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
@@ -78,7 +78,7 @@ test("Agent Studio Open bound Skill: the placed Agent of a frozen revision opens
 
   // remaining, width -> A (the Agent) -> End; unsaved, the binding is not resolved
   const wf = await create(view, "workflow", "Take once");
-  const cv = wf.getByTestId("as-d-canvas");
+  const cv = designerCanvas(wf);
   await input(cv, "remaining");
   await input(cv, "width");
   await place(page, cv, `agent.${agent}`, "A");

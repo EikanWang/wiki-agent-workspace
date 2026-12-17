@@ -291,15 +291,12 @@ test("Agent Studio Designer: one shared value feeds two readers in every view; a
   await expect(wf.getByTestId("ncv-zoom")).toHaveText(zoomed);
   await expect(wf).toHaveAttribute("data-draft", "false");
 
-  // the workspace on return: select Max, open the runs dock taller, focus Max, leave for another component, come back
+  // the workspace on return: select Max, open the runs tab and fold the side panel, focus Max, leave for another component, come back
   await selectNode(wf, "Max");
   await wf.getByTestId("as-tab-runs").click();
   const dock = wf.getByTestId("as-dock");
-  const h0 = Number(await dock.getAttribute("data-height"));
-  await wf.getByTestId("as-dock-resize").focus();
-  await page.keyboard.press("ArrowUp");
-  await page.keyboard.press("ArrowUp");
-  await expect(dock).toHaveAttribute("data-height", String(h0 + 80));
+  await wf.getByTestId("as-dock-toggle").click();
+  await expect(dock).toHaveAttribute("data-open", "false");
   await op(wf, "Max").focus();
   const model = await create(view, "model", "Other");
   await expect(wf).toBeHidden();
@@ -308,7 +305,7 @@ test("Agent Studio Designer: one shared value feeds two readers in every view; a
   await expect(wf).toBeVisible();
   await expect(wf.getByTestId("ncv-node-inspector")).toHaveAttribute("data-node", "Max");
   await expect(dock).toHaveAttribute("data-tab", "runs");
-  await expect(dock).toHaveAttribute("data-height", String(h0 + 80));
+  await expect(dock).toHaveAttribute("data-open", "false");
   await expect(wf.getByTestId("ncv-zoom")).toHaveText(zoomed);
   await expect(wf.getByTestId("dat-graph")).toHaveAttribute("data-mode", "control");
   await expect(op(wf, "Max")).toBeFocused();
@@ -480,6 +477,7 @@ test("Agent Studio Designer: A1 — a placed leaf Agent shows its exact pins in 
   await freeze(form, 2);
   // the site still pins revision 1 until the author pins the new one here
   await expect(bound).toHaveAttribute("data-revision", a1);
+  await wf.getByTestId("as-tab-inspector").click();
   await bound.getByTestId("as-d-bound-repin").click();
   items = await catalog(call, store, project);
   const a2 = latest(items, "Take");

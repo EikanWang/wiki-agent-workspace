@@ -13,7 +13,8 @@ for (const width of [1366, 1024]) {
     await panel.getByTestId("as-new-project-go").click();
     const wf = view.getByTestId("as-workflow"), dock = wf.getByTestId("as-dock");
     await expect(wf.getByTestId("ncv-diagnostics")).toHaveAttribute("data-state", "ready");
-    await expect(dock).toHaveAttribute("data-open", "false");
+    await expect(dock).toHaveAttribute("data-open", "true");
+    await expect(dock).toHaveAttribute("data-tab", "inspector");
     await expect(wf.getByRole("toolbar")).toHaveCount(1);
     for (const id of ["as-d-run", "as-d-debug", "as-more"]) await expect(wf.getByTestId(id)).toBeInViewport();
     const box = wf.getByTestId("ncv-box");

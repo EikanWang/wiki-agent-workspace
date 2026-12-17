@@ -2009,7 +2009,7 @@ which close with Escape.
     searchable by node or definition. Stencils are grouped by purpose (Data, Actions, Control flow, Waits and
     Results). Each project definition shows its kind, revision (or
     *draft*) and what it can be used for (a node, bound by an Agent, granted to an Agent, a port and data type);
-    click its name to open it (a workflow in the Designer, anything else in the dock), and place a frozen Agent or
+    click its name to open it (a workflow in the Designer, anything else in the side panel), and place a frozen Agent or
     another frozen workflow with **＋ place**.
   - Drag the bar between the palette and the canvas, or between the canvas and the inspector, to widen or
     narrow that side panel. Double-click a bar for its default width. A bar also takes keyboard focus (`Tab`):
@@ -2028,18 +2028,20 @@ which close with Escape.
     outside the view (never zoomed in above 100%).
   - Switch between **Designer** and **Library** in the Studio header. Each keeps its current editor, including
     unfinished changes. Return to Designer to resume at the same canvas position, selection and keyboard focus.
-  - The **dock** starts collapsed. **Validate** opens Diagnostics. Choose **Interact** to send a message, **Runs & history**
-    to inspect runs, or the name of a definition opened from the left (with a run selected, also the Debugger). Drag the top edge
-    or focus it and press Up or Down to resize the dock (Page Up / Page Down for larger steps, Home for the
-    smallest, End for the largest). The dock never covers the whole canvas. **Size** offers Small (¼), Half and
-    Large (¾). **Focus** gives the dock the whole designer, for example to read the Debugger. **Restore** brings
-    back the canvas exactly as it was. **Hide** collapses it. The workspace remembers your choice. Opening
-    a component or editing a Skill in the dock leaves the canvas as it is: the same zoom, scroll,
-    node positions, selection, keyboard focus and draft.
-  - Click a diagnostic to select the node it points at. An incomplete draft can be saved and reopened, but it cannot
+  - The **side panel** (the dock) on the right of the canvas holds one tab at a time: **Inspector** (the selected
+    node, or the workflow's overview), **Diagnostics**, **Runs & history**, **Interact**, **Copilot**, the name of a
+    definition opened from the left, and with a run selected the **Debugger**. **Validate** opens Diagnostics. Clicking
+    a node on the canvas, or placing one, shows the Inspector again, except while Copilot, Interact or the Debugger is
+    open (they work with the selection). Drag the bar between the canvas and the panel, or focus it and press the arrow
+    keys, to resize it (Home restores the default width); the canvas always keeps its room. **Focus** gives the panel
+    the whole designer, for example to read the Debugger. **Restore** brings back the canvas exactly as it was. **▸**
+    hides the panel: its tabs stay on the right edge, and a tab opens it again. The workspace remembers your choice.
+    Opening a component or editing a Skill in the side panel leaves the canvas as it is: the same zoom, scroll, node
+    positions, selection, keyboard focus and draft.
+  - Click a diagnostic to select the node it points at and show it in the Inspector. An incomplete draft can be saved and reopened, but it cannot
     be frozen or run until its diagnostics are gone.
   - **✦ Copilot: describe what you want, and let an agent design it.** On a new project's empty workflow, **✦ Copilot** in
-    the design bar is highlighted: it opens the **Copilot** tab of the dock (in every Designer, a child opened with
+    the design bar is highlighted: it opens the **Copilot** tab of the side panel (in every Designer, a child opened with
     **Edit child** included). You need no workflow, nodes or Studio terms: write what you want in your own words, for
     example *"I want to ask questions about our wiki. Show me where the answer came from. If the documents disagree,
     tell me. Have somebody double-check the facts and the wording before I see it."*
@@ -2158,8 +2160,8 @@ which close with Escape.
       **＋ Live model** for both Agents (for example `opencode` and its model) and write their real instructions
       before Apply. Then ask the question with the wiki excerpt as `evidence`.
   - Select a placed Agent to see the exact Skill, Model, Role, Policy and Tools it pins and its ports. **Open bound
-    component** opens its form in the dock. **Pin rN here** moves this node to the Agent's newest revision. On a
-    frozen revision, **Open bound Skill** opens in the dock the exact Skill revision this Agent pins, with its files,
+    component** opens its form in the side panel. **Pin rN here** moves this node to the Agent's newest revision. On a
+    frozen revision, **Open bound Skill** opens in the side panel the exact Skill revision this Agent pins, with its files,
     even if the Skill has a newer revision. If you have an open draft of the Skill that starts from another revision,
     the files shown are the pinned revision's and **Freeze** is off there; open the Skill from the definitions to
     work on your draft.
@@ -2189,7 +2191,7 @@ which close with Escape.
     Decisions, Branches and Merges inside its body, followed by the End.
   - **Data inspector.** Select a data node:
     - Choose **HTML**, **Markdown** (.md), **XML** or **JSON** under **Type**. For a run input, click **+ set**
-      to start a value, or paste the source directly in the run dock. For a literal, edit the source and click
+      to start a value, or paste the source directly in the Runs & history tab. For a literal, edit the source and click
       **Apply to the draft**. Markup stays visible as text. JSON and XML show syntax hints when you leave the
       editor. The document keeps its source text and media type; use a record or map for individually typed fields.
       In the Type editor, choose **document** to select a format, including plain text or a custom media type.
@@ -2231,10 +2233,10 @@ which close with Escape.
     keep the canvas as it is. Once the run has ended, every run control in the run bar is off.
   - The run inspector names each value's producer (a node's port, a run input or a literal). It lists as missing
     only the inputs that have no value yet, and mentions the iteration only for a run with a Loop.
-- **Debugger tab.** With a run selected, the dock's **Debugger** tab shows the data, computation, control and check
+- **Debugger tab.** With a run selected, the side panel's **Debugger** tab shows the data, computation, control and check
   panes of one moment of the run. Click an event, a check or a value to pin that moment (a value also becomes the
   focus); **Prev** / **Next** move between moments. While the run goes on, a pinned view does not change: only
-  *N newer events* appears. The pin survives dock tab changes. **Live** follows the run again. **Producer** shows where the focused value came from.
+  *N newer events* appears. The pin survives side panel tab changes. **Live** follows the run again. **Producer** shows where the focused value came from.
 - **Agent tools.** Besides its pins and policy, an Agent stays within what the host currently grants. Tools an
   Agent cannot work without go in its required tools; if they are not granted, validation says `missing_grant`.
   - An Agent names the secrets it may use by reference (`"secrets": ["NAME"]`), never by value. The host keeps
@@ -2263,7 +2265,7 @@ which close with Escape.
     (optionally name the child). The node becomes a call of a new workflow that starts with the same Agent (same
     revision, model, Skill, tools, policy and secret references) and ends by passing its outputs through. An optional
     input stays optional, and a tool limit stays at your call. Your unsaved edits are saved with it; the node keeps
-    its id, wires, position and selection, and the zoom stays. The child opens at once in the dock below, with its
+    its id, wires, position and selection, and the zoom stays. The child opens at once in the side panel, with its
     first Agent selected, so you can add nodes to it. **Undo** puts the Agent node back exactly as it was (save to
     keep that), **Redo** the call again. A conversion that fails changes nothing. An Agent with several outcomes is
     not converted: nothing is mapped to success for you.
@@ -2423,13 +2425,13 @@ which close with Escape.
   question; answer it once (`…/runs/{run}/waits/{wait}/answers`) and the same run continues. A question left
   unanswered past its deadline ends the run `partial` with the open fields listed; so does running out of replies.
   Text in a message or an answer is only data: it never approves anything or grants access. In a workflow's
-  Designer, open **Interact** in the bottom dock. Check the workflow name and frozen revision (the newest is
+  Designer, open **Interact** in the side panel. Check the workflow name and frozen revision (the newest is
   preselected; an older one you pick stays picked). Draft edits are excluded. You can write before freezing, but
   starting a run requires a frozen revision. Enter adds a line; **Start run** or Ctrl/⌘+Enter starts a new run.
   **Answer** continues the existing run. The run's transcript, its
   questions (each with its own **Answer** box) and its result appear there; **operation …** on the result opens the
   run on its last step. Approvals the run waits for are listed separately and are given in the run view, never from
-  Interact. Switching dock tabs or collapsing the dock keeps the conversation, unsent message and unfinished answers.
+  Interact. Switching side panel tabs or hiding the panel keeps the conversation, unsent message and unfinished answers.
   Unsent message text stays with its workflow while you look at other projects. If your access is removed,
   the tab clears what it showed. **Design Time** is shown but not available yet.
 - **Performance requests.** With the `intake`, `perf` and `perftask` packs a performance optimizer can start from a

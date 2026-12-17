@@ -4,7 +4,7 @@
  * call keeps the revision it pins until the newer one is pinned explicitly, and a run of the caller stays read-only.
  * The graphs are authored through the store API in a new store's blank project; nothing calls a provider. */
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { blankProject, type Call, components, login, op, rename, selectNode, stencil } from "./agentstudio_helpers";
+import { blankProject, type Call, components, login, op, rename, selectNode, stencil, designerCanvas } from "./agentstudio_helpers";
 
 test.use({ viewport: { width: 1680, height: 1100 } });
 test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
@@ -73,7 +73,7 @@ test("Agent Studio Edit child: each sibling call opens its child in its own Desi
   const main = await frozen(call, store, project, "Main", parent(childA, childB));
   let wf = await openFlow(page, view, store, "Main");
   await expect(wf).toHaveAttribute("data-saved", "1");
-  const cv = wf.getByTestId("as-d-canvas").first();
+  const cv = designerCanvas(wf);
 
   // The pinned, read-only preview is a separate surface from Edit child.
   await selectNode(cv, "A");
@@ -112,14 +112,14 @@ test("Agent Studio Edit child: each sibling call opens its child in its own Desi
   // Edit child A: its own editable Designer takes the caller's place
   await panel.getByTestId("as-d-call-edit").click();
   await expect(wf).toHaveAttribute("data-child", childA);
-  await expect(cv).toBeHidden();
+  await expect(cv.first()).toBeHidden();
   const a = childOf(wf, childA);
   await expect(a.getByTestId("as-title").first()).toHaveText("Child A");
   const barA = a.getByTestId("as-child-bar");
   await expect(barA.getByTestId("as-child-back")).toHaveText("← Back to Main");
   await expect(barA.getByTestId("as-child-pin")).toHaveText("A pins r1 (the newest)");
   await expect(barA.getByTestId("as-child-caller-unsaved")).toBeVisible();
-  const acv = a.getByTestId("as-d-canvas").first();
+  const acv = designerCanvas(a);
   // its graph: rename Add to Sum; its layout: move Sum and End; save, then freeze r2
   await selectNode(acv, "Add");
   await rename(acv, "ncv-name", "Sum");
@@ -142,7 +142,7 @@ test("Agent Studio Edit child: each sibling call opens its child in its own Desi
   // Back: the caller as it was left
   await barA.getByTestId("as-child-back").click();
   await expect(wf).toHaveAttribute("data-child", "");
-  await expect(cv).toBeVisible();
+  await expect(cv.first()).toBeVisible();
   await expect(a).toBeHidden();
   await expect(wf).toHaveAttribute("data-unsaved", "true");
   await expect(cv.getByTestId("ncv-node-inspector")).toHaveAttribute("data-node", "A");
@@ -160,7 +160,7 @@ test("Agent Studio Edit child: each sibling call opens its child in its own Desi
   const b = childOf(wf, childB);
   await expect(b.getByTestId("as-title").first()).toHaveText("Child B");
   await expect(b.getByTestId("as-child-bar").getByTestId("as-child-pin")).toHaveText("B pins r1 (the newest)");
-  const bcv = b.getByTestId("as-d-canvas").first();
+  const bcv = designerCanvas(b);
   // child A's layout is its own: B still has Add where it was frozen
   await expect(op(bcv, "Add")).toBeVisible();
   const addB = await drag(page, bcv, "Add", 200, 40);
@@ -187,20 +187,20 @@ test("Agent Studio Edit child: each sibling call opens its child in its own Desi
 
   // reopen: each child has its own saved graph and layout
   wf = await openFlow(page, view, store, "Main");
-  const cv2 = wf.getByTestId("as-d-canvas").first();
+  const cv2 = designerCanvas(wf);
   // the caller's selection is restored too (Enter on a selected call would open its read-only view)
   await expect(cv2.getByTestId("ncv-node-inspector")).toHaveAttribute("data-node", "A");
   await cv2.getByTestId("as-d-call-edit").click();
   const a2 = childOf(wf, childA);
   await expect(a2).toHaveAttribute("data-saved", "2");
-  await expect.poll(() => at(a2.getByTestId("as-d-canvas").first(), "Sum")).toBe(sumAt);
-  await expect.poll(() => at(a2.getByTestId("as-d-canvas").first(), "End")).toBe(endAt);
+  await expect.poll(() => at(designerCanvas(a2), "Sum")).toBe(sumAt);
+  await expect.poll(() => at(designerCanvas(a2), "End")).toBe(endAt);
   await expect(a2.getByTestId("as-child-pin")).toHaveText("A pins r2 (the newest)");
   await a2.getByTestId("as-child-back").click();
   await selectNode(cv2, "B");
   await cv2.getByTestId("as-d-call-edit").click();
   const b2 = childOf(wf, childB);
-  await expect.poll(() => at(b2.getByTestId("as-d-canvas").first(), "Add")).toBe(addB);
+  await expect.poll(() => at(designerCanvas(b2), "Add")).toBe(addB);
   await b2.getByTestId("as-child-back").click();
 
   // a run of the frozen caller r1 is history: read-only, without Edit child
@@ -214,10 +214,11 @@ test("Agent Studio Edit child: each sibling call opens its child in its own Desi
   await expect(runs.getByTestId("as-run")).toHaveAttribute("data-status", "completed", { timeout: 20000 });
   await expect(wf).toHaveAttribute("data-selection", "run");
   await expect(wf.getByTestId("as-r-revision")).toHaveText("revision 1 (pinned)");
-  await op(cv2, "A").click();
+  const launched = await runs.getByTestId("as-run").getAttribute("data-run");
+  await op(cv2, "A").click(); // the side panel shows the node's inspector now
   await expect(cv2.getByTestId("ncv")).toHaveAttribute("data-readonly", "true");
   await expect(cv2.getByTestId("as-d-call")).toHaveCount(0);
-  const r = (await call("GET", `${api}/runs/${await runs.getByTestId("as-run").getAttribute("data-run")}`)).body;
+  const r = (await call("GET", `${api}/runs/${launched}`)).body;
   expect(r.outputs.outputs).toEqual({ value: 8 });
   expect(errs).toEqual([]);
 });
@@ -230,7 +231,7 @@ test("Agent Studio Edit child: a child that cannot be loaded keeps Back and Retr
   const childB = await frozen(call, store, project, "Child B", CHILD);
   await frozen(call, store, project, "Main", parent(childA, childB));
   const wf = await openFlow(page, view, store, "Main");
-  const cv = wf.getByTestId("as-d-canvas").first();
+  const cv = designerCanvas(wf);
   await stencil(cv, "data").click();
   await expect(cv.getByTestId("ncv-data-inspector")).toHaveAttribute("data-data", "data");
   await expect(wf).toHaveAttribute("data-unsaved", "true");
@@ -262,7 +263,7 @@ test("Agent Studio Edit child: a child that cannot be loaded keeps Back and Retr
   // Open… of the caller from the child goes back through the trail: the root Designer is not replaced
   await slot.getByTestId("as-d-open").first().selectOption({ label: "Main" });
   await expect(wf).toHaveAttribute("data-child", "");
-  await expect(cv).toBeVisible();
+  await expect(cv.first()).toBeVisible();
   await expect(wf).toHaveAttribute("data-unsaved", "true");
   await expect(cv.locator('[data-testid="dat-node"][data-data="data"]')).toHaveCount(1);
   await expect(cv.getByTestId("ncv-node-inspector")).toHaveAttribute("data-node", "A");
@@ -295,23 +296,23 @@ test("Agent Studio Edit child: a node moved in a loop of a frozen child without 
   const main = { ...parent(child, child), nodes: { ...parent(child, child).nodes, B: { ...parent(child, child).nodes.B, workflow: { id: child, revision: 1 } } } };
   await frozen(call, store, project, "Main", main);
   let wf = await openFlow(page, view, store, "Main");
-  let cv = wf.getByTestId("as-d-canvas").first();
+  let cv = designerCanvas(wf);
   await selectNode(cv, "A");
   await cv.getByTestId("as-d-call-edit").click();
   let c = childOf(wf, child);
   await expect(c.getByTestId("as-title").first()).toHaveText("Research");
-  let ccv = c.getByTestId("as-d-canvas").first();
+  let ccv = designerCanvas(c);
   await selectNode(ccv, "Stage/Add");
   const moved = await drag(page, ccv, "Stage/Add", 45, 25);
   // Back at once, and reload at once
   await c.getByTestId("as-child-back").click();
-  await expect(cv).toBeVisible();
+  await expect(cv.first()).toBeVisible();
   wf = await openFlow(page, view, store, "Main");
-  cv = wf.getByTestId("as-d-canvas").first();
+  cv = designerCanvas(wf);
   await expect(cv.getByTestId("ncv-node-inspector")).toHaveAttribute("data-node", "A");
   await cv.getByTestId("as-d-call-edit").click();
   c = childOf(wf, child);
-  ccv = c.getByTestId("as-d-canvas").first();
+  ccv = designerCanvas(c);
   await expect(op(ccv, "Stage/Add")).toHaveAttribute("transform", moved);
   expect((await call("GET", `${api}/definitions/${child}`)).body.draft).toBeFalsy();
 
@@ -319,19 +320,19 @@ test("Agent Studio Edit child: a node moved in a loop of a frozen child without 
   await selectNode(ccv, "End");
   const end = await drag(page, ccv, "End", 30, 60);
   await c.getByTestId("as-child-crumb").first().click();
-  await expect(cv).toBeVisible();
+  await expect(cv.first()).toBeVisible();
   wf = await openFlow(page, view, store, "Main");
-  cv = wf.getByTestId("as-d-canvas").first();
+  cv = designerCanvas(wf);
   await cv.getByTestId("as-d-call-edit").click();
   c = childOf(wf, child);
-  ccv = c.getByTestId("as-d-canvas").first();
+  ccv = designerCanvas(c);
   await expect(op(ccv, "End")).toHaveAttribute("transform", end);
   const add2 = await drag(page, ccv, "Stage/Add", -30, 40);
   await c.getByTestId("as-d-open").first().selectOption({ label: "Main" });
-  await expect(cv).toBeVisible();
+  await expect(cv.first()).toBeVisible();
   wf = await openFlow(page, view, store, "Main");
-  cv = wf.getByTestId("as-d-canvas").first();
+  cv = designerCanvas(wf);
   await cv.getByTestId("as-d-call-edit").click();
-  await expect(op(childOf(wf, child).getByTestId("as-d-canvas").first(), "Stage/Add")).toHaveAttribute("transform", add2);
+  await expect(op(designerCanvas(childOf(wf, child)), "Stage/Add")).toHaveAttribute("transform", add2);
   expect(errs).toEqual([]);
 });
