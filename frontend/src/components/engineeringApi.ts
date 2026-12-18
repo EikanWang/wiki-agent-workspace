@@ -14,6 +14,7 @@ export interface Repo {
   mode: Mode; paused: boolean; concurrency: number; max_attempts: number; labels: string[]; auto_sync: boolean; error: string;
 }
 export interface Item {
+  merge_queued?: boolean; pr_base?: string;
   source: "github" | "manual"; held_from: Status | ""; intent: "publish" | "ready" | "merge" | "";
   published_sha: string; created_at: string; updated_at: string;
   missions: { attempt: number; run_key: string; mission_id: string; kind: "run" | "revision"; status: string;
@@ -23,7 +24,7 @@ export interface Item {
   attempt: number; commit: string; branch: string; base_sha: string; evidence: string; pr_number: number | null;
   pr_url: string; pr_state: string; ci: string; feedback: string; head_sha: string; approved: boolean;
 }
-export interface Team { project_id: string; team_id: string; name: string; description: string }
+export interface Team { project_id: string; team_id: string; name: string; description: string; rehearsal?: boolean; provider?: string; project_name?: string }
 export interface State { repos: Repo[]; items: Item[]; teams: Team[]; errors?: string[] }
 export type RepoSettings = Partial<Omit<Repo, "id" | "slug" | "error" | "synced_at">>;
 export interface Usage { tokens: number | null; tokens_complete: boolean; cost_usd: number | null; complete: boolean; reasons: string[] }
@@ -61,6 +62,8 @@ export const ACTION_LABEL: Record<Action, string> = {
 /** Whether the action applies to the item in its current state (the server decides in the end). */
 export const releases = (i: Item) => i.status === "held" && (i.held_from === "verified" || i.held_from === "review");
 export function can(item: Item, action: Action, repo?: Repo): boolean {
+  if (item.merge_queued && action !== "refresh" && action !== "edit") return false;
+  if (action === "merge" && item.pr_base && repo && item.pr_base !== repo.base) return false;
   if (item.intent && action !== "edit" && action !== "refresh") return false;
   const budget = !repo || item.attempt < repo.max_attempts;
   const review = item.status === "review" && item.pr_number != null && !stale(item);
@@ -110,8 +113,8 @@ export function ciTone(ci: string): Tone {
   return "wait";
 }
 
-/** The verified commit is not what the pull request has now: approvals and checks may describe another revision. */
-export const stale = (i: Item) => !!(i.head_sha && i.commit && !i.head_sha.startsWith(i.commit) && !i.commit.startsWith(i.head_sha));
+/** A verified revision can be newer than the PR. Only a change from the last published head is unexpected. */
+export const stale = (i: Item) => !!(i.head_sha && i.published_sha && i.head_sha !== i.published_sha);
 
 /** A task described in plain words: a first short line becomes the title, the rest the description; one paragraph
     gives its first sentence as the title. */

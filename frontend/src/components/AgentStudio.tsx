@@ -43,7 +43,8 @@ export function useStudioNav(): [StudioNav, (n: StudioNav) => void] {
 // The picker belongs to Studio, independent of the WAW sidebar and of the active editor.
 interface SharedProps { version: number; onChanged: () => void; leaveRef: WorkflowLeave }
 type Section = "projects" | "teams" | "workflows" | "packages" | "components";
-export type StudioLink = { team: string; run: string } | { pkg: string } | { store: string; item: string; run: string };
+type ForceLink = { project: string; force?: string };
+export type StudioLink = ForceLink | { team: string; run: string } | { pkg: string } | { store: string; item: string; run: string };
 // `workspace` is the persisted name of the section (studio.location), kept for saved state.
 type Location = { workspace: Section; id?: string | null };
 
@@ -61,7 +62,7 @@ function ListToggle({ shown, what, onToggle, test }: { shown: boolean; what: str
 }
 
 function initialLocation(link: StudioLink | null, project: string | null): Location {
-  if (link && "store" in link) return { workspace: "projects" };
+  if (link && ("store" in link || "project" in link)) return { workspace: "projects" };
   if (link) return "team" in link ? { workspace: "teams", id: link.team } : { workspace: "packages", id: link.pkg };
   const last = readPersistentState<Location | null>("studio.location", null);
   if (last && ["teams", "workflows", "packages", "components", "projects"].includes(last.workspace)) return last;
@@ -125,6 +126,7 @@ export default function AgentStudioView({ nav, onNav, machines, link, hidden = f
   const [planning, showPlanner] = useState(false);
   const [library, setLibrary] = usePersistentState("studio.library", false);
   const [forces, setForces] = usePersistentState("studio.forces", false);
+  const [forceLink, setForceLink] = useState<ForceLink>();
   const navigation = useRef(0);
   const plannerNavigation = navigation.current;
   const setPlanning = (open: boolean) => {
@@ -199,6 +201,7 @@ export default function AgentStudioView({ nav, onNav, machines, link, hidden = f
   }, [store, st?.ready, tick]);
   const refresh = () => setTick((t) => t + 1);
   const navigate = (next: StudioNav) => {
+    setForceLink(undefined);
     navigation.current++;
     setMsg(null);
     setNaming(false);
@@ -246,6 +249,23 @@ export default function AgentStudioView({ nav, onNav, machines, link, hidden = f
     if (navigation.current === start) navigate(next);
   };
   const openProject = (id: string | null) => void leave({ store, project: id, item: null });
+  // Engineering teams always belong to the configured default store. Guard the mounted project before replacing it.
+  useEffect(() => {
+    const target = stores?.default;
+    if (!link || !("project" in link) || !target) return;
+    const start = ++navigation.current;
+    const live = () => navigation.current === start;
+    setSection("projects");
+    void (async () => {
+      const next = link.project || null;
+      if ((next !== project || target !== store) && !(await confirmLeave(undefined, live))) return;
+      if (!live()) return;
+      navigate({ store: target, project: next, item: null });
+      setForces(!!next);
+      setForceLink(link);
+    })();
+    return () => { navigation.current++; };
+  }, [link, stores?.default]);
   const newProject = async () => {
     const n = name.trim();
     if (creating || !store || !st?.ready || !n) return;
@@ -406,7 +426,7 @@ export default function AgentStudioView({ nav, onNav, machines, link, hidden = f
       <div className="as-keep" hidden={!inProject}>
       {store && project && projectName
         ? <StudioProject key={`${store}|${project}`} shown={inProject && !hidden} navigation={navigation} store={store} project={project} projectName={projectName} item={item} library={library} forces={forces} onWorkflow={setWorkflow} onLibrary={setLibrary}
-            linkedRun={linkedRun && linkedRun.item === item ? linkedRun : undefined} guarded={shownProject}
+            linkedRun={linkedRun && linkedRun.item === item ? linkedRun : undefined} guarded={shownProject} forceLink={forceLink}
             onSelect={(id) => navigate({ store, project, item: id })} onMissing={() => navigate({ store, project: null, item: null })}
             onOpenRun={(id, run) => showRun({ store, project, item: id }, run)}
             onImported={(id) => { refresh(); openProject(id); }} onMsg={setMsg} />
@@ -656,7 +676,8 @@ type ProjectGuard = React.MutableRefObject<{
   leave: (what: string) => Promise<boolean>;
 } | null>;
 
-function StudioProject({ shown, store, project, projectName, item, library, forces, onWorkflow, onLibrary, onSelect, onMissing, onImported, onMsg, onOpenRun, linkedRun, navigation, guarded }: {
+function StudioProject({ shown, store, project, projectName, item, library, forces, forceLink, onWorkflow, onLibrary, onSelect, onMissing, onImported, onMsg, onOpenRun, linkedRun, navigation, guarded }: {
+  forceLink?: ForceLink;
   linkedRun?: { run: string; at: number }; forces: boolean; guarded: ProjectGuard;
   /** Studio's navigation count: a run lookup answered after another navigation is dropped */
   navigation: React.MutableRefObject<number>;
@@ -775,7 +796,7 @@ function StudioProject({ shown, store, project, projectName, item, library, forc
       <StudioDesigner key={flowItem.definition} store={store} project={project} projectName={projectName} item={flowItem} items={items} onChanged={reload} onOpen={select} guard={guard} shown={shown && inDesigner} linkedRun={linkedRun} designRequest={designRequest} />
     </div>}
     {(forces || forcesSeen) && <div className="as-keep" hidden={!forces} data-testid="as-forces-slot" data-shown={shown && forces}>
-      <ForcePanel store={store} project={project} shown={shown && forces} revisions={revisionsKey} onChanged={reload} onOpenRun={openRun} onCancelRun={cancelRun} onOpenWorkflow={openTemplateWorkflow} />
+      <ForcePanel store={store} project={project} link={forceLink} shown={shown && forces} revisions={revisionsKey} onChanged={reload} onOpenRun={openRun} onCancelRun={cancelRun} onOpenWorkflow={openTemplateWorkflow} />
     </div>}
     <section hidden={forces || !inLibrary} aria-label="Project library" className="as-keep" data-testid="as-library-space">
       <div className="agentsys-head as-library-head" role="group" aria-label="Library views">

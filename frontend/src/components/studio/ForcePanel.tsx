@@ -58,7 +58,8 @@ function useSerial() {
 
 const summaryOf = (m: Mission): Summary => ({ id: m.id, objective: m.objective, status: m.status, created: m.created, updated: m.updated, forceName: m.snapshot.force.name });
 
-export function ForcePanel({ store, project, shown, revisions, onChanged, onOpenRun, onCancelRun, onOpenWorkflow }: {
+export function ForcePanel({ store, project, link, shown, revisions, onChanged, onOpenRun, onCancelRun, onOpenWorkflow }: {
+  link?: { force?: string };
   store: string; project: string; shown: boolean;
   /** changes whenever the project's components or their revisions change (the roles and workflows are read again) */
   revisions: string;
@@ -71,6 +72,7 @@ export function ForcePanel({ store, project, shown, revisions, onChanged, onOpen
 }) {
   const base = forcePath(store, project);
   const [tab, setTab] = usePersistentState<Tab>(`studio.forces.tab.${store}|${project}`, "design");
+  useEffect(() => { if (link) setTab("design"); }, [link]);
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [missions, setMissions] = useState<Summary[]>([]);
   const [missionId, setMissionId] = useState<string | null>(null);
@@ -308,7 +310,7 @@ export function ForcePanel({ store, project, shown, revisions, onChanged, onOpen
         </> : <span>Opening task forces…</span>}
       </div> : <div className="as-forces-body">
         <div id="as-force-pane-design" role="tabpanel" aria-labelledby="as-force-tab-design" className="as-forces-pane" hidden={tab !== "design"}>
-          <ForceDesigner {...props} openWorkflow={onOpenWorkflow} ideas={(selected, initial, dirty, openLaunch) => (
+          <ForceDesigner {...props} link={link} openWorkflow={onOpenWorkflow} ideas={(selected, initial, dirty, openLaunch) => (
             <ForceIdeas base={base} catalog={props.catalog} active={shown && tab === "design" && selected} initialForceId={initial ?? undefined}
               teamDirty={dirty} openLaunch={openLaunch} openMission={openMission} refreshMissions={loadMissions} reloadCatalog={reloadAll} />
           )} />

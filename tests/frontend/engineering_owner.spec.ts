@@ -1,0 +1,92 @@
+/** Exercise the real Engineering endpoints. The e2e host serves GitHub sign-in locally. */
+import { expect, test, type Page } from "@playwright/test";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { TOKEN } from "./agentstudio_helpers";
+
+async function engineering(page: Page) {
+  await expect(page.getByTestId("account-menu")).toBeVisible();
+  const response = page.waitForResponse(/\/api\/v1\/engineering$/);
+  await page.getByTestId("activity-engineering").click();
+  return response;
+}
+
+test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
+test.afterEach(async ({ page, request }) => {
+  await page.close();
+  await request.post("/e2e/reset-ui-state");
+});
+
+test("Engineering denies an access-token session and explains owner sign-in", async ({ page }) => {
+  await page.goto("/");
+  await page.getByTestId("login-token").fill(TOKEN);
+  await page.getByTestId("login-token").press("Enter");
+  expect((await engineering(page)).status()).toBe(403);
+  await expect(page.getByTestId("eng-load-error")).toContainText("Sign in with GitHub as the server's owner");
+});
+
+test("Engineering owner connects a checkout, edits, queues and holds a local task, reads usage and removes it", async ({ page }) => {
+  await page.goto("/");
+  await page.getByTestId("login-github").click();
+  expect((await engineering(page)).status()).toBe(200);
+  const path = mkdtempSync(join(tmpdir(), "engineering-"));
+  const slug = `e2e-user/${path.split("/").pop()}`;
+  const id = (name: string) => page.getByTestId(`eng-${name}`);
+  const api = "/api/v1/engineering";
+  try {
+    execFileSync("git", ["init", "-q", "-b", "main", path]);
+    execFileSync("git", ["-C", path, "-c", "user.name=Owner", "-c", "user.email=owner@example.org", "commit", "-q", "--allow-empty", "-m", "Initial"]);
+    await id("nav-repos").click();
+    await expect(id("repos")).toBeVisible();
+    if (await id("connect-open").isVisible()) await id("connect-open").click();
+    await id("connect-slug").fill(slug);
+    await id("connect-path").fill(path);
+    await id("connect-submit").click();
+    const created = page.waitForResponse(`**${api}/repos`);
+    await page.getByTestId("confirm-ok").click();
+    const { id: rid } = await (await created).json();
+    await expect(id(`repo-${rid}`)).toContainText(slug);
+    // Keep the scheduler from claiming the item between Queue and Hold.
+    await id("nav-automation").click();
+    await id(`pause-${rid}`).click();
+    await expect(id(`pause-${rid}`)).toHaveText("Resume");
+    await id("nav-backlog").click();
+    await id("task-open").click();
+    await id("task-repo").selectOption(rid);
+    await id("task-text").fill(`Check ${slug}\nOnly in this checkout.`);
+    const added = page.waitForResponse(`**${api}/repos/${rid}/tasks`);
+    await id("task-submit").click();
+    const { id: iid } = await (await added).json();
+    const row = id(`item-${iid}`);
+    await row.locator(".eng-title").click();
+    await id("triage-priority").selectOption("high");
+    await id("triage-conflicts").fill("schema");
+    await id("triage-save").click();
+    await expect(row).toContainText("apart: schema");
+    await expect(row).toContainText("high");
+    await id(`queue-${iid}`).click();
+    await page.getByTestId("confirm-ok").click();
+    await expect(row).toContainText("Queued");
+    await id(`hold-${iid}`).click();
+    await expect(row).toContainText("Held");
+    const usage = page.waitForResponse(`**${api}/repos/${rid}/usage`);
+    await id("nav-analytics").click();
+    expect(await (await usage).json()).toHaveProperty("items");
+    await id("nav-repos").click();
+    await id(`repo-${rid}`).getByText("Remove repository").click();
+    await page.getByTestId("confirm-ok").click();
+    await expect(id(`repo-${rid}`)).toHaveCount(0);
+  } finally {
+    try {
+      const { repos } = await (await page.request.get(api)).json();
+      const remaining = repos.find((r: { slug: string }) => r.slug === slug);
+      if (remaining) {
+        const { csrf_token } = await (await page.request.get("/api/v1/bootstrap")).json();
+        const headers = { "X-CSRF-Token": csrf_token, Origin: new URL(page.url()).origin };
+        expect((await page.request.delete(`${api}/repos/${remaining.id}`, { headers })).ok()).toBeTruthy();
+      }
+    } finally { rmSync(path, { recursive: true, force: true }); }
+  }
+});

@@ -367,7 +367,8 @@ function Num({ value, onChange, label, test, min, max }: { value: number; onChan
 type Tab = "library" | "forces" | "ideas" | "launch";
 const emptyTemplate = (id: string, c: Catalog): Template => ({ id, name: "New worker", role: c.roles[0]?.revision ?? "", workflow: c.workflows[0]?.revision ?? "", instructions: "", workspace: "scratch" });
 
-export function ForceDesigner({ catalog, missions, busy, save, launch, openMission, starter, ideas, openWorkflow }: ForceProps & {
+export function ForceDesigner({ catalog, missions, busy, save, launch, openMission, starter, ideas, openWorkflow, link }: ForceProps & {
+  link?: { force?: string };
   ideas: (active: boolean, selected: string | null, dirty: boolean, openLaunch: (forceId: string) => void) => React.ReactNode;
   openWorkflow: (revision: string) => void;
 }) {
@@ -381,6 +382,12 @@ export function ForceDesigner({ catalog, missions, busy, save, launch, openMissi
   const [selT, setSelT] = useState<string | null>(catalog.templates[0]?.id ?? null);
   const [selF, setSelF] = useState<string | null>(catalog.forces[0]?.id ?? null);
   const [selP, setSelP] = useState<string | null>(null);
+  useEffect(() => {
+    if (!link?.force) return;
+    setTab("forces");
+    setSelF(link.force);
+    setSelP(null);
+  }, [link]);
   const [msg, setMsg] = useState<Msg>(null);
   const [working, setWorking] = useState(false);
   const dirty = keyOf(draft) !== keyOf(draftOf(base));

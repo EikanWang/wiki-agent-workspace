@@ -881,16 +881,12 @@ export default function App() {
   // views that fill the area beside the activity bar: no side list
   const fullRail = studioRail || sidebarView === "engineering";
   // Engineering's "Open in Studio": the team's project with its Task Forces
-  const openStudioProject = useCallback((project: string) => {
-    if (project) {
-      setStudioNav({ store: studioNav.store, project, item: null });
-      writePersistentState("studio.location", { workspace: "projects" });
-      writePersistentState("studio.forces", true);
-    }
+  const openStudioProject = useCallback((project: string, force?: string) => {
+    setStudioLink({ project, force });
     updatePrefs({ sidebarView: "agentstudio" });
     setView("agentstudio");
     setMobilePane("doc");
-  }, [setStudioNav, studioNav.store, updatePrefs]);
+  }, [updatePrefs]);
   // Discussion links target one exact run, even if newer runs exist for the same team.
   const [studioLink, setStudioLink] = useState<StudioLink | null>(null);
   // Studio stays mounted (hidden) after leaving it while the Task Forces Designer has unsaved edits, until they are gone

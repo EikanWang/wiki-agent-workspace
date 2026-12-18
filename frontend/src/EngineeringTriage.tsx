@@ -39,6 +39,7 @@ export function EngineeringTriage({ repoId, ids, onRefresh, names }: { repoId: s
     gen.current += 1;
     inFlight.current = false;
     setSuggestions(null); setRows({}); setErr(null); setBusy(false); setApplying(false);
+    return () => { gen.current += 1; }; // stop a batch if the selected items or their saved scheduling fields change
   }, [repoId]);
 
   const name = (id: string) => names?.[id] || id;
