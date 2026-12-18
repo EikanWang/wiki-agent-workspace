@@ -8,7 +8,7 @@
 <header><a href="index.html">Wiki Agent Workspace / User guide</a></header>
 <main>
 <h1 id="engineering">Engineering</h1>
-<details><summary>On this page</summary><ul><li><a href="#topic-6">Before you start</a></li><li><a href="#topic-14">Connect and plan</a></li><li><a href="#topic-17">Suggest triage</a></li><li><a href="#topic-20">Choose a team</a></li><li><a href="#topic-23">Run work</a></li><li><a href="#topic-26">Follow a mission</a></li><li><a href="#topic-29">Publish and merge</a></li><li><a href="#topic-37">When something stops</a></li><li><a href="#topic-185">Automation</a></li><li><a href="#topic-242">Eligible labels</a></li><li><a href="#topic-245">Analytics</a></li></ul></details>
+<details><summary>On this page</summary><ul><li><a href="#topic-6">Before you start</a></li><li><a href="#topic-14">Connect and plan</a></li><li><a href="#topic-17">Suggest triage</a></li><li><a href="#topic-20">Choose a team</a></li><li><a href="#topic-23">Run work</a></li><li><a href="#topic-26">Follow a mission</a></li><li><a href="#topic-29">Publish and merge</a></li><li><a href="#topic-37">When something stops</a></li><li><a href="#topic-193">Automation</a></li><li><a href="#topic-250">Eligible labels</a></li><li><a href="#topic-253">Analytics</a></li></ul></details>
 <p>Open <strong>Engineering</strong> as the local owner. Start with a trusted checkout and a single issue. The
 <a href="../ENGINEERING.md">Engineering design</a> describes the full lifecycle and automation policies.</p>
 <p id="topic-6"><strong>Before you start.</strong> Engineering opens only when you are <a href="signing-in.html#signing-in">signed in with GitHub</a> as the
@@ -91,11 +91,15 @@ lifted only by you: whatever a <strong>Refresh</strong> or <strong>Abandon</stro
 </tr>
 <tr>
 <td>A first publication may have reached GitHub and its pull request is not identified</td>
-<td>The item accepts only <strong>Refresh</strong> and <strong>Abandon</strong> until the pull request is found or known to be absent. If several pull requests match the branch, inspect them on GitHub and enter the intended one in <strong>PR number for Refresh (optional)</strong>.</td>
+<td>The item accepts only <strong>Refresh</strong> and <strong>Abandon</strong> until the pull request is found or known to be absent. If several pull requests match the branch, or the one that matches no longer carries the item's marker, the item lists them with the marker it expects. Inspect them on GitHub, then either choose <strong>Use #… for Refresh</strong> on the one that is yours (restore the marker in its description first if it was removed), or choose <strong>Abandon</strong> twice to detach them all: the first shows what was found, the second confirms if nothing changed. Detaching changes nothing on GitHub and records the pull requests in the attempt history.</td>
+</tr>
+<tr>
+<td>A publish was refused before anything was sent</td>
+<td>The item is held with the reason. Correct the problem, then <strong>Release</strong> and <strong>Publish</strong> again. If the branch name is taken by an older pull request, <strong>Queue</strong> starts a fresh attempt on a new branch.</td>
 </tr>
 <tr>
 <td>A verified merge was found while the item was on hold</td>
-<td><strong>Release</strong> accepts the merge. Items that depend on it wait until you do.</td>
+<td><strong>Release</strong> checks GitHub again and accepts the merge if nothing changed; otherwise the item stays held and shows what is different. Items that depend on it wait until the merge is accepted. If the item says the description was changed on GitHub, the merged commit is still the verified one: look at the edited title and body, then <strong>Release</strong>.</td>
 </tr>
 <tr>
 <td>The pull request's head is not the published commit</td>
@@ -131,11 +135,11 @@ lifted only by you: whatever a <strong>Refresh</strong> or <strong>Abandon</stro
 </tr>
 <tr>
 <td>A launch could not be confirmed in Agent Studio</td>
-<td>The item stays running and keeps its slot. Inspect the mission in Studio, then <strong>Refresh</strong> to recover the same attempt. If Studio has no mission for it, <strong>Release launch</strong> gives up that launch: the item is held, the attempt stays counted and <strong>Retry</strong> starts the next one.</td>
+<td>The item stays running and keeps its slot. Inspect the mission in Studio, then <strong>Refresh</strong> to recover the same attempt. <strong>Release launch</strong> gives up that launch only if Studio confirms it has no mission for it: the item is held, the attempt stays counted and <strong>Retry</strong> starts the next one. If automatic recovery has stopped, the item says so; <strong>Refresh</strong> and <strong>Release launch</strong> still work.</td>
 </tr>
 <tr>
 <td>Review feedback is too long to send to the team</td>
-<td>Open <strong>Request revision</strong> and send your own shorter instructions, or have the feedback shortened on GitHub, then <strong>Refresh</strong> and <strong>Release</strong>. When some feedback was left out, the item says how many observations and links to the pull request.</td>
+<td>Open <strong>Request revision</strong> and send your own shorter instructions, or have the feedback shortened on GitHub, then <strong>Refresh</strong> and <strong>Release</strong>. When some feedback was left out, the item says how many observations and links to the pull request. Feedback that never reached a team, because its launch failed, is selected again for the next attempt.</td>
 </tr>
 <tr>
 <td>The issue was closed, locked or moved on GitHub</td>
@@ -154,7 +158,7 @@ lifted only by you: whatever a <strong>Refresh</strong> or <strong>Abandon</stro
 <p>While a repository has running or unlanded work, its checkout and base branch are locked: land or
 abandon that work first, or use <strong>Replace checkout</strong> to point at another checkout of the same
 repository. The setup command can always be changed and applies to later missions.</p>
-<p id="topic-185"><strong>Automation.</strong> Each repository has a <strong>Policy</strong>. Every policy includes the previous ones:</p>
+<p id="topic-193"><strong>Automation.</strong> Each repository has a <strong>Policy</strong>. Every policy includes the previous ones:</p>
 <table>
 <thead>
 <tr>
@@ -185,7 +189,7 @@ repository. The setup command can always be changed and applies to later mission
 </tr>
 </tbody>
 </table>
-<p id="topic-242"><strong>Eligible labels</strong> limits which issues the last two policies take from the backlog (empty: every open
+<p id="topic-250"><strong>Eligible labels</strong> limits which issues the last two policies take from the backlog (empty: every open
 issue). A local task is never started from the backlog automatically, but once you have queued it, those
 policies retry and revise it like an issue. <strong>Token limit per issue</strong> stops new attempts once an issue
 has used that many tokens across all attempts (0: no limit). With a limit, an issue whose usage cannot
@@ -195,7 +199,7 @@ costs are not recorded yet: cost shows as unknown once work has run, and it cann
 issues. Engineering asks you to confirm any change that lets more run or be spent without you: a wider
 policy, more or no labels, more attempts, a higher or removed token limit. Start with <strong>Manual</strong> or
 <strong>Assisted</strong>, one repository and one item, and widen the policy after you have reviewed a result.</p>
-<p id="topic-245"><strong>Analytics</strong> counts items by status and repository, how many reach merge, attempts per merge, and the
+<p id="topic-253"><strong>Analytics</strong> counts items by status and repository, how many reach merge, attempts per merge, and the
 measured tokens and cost.</p>
 <nav><span>← <a href="monitors-saved-github-searches.html">Monitors (saved GitHub searches)</a></span><span><a href="pr-development.html">PR Development</a> →</span></nav>
 </main>
