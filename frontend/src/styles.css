@@ -3091,3 +3091,14 @@ span.mon-tag { cursor: default; }
   .mon-today-counts { margin-left: 0; }
   .mon-edit-parked { margin-left: 0; }
 }
+.learning-kind { gap: 6px; align-items: center; flex-wrap: wrap; }
+.learning-kind select { max-width: 100%; }
+.learning-enforcement { border-top: 1px solid var(--border); padding-top: 4px; display: flex; flex-direction: column; gap: 3px; }
+.learning-enforcement .chip.enforcement.warning { border-color: var(--warn, #b8860b); }
+.learning-enforcement .chip.enforcement.blocking { border-color: var(--danger, #c33); }
+.learning-proof { overflow-wrap: anywhere; white-space: pre-wrap; }
+.learning-enforce-form { display: flex; flex-direction: column; gap: 4px; }
+.learning-enforce-form textarea { width: 100%; box-sizing: border-box; resize: vertical; }
+.learning-enforce-form input[type="number"] { width: 6em; }
+.learning-draft { border: 1px solid var(--border); border-radius: 6px; padding: 6px; display: flex; flex-direction: column; gap: 4px; max-height: 420px; overflow: auto; }
+.learning-draft .markdown-body { font-size: 12px; }

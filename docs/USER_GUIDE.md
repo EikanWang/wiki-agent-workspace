@@ -681,6 +681,28 @@ in titles only, and edit each list of repositories, labels and keywords (**Save 
     always works (reject it again, or delete it to allow it once more). Settings: use the lessons or not, learn after each
     review or only with *Learn now*, learn from other reviewers, and the model: the app's agent (default) or the
     Repo Insights model endpoint (your comments are then sent there).
+  - **Enforcing a lesson.** Some lessons are better checked by a tool than reminded in every review. Each
+    lesson has a kind: **Contextual** (a review prompt — needs judgement), **Deterministic** (a lint rule),
+    **Behavioural** (a test) or **Structural** (a CI check). Learning *suggests* the kind ("Suggested
+    enforcement:"); you decide. Change it before you accept, or accept as suggested — accepting decides it.
+    Lessons from before kinds are contextual, marked as not reviewed: **Confirm kind** keeps it, or pick another.
+    When learning later suggests a different kind for a lesson you already decided, it says so: **Use it** or
+    **Keep** the current one. An active lesson of another kind than contextual is a **candidate** for a
+    check (it needs the scope of one repository: set it in the lesson). **Draft the check** asks the model,
+    read-only, for a draft: the repository's existing linters, tests and CI it found, the proposed rule, test or
+    check code, positive and negative examples, and how to validate it. Nothing is changed or published. Use
+    **Copy as agent task**, or **Hand off to PR Development…** and pick a workspace (the one of the lesson's
+    repository is chosen): the task — warning first, a pull request for your review, never merged or made
+    blocking by the agent — goes into that workspace's composer, and nothing is sent until you press Send.
+    After the check runs in the repository, **Verified as warning…** records it with evidence (a PR or CI run
+    link; required). Record **False positives…** (the total so far; 0 once fixed) as you see them. Only a
+    warning without false positives can be recorded as **Verified as blocking…**; a blocking lesson is left
+    out of the agent's review prompts, since the check covers it. Reporting false positives of a blocking check
+    sets it back to a warning (and into the prompts again). **Reset** goes back to a candidate, dropping the
+    draft and the evidence. While a verified check enforces a lesson, its kind, text, status and deletion are
+    locked: reset first. These states are only what *you* recorded: the app does not run, watch or verify the
+    check, so the lesson's real enforcement is whatever the repository's linter, tests or CI do. A change made
+    on an outdated view (another tab changed the lesson) is refused, and the lesson is shown as it is now.
   - **Review skills.** Every agent review also gets the skills (`<skill>/SKILL.md`) of the repository's connected
     local checkout, its wiki and the repository's reference folders (or those ticked in the PR tab's skills chip,
     see [Skills of a chat](#skills-of-a-chat)): its prompt lists each name and description,

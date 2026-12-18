@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
-import { ApiError, del, get, patch, post, put } from "../api";
+import { ApiError, DevWorkspace, del, get, patch, post, put } from "../api";
 import ModelChoice, { ModelChoiceValue } from "./ModelChoice";
+import { confirmAction } from "./Confirm";
+import { writeClipboard } from "../clipboard";
+import { renderGithubMarkdown } from "../markdown";
+import { writePersistentState } from "../persist";
 
 /**
  * Review learning: what you do with the agent's review suggestions (apply, edit, discard with a reason) and the
@@ -9,9 +13,38 @@ import ModelChoice, { ModelChoiceValue } from "./ModelChoice";
 
 export interface Lesson {
   id: string; scope: string; paths: string[]; text: string; status: "proposed" | "active" | "off" | "rejected"; source: "distilled" | "taught" | "manual";
-  rationale: string; evidence: number; replaces: string | null; replaces_text: string | null; used: number; confirmed: number; contradicted: number;
+  rationale: string; evidence_cases: number; replaces: string | null; replaces_text: string | null; used: number; confirmed: number; contradicted: number;
   flagged: string | null; created_at: string | null; updated_at: string | null;
+  /** How the lesson is best enforced (the distiller suggests it, you decide); lessons from before it have none: a prompt. */
+  kind?: LessonKind;
+  /** A newer kind the distiller suggests for a lesson whose kind is settled (null: none waits for you). */
+  suggested_kind?: LessonKind | null;
+  /** You decided the kind (accepting a lesson decides it); false: still the distiller's suggestion. */
+  kind_reviewed?: boolean;
+  /** What you recorded about its enforcement outside the app (the app runs no linter, test or CI itself). */
+  enforcement?: Enforcement;
+  /** The model's read-only enforcement draft (markdown), and the log of how you verified the check (`evidence`). */
+  draft?: string; evidence?: string; false_positives?: number;
+  /** What you saw of it: a change made on an older view is refused (409). */
+  revision?: string;
 }
+export type LessonKind = "prompt" | "lint" | "test" | "ci";
+export type Enforcement = "prompt" | "candidate" | "generated" | "warning" | "blocking";
+export const KINDS: [LessonKind, string, string][] = [
+  ["prompt", "Contextual", "a review prompt: needs judgement, stays in the agent's reviews"],
+  ["lint", "Deterministic", "a lint rule: a pattern a linter can find"],
+  ["test", "Behavioural", "a test: behaviour a test can check"],
+  ["ci", "Structural", "a CI check: repository structure a CI job can verify"],
+];
+const kindOf = (l: Lesson): LessonKind => (l.kind && KINDS.some(([k]) => k === l.kind) ? l.kind : "prompt");
+const enforcementOf = (l: Lesson): Enforcement => {
+  const e = l.enforcement ?? "prompt";
+  return kindOf(l) !== "prompt" && e === "prompt" ? "candidate" : e;
+};
+const caseCount = (l: Lesson) => l.evidence_cases ?? 0;
+const proofOf = (l: Lesson) => (typeof l.evidence === "string" ? l.evidence : "");
+const isEnforced = (l: Lesson) => l.enforcement === "warning" || l.enforcement === "blocking";
+const kindName = (k: LessonKind) => { const x = KINDS.find(([id]) => id === k)!; return `${x[1]} — ${x[2].split(":")[0]}`; };
 interface Case {
   id: string; repo: string; number: number; path: string; line: number | null; source: string; outcome: string; agent_body: string | null;
   final_body: string | null; reason_label: string | null; author: string | null; created_at: string | null;
@@ -96,6 +129,7 @@ export function LearningSettings() {
       await load();
     } catch (e) {
       setErr((e as ApiError).message);
+      if ((e as ApiError).status === 409) await load(); // changed meanwhile: show what it is now
     }
   };
   if (!o) return <div className="muted small">{err ?? "Loading…"}</div>;
@@ -167,7 +201,10 @@ export function LearningSettings() {
 function LessonItem({ lesson: l, run }: { lesson: Lesson; run: (fn: () => Promise<unknown>) => Promise<void> }) {
   const [edit, setEdit] = useState<string | null>(null);
   const [cases, setCases] = useState<Case[] | null>(null);
-  const set = (b: Record<string, unknown>) => run(() => patch(`/review-learning/lessons/${l.id}`, b));
+  const set = (b: Record<string, unknown>) => run(() => patch(`/review-learning/lessons/${l.id}`, { ...b, revision: l.revision }));
+  const frozen = isEnforced(l) ? "A check you verified enforces this lesson: reset its enforcement first" : undefined;
+  const kind = kindOf(l);
+  const enf = enforcementOf(l);
   const evidence = async () => {
     if (cases) return setCases(null);
     try {
@@ -177,7 +214,7 @@ function LessonItem({ lesson: l, run }: { lesson: Lesson; run: (fn: () => Promis
     }
   };
   return (
-    <div className={`learning-lesson ${l.status}`} data-testid="learning-lesson" data-status={l.status}>
+    <div className={`learning-lesson ${l.status}`} data-testid="learning-lesson" data-status={l.status} data-kind={kind} data-enforcement={enf}>
       {edit === null ? <div className="learning-text" data-testid="learning-lesson-text">{l.text}</div> : (
         <textarea rows={3} autoFocus value={edit} onChange={(e) => setEdit(e.target.value)} data-testid="learning-edit-text" />
       )}
@@ -188,6 +225,7 @@ function LessonItem({ lesson: l, run }: { lesson: Lesson; run: (fn: () => Promis
         {l.used ? ` · used ${l.used}×` : ""}{l.confirmed ? ` · confirmed ${l.confirmed}` : ""}{l.contradicted ? ` · contradicted ${l.contradicted}` : ""}
       </div>
       {l.rationale && <div className="muted small">Why: {l.rationale}</div>}
+      <LessonKindRow lesson={l} set={set} />
       <div className="row small learning-actions">
         {edit !== null ? (
           <>
@@ -199,15 +237,16 @@ function LessonItem({ lesson: l, run }: { lesson: Lesson; run: (fn: () => Promis
             {l.status === "proposed" && <button className="btn small primary" onClick={() => void set({ status: "active" })} data-testid="learning-accept">{l.replaces ? "Accept revision" : "Accept"}</button>}
             {l.status === "proposed" && <button className="btn small" onClick={() => void set({ status: "rejected" })} data-testid="learning-reject">Reject</button>}
             {l.status === "active" && l.flagged && <button className="btn small" onClick={() => void set({ clear_flag: true })} data-testid="learning-keep">Keep it</button>}
-            {l.status === "active" && <button className="btn small" onClick={() => void set({ status: "off" })} data-testid="learning-off">Turn off</button>}
+            {l.status === "active" && <button className="btn small" disabled={!!frozen} title={frozen} onClick={() => void set({ status: "off" })} data-testid="learning-off">Turn off</button>}
             {l.status === "off" && <button className="btn small" onClick={() => void set({ status: "active" })} data-testid="learning-on">Turn on</button>}
             {l.status === "rejected" && <button className="btn small" onClick={() => void set({ status: "proposed" })}>Reconsider</button>}
-            <button className="link-btn small" onClick={() => setEdit(l.text)} data-testid="learning-edit">Edit</button>
-            {l.evidence > 0 && <button className="link-btn small" onClick={() => void evidence()} data-testid="learning-evidence">{cases ? "Hide" : "Evidence"} ({l.evidence})</button>}
-            {l.status !== "proposed" && <button className="link-btn small danger" onClick={() => void run(() => del(`/review-learning/lessons/${l.id}`))} data-testid="learning-delete">Delete</button>}
+            <button className="link-btn small" disabled={!!frozen} title={frozen} onClick={() => setEdit(l.text)} data-testid="learning-edit">Edit</button>
+            {caseCount(l) > 0 && <button className="link-btn small" onClick={() => void evidence()} data-testid="learning-evidence">{cases ? "Hide" : "Evidence"} ({caseCount(l)})</button>}
+            {l.status !== "proposed" && <button className="link-btn small danger" disabled={!!frozen} title={frozen} onClick={() => void run(() => del(`/review-learning/lessons/${l.id}`))} data-testid="learning-delete">Delete</button>}
           </>
         )}
       </div>
+      {(l.status === "active" && kind !== "prompt") || enf === "warning" || enf === "blocking" ? <EnforcementBox lesson={l} run={run} set={set} /> : null}
       {cases && (
         <div className="learning-cases" data-testid="learning-cases">
           {cases.length === 0 && <div className="muted small">The cases are gone.</div>}
@@ -219,6 +258,183 @@ function LessonItem({ lesson: l, run }: { lesson: Lesson; run: (fn: () => Promis
               {c.final_body && <div>{c.outcome === "missed" || c.outcome === "taught" ? "Comment" : "Published"}: {c.final_body.slice(0, 240)}</div>}
             </div>
           ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** How the lesson is enforced: the distiller's suggestion for a proposed one; you decide (and may change it later). */
+function LessonKindRow({ lesson: l, set }: { lesson: Lesson; set: (b: Record<string, unknown>) => Promise<void> }) {
+  const kind = kindOf(l);
+  const enf = enforcementOf(l);
+  const locked = enf === "warning" || enf === "blocking";
+  const reviewed = l.kind_reviewed !== false;
+  return (
+    <div className="row small learning-kind" data-testid="learning-kind-row" data-reviewed={reviewed ? "true" : "false"}>
+      <span className="muted">{reviewed ? "Enforce as:" : "Suggested enforcement:"}</span>
+      <select value={kind} disabled={locked} onChange={(e) => void set({ kind: e.target.value })} data-testid="learning-kind"
+        title={locked ? "Its check is recorded in the repository: reset its enforcement to change the kind" : "How this lesson is best enforced. Only a contextual lesson needs the agent's judgement; the others can become a check in the repository."}>
+        {KINDS.map(([k, label, hint]) => <option key={k} value={k} title={hint}>{label} — {hint.split(":")[0]}</option>)}
+      </select>
+      {!reviewed && l.status !== "proposed" && l.status !== "rejected" && (
+        <button className="link-btn small" onClick={() => void set({ kind })} data-testid="learning-kind-confirm" title="Keep this kind: your decision from now on">Confirm kind</button>
+      )}
+      {l.suggested_kind && l.suggested_kind !== kind && (
+        <span className="learning-kind-suggestion" data-testid="learning-kind-suggestion">
+          <span className="muted">Learning now suggests {kindName(l.suggested_kind)}.</span>{" "}
+          <button className="link-btn small" disabled={locked} onClick={() => void set({ kind: l.suggested_kind })} data-testid="learning-kind-apply">Use it</button>{" "}
+          <button className="link-btn small" onClick={() => void set({ kind })} data-testid="learning-kind-dismiss" title="Keep the current kind; the suggestion is dropped">Keep {KINDS.find(([k]) => k === kind)![1].toLowerCase()}</button>
+        </span>
+      )}
+    </div>
+  );
+}
+
+const ENFORCEMENT_TEXT: Record<Enforcement, string> = {
+  prompt: "In the agent's review prompts only.",
+  candidate: "Candidate: still enforced only by the agent's review prompts. Draft the check, add it to the repository as a warning, then record it here.",
+  generated: "Draft ready — not in the repository yet. Still enforced only by the agent's review prompts.",
+  warning: "Recorded as running as a warning (non-blocking) in the repository. It stays in the agent's review prompts until it blocks.",
+  blocking: "Recorded as blocking in the repository. Left out of the agent's review prompts: the check covers it.",
+};
+
+/** The handoff to a PR Development agent: warning-first, a PR for your review, nothing merged or made blocking. */
+export function enforcementTask(l: Lesson): string {
+  const k = KINDS.find(([id]) => id === kindOf(l))!;
+  return [
+    `Add enforcement for this review lesson as ${k[2].split(":")[0]} (${k[1].toLowerCase()}).`,
+    "",
+    `Lesson (${l.scope === "*" ? "every repository" : l.scope}${l.paths.length ? `, files ${l.paths.join(", ")}` : ""}): ${l.text}`,
+    "",
+    "Rules:",
+    "- Use the repository's existing linters, test framework and CI; add no new tool unless nothing fits.",
+    "- Warning first: the check must report but not fail the build (non-blocking).",
+    "- Include the positive and negative examples below as tests of the check, and run the validation steps.",
+    "- Open a pull request for human review. Do not merge it and do not make the check blocking.",
+    "",
+    "Draft:",
+    "",
+    l.draft ?? "",
+  ].join("\n");
+}
+
+function EnforcementBox({ lesson: l, run, set }: { lesson: Lesson; run: (fn: () => Promise<unknown>) => Promise<void>; set: (b: Record<string, unknown>) => Promise<void> }) {
+  const enf = enforcementOf(l);
+  const [busy, setBusy] = useState(false);
+  const [form, setForm] = useState<"warning" | "blocking" | "feedback" | null>(null);
+  const [proof, setProof] = useState("");
+  const [fp, setFp] = useState(0);
+  const [showDraft, setShowDraft] = useState(enf === "generated");
+  const [copied, setCopied] = useState<string | null>(null);
+  const [devs, setDevs] = useState<DevWorkspace[] | null>(null);
+  const [dev, setDev] = useState("");
+  const fps = l.false_positives ?? 0;
+  const blockWhy = fps > 0 ? `${fps} false positive(s) are recorded: fix the check and record 0 before it blocks` : undefined;
+  const [scope, setScope] = useState("");
+  const proofText = proofOf(l);
+  const act = (action: string, extra: Record<string, unknown> = {}) => run(async () => {
+    setBusy(true);
+    try {
+      await post(`/review-learning/lessons/${l.id}/enforcement`, { action, revision: l.revision ?? "", ...extra });
+      setForm(null);
+      if (action === "generate") setShowDraft(true);
+    } finally {
+      setBusy(false);
+    }
+  });
+  const open = (f: "warning" | "blocking" | "feedback") => { setForm(f); setProof(""); setFp(fps); };
+  const submit = async () => {
+    if (form === "feedback") {
+      if (fp > 0 && enf === "blocking" && !(await confirmAction({ title: "Back to a warning?", confirmLabel: "Record and demote", danger: false,
+        message: "A check with false positives must not block: the lesson goes back to a warning and into the agent's review prompts again. Make the check non-blocking in the repository too." }))) return;
+      return act("feedback", { false_positives: fp, ...(proof.trim() ? { evidence: proof.trim() } : {}) });
+    }
+    return act(form!, { evidence: proof.trim() });
+  };
+  const repoScoped = l.scope !== "*";
+  const copy = async () => setCopied((await writeClipboard(enforcementTask(l))) ? "Copied" : "Copy failed: select the draft and copy it");
+  const pickDev = async () => {
+    try {
+      const list = (await get<{ workspaces: DevWorkspace[] }>("/dev/workspaces")).workspaces;
+      setDevs(list);
+      setDev((list.find((w) => w.github_repo && w.github_repo.toLowerCase() === l.scope.toLowerCase()) ?? list[0])?.id ?? "");
+    } catch (e) {
+      setCopied((e as ApiError).message);
+    }
+  };
+  const handOff = () => {
+    writePersistentState(`dev.compose.${dev}`, enforcementTask(l));
+    writePersistentState(`dev.kind.${dev}`, "implement");
+    window.dispatchEvent(new CustomEvent("waw:open-dev", { detail: { id: dev } }));
+  };
+  return (
+    <div className="learning-enforcement" data-testid="learning-enforcement" data-state={enf}>
+      <div className="small"><span className={`chip enforcement ${enf}`} data-testid="learning-enforcement-state">{enf === "candidate" ? "candidate" : enf === "generated" ? "draft ready" : enf}</span> {ENFORCEMENT_TEXT[enf]}</div>
+      <div className="muted small" data-testid="learning-enforcement-note">
+        This status is what you recorded; the app does not run, watch or verify the check. Its real enforcement is the repository's own linter, tests or CI.
+      </div>
+      {proofText && <div className="small learning-proof" data-testid="learning-enforcement-evidence"><span className="muted">Evidence:</span>{"\n"}{proofText}</div>}
+      {(enf === "warning" || enf === "blocking" || fps > 0) && <div className={`small ${fps ? "warn" : "muted"}`} data-testid="learning-false-positives">{fps} false positive(s) recorded{enf === "warning" && fps > 0 ? " — fix the check and record 0 before it can block" : ""}</div>}
+      {!repoScoped && (enf === "candidate" || enf === "generated") && (
+        <div className="row small" data-testid="learning-scope-required">
+          <span className="warn">A check lives in one repository: give the lesson its repository first.</span>
+          <input value={scope} onChange={(e) => setScope(e.target.value)} placeholder="owner/repo" data-testid="learning-scope" />
+          <button className="btn small" disabled={!/^[\w.-]+\/[\w.-]+$/.test(scope.trim())} onClick={() => void set({ scope: scope.trim() })} data-testid="learning-scope-save">Set</button>
+        </div>
+      )}
+      <div className="row small learning-actions">
+        {repoScoped && (enf === "candidate" || enf === "generated") && (
+          <button className="btn small" disabled={busy} onClick={() => void act("generate")} data-testid="learning-generate"
+            title="The model reads the repository's existing tooling (read-only, nothing is changed) and drafts the rule, test or check with positive and negative examples and how to validate it">
+            {busy ? "Drafting…" : l.draft ? "Draft again" : "Draft the check"}
+          </button>
+        )}
+        {l.draft && <button className="link-btn small" onClick={() => setShowDraft((v) => !v)} data-testid="learning-draft-toggle">{showDraft ? "Hide draft" : "Draft"}</button>}
+        {repoScoped && (enf === "candidate" || enf === "generated") && <button className="btn small" disabled={busy} onClick={() => open("warning")} data-testid="learning-mark-warning" title="After you saw the check run as a warning in the repository">Verified as warning…</button>}
+        {enf === "warning" && <button className="btn small" disabled={busy || fps > 0} onClick={() => open("blocking")} data-testid="learning-mark-blocking" title={blockWhy ?? "After the warning ran clean and you made it fail builds in the repository"}>Verified as blocking…</button>}
+        {enf === "blocking" && <button className="link-btn small" disabled={busy} onClick={() => open("warning")} data-testid="learning-mark-warning" title="The check was made non-blocking again in the repository">Back to warning…</button>}
+        {(enf === "warning" || enf === "blocking") && <button className="link-btn small" disabled={busy} onClick={() => open("feedback")} data-testid="learning-feedback">False positives…</button>}
+        {enf !== "candidate" && <button className="link-btn small" disabled={busy} onClick={() => void act("reset")} data-testid="learning-reset"
+          title="Back to a candidate: the draft and the recorded enforcement are dropped; the lesson is in the review prompts again">Reset</button>}
+      </div>
+      {form && (
+        <div className="learning-enforce-form" data-testid="learning-enforce-form">
+          <div className="muted small">
+            {form === "warning" && enf === "blocking" ? "Where the check was made a warning again:" : form === "warning" ? "Where you saw the check run as a warning (a merged PR, a CI run):" : form === "blocking" ? "Where you saw the check fail builds (a merged PR, a CI run):" : "False positives of the check so far, and where:"}
+          </div>
+          {form === "blocking" && <div className="muted small" data-testid="learning-blocking-note">Blocking leaves the lesson out of the agent's review prompts. Record it only once the warning ran clean.</div>}
+          {form === "feedback" && <span className="muted small">False positives so far (the total; 0 once fixed):</span>}
+          {form === "feedback" && <input type="number" min={0} value={fp} onChange={(e) => setFp(Math.max(0, Math.floor(Number(e.target.value) || 0)))} data-testid="learning-fp-count" title="The total number of false positives seen" />}
+          <textarea rows={2} value={proof} onChange={(e) => setProof(e.target.value)} placeholder="e.g. https://github.com/owner/repo/pull/123" data-testid="learning-proof" />
+          <div className="row small">
+            <button className="btn small primary" disabled={busy || (form !== "feedback" && !proof.trim())} onClick={() => void submit()} data-testid="learning-enforce-save">
+              {form === "warning" ? "Record as warning" : form === "blocking" ? "Record as blocking" : "Record"}
+            </button>
+            <button className="btn small" onClick={() => setForm(null)}>Cancel</button>
+          </div>
+        </div>
+      )}
+      {showDraft && l.draft && (
+        <div className="learning-draft" data-testid="learning-draft">
+          <div className="markdown-body" dangerouslySetInnerHTML={{ __html: renderGithubMarkdown(l.draft, l.scope === "*" ? undefined : l.scope) }} />
+          <div className="row small learning-actions">
+            <button className="btn small" onClick={() => void copy()} data-testid="learning-draft-copy" title="Copy the draft as a task for an agent: warning first, a PR for your review">Copy as agent task</button>
+            {devs === null ? (
+              <button className="btn small" onClick={() => void pickDev()} data-testid="learning-handoff" title="Put the task into a PR Development workspace's composer; you review it and send it">Hand off to PR Development…</button>
+            ) : devs.length === 0 ? (
+              <span className="muted" data-testid="learning-handoff-none">No PR Development workspace yet: create one for {scopeLabel(l.scope)}, then hand off again (or copy the task).</span>
+            ) : (
+              <>
+                <select value={dev} onChange={(e) => setDev(e.target.value)} data-testid="learning-handoff-dev">
+                  {devs.map((w) => <option key={w.id} value={w.id}>{w.name}{w.github_repo ? ` (${w.github_repo})` : ""}</option>)}
+                </select>
+                <button className="btn small primary" disabled={!dev} onClick={handOff} data-testid="learning-handoff-open">Open with the task</button>
+              </>
+            )}
+            {copied && <span className="muted" data-testid="learning-draft-copied">{copied}</span>}
+          </div>
+          <div className="muted small">The task goes into the workspace's composer: nothing is sent until you do. The agent opens a PR for your review; merging it and making the check blocking stay yours.</div>
         </div>
       )}
     </div>
