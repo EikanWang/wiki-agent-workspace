@@ -56,7 +56,8 @@ interface Skill { name: string; description: string; path: string; folder: strin
  */
 export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {}, onReload, onSessionsChanged, onTurnFinished, files, focusThread, onRevealAnchor, onFold, discussPr, onDiscussionOpened, handoff = null, onHandoffTaken }: {
   discussPr: boolean; onDiscussionOpened: () => void;
-  handoff?: Handoff | null; onHandoffTaken?: () => void;
+  /** `accepted`: the task is in the composer (not cancelled), so a thread focused before it is no longer to be opened */
+  handoff?: Handoff | null; onHandoffTaken?: (accepted: boolean) => void;
   /** fold the panel (a strip at the right edge shows it again) */
   onFold?: () => void;
   dev: DevWorkspace;
@@ -80,7 +81,8 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
   const [scope, setScope] = usePersistentState<FileScope>(`dev.scope.${dev.id}`, "current");
   // a handed-over task waiting to be sent: a new task of the whole workspace with no editor files. Kept with the text
   // (through folding the panel, reopening the workspace, a reload) until it is sent or you choose otherwise
-  const [intent, setIntent] = usePersistentState<{ newTask: boolean; noFiles: boolean } | null>(`dev.handoff.${dev.id}`, null);
+  // (`at`: when it was taken; a thread focused before then, e.g. from the editor's margin, does not override it)
+  const [intent, setIntent] = usePersistentState<{ newTask: boolean; noFiles: boolean; at?: number } | null>(`dev.handoff.${dev.id}`, null);
   const [target, setTarget] = useState<string>(() => (readPersistentState<{ newTask?: boolean } | null>(`dev.handoff.${dev.id}`, null)?.newTask ? "__new__" : "__last__")); // a thread id, "__new__", or the latest task
   // like a wiki document's discussions: those of the file shown in the editor, or all tasks of the workspace
   const [view, setView] = usePersistentState<"file" | "all">(`dev.view.${dev.id}`, "file");
@@ -99,8 +101,8 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
   picsNow.current = pics;
   const newTask = useRef(!!intent?.newTask); // keep "new task" while the editor's file or the view changes under it
   newTask.current = !!intent?.newTask;
-  const endNewTask = () => { newTask.current = false; setIntent((i) => (i?.noFiles ? { newTask: false, noFiles: true } : null)); };
-  const endNoFiles = () => setIntent((i) => (i?.newTask ? { newTask: true, noFiles: false } : null));
+  const endNewTask = () => { newTask.current = false; setIntent((i) => (i?.noFiles ? { newTask: false, noFiles: true, at: i.at } : null)); };
+  const endNoFiles = () => setIntent((i) => (i?.newTask ? { newTask: true, noFiles: false, at: i.at } : null));
   const taken = useRef<number | null>(null);
   useEffect(() => {
     if (!handoff || taken.current === handoff.at) return;
@@ -119,17 +121,17 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
             { key: "replace", label: n ? "Replace it all" : "Replace it", danger: true }]
           : [{ key: "keep", label: "Keep the pictures with it" }, { key: "replace", label: "Drop the pictures", danger: true }];
         const c = await chooseAction({ title: "Unsent message", message: `This workspace's message box holds ${what} you have not sent. What should happen to it with the handed-over task?`, actions });
-        if (!c) return onHandoffTaken?.(); // cancelled: the text and the pictures stay as they are
+        if (!c) return onHandoffTaken?.(false); // cancelled: the text and the pictures stay as they are
         if (c === "append" || c === "append-text") next = `${textNow.current.trimEnd()}\n\n${handoff.text}`;
         keepPictures = c === "append" || c === "keep";
       }
       if (!keepPictures) picsNow.current.clear();
       newTask.current = true;
-      setIntent({ newTask: true, noFiles: true });
+      setIntent({ newTask: true, noFiles: true, at: Date.now() });
       setView("all"); setTarget("__new__"); setScope("none"); setKind("implement");
       setText(next);
       composer.current?.focus();
-      onHandoffTaken?.();
+      onHandoffTaken?.(true);
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [handoff?.at]);
@@ -162,6 +164,9 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
   }, [threads.length, threads[threads.length - 1]?.messages.length, live?.text.length]);
   useEffect(() => {
     if (!focusThread) return;
+    // a focus from before the handed-over task was taken (kept by the workspace view across a remount) is stale
+    const it = readPersistentState<{ newTask?: boolean; at?: number } | null>(`dev.handoff.${dev.id}`, null);
+    if (it?.newTask && focusThread.at <= (it.at ?? 0)) return;
     endNewTask();
     setTarget(focusThread.id);
     const ft = threads.find((t) => t.id === focusThread.id);

@@ -447,3 +447,66 @@ test("agent learning: hand the draft to PR Development as a new workspace task; 
     await call("DELETE", `/dev/workspaces/${dev.id}?purge=true`);
   }
 });
+
+test("agent learning: a discussion opened from the editor's margin before a handoff does not take the handed-over task when the agent panel is folded and shown again", async ({ page }) => {
+  const id = uid();
+  const repo = `e2e-org/enforce-${id}`;
+  const { ready } = fakeLearning(page, [lesson(`f-${id}`, { scope: repo, text: "Every op needs a margin test.", kind: "test", enforcement: "generated",
+    draft: "## Proposed test\n\n`test_op_margin`" })]);
+  await ready;
+  await signIn(page);
+  const src = fs.readFileSync(`/tmp/waw-e2e-devsrc-${E2E_PORT}`, "utf-8").trim();
+  const call = (method: string, url: string, body?: unknown) => page.evaluate(async ([method, url, body]) => {
+    const csrf = (await (await fetch("/api/v1/bootstrap")).json()).csrf_token;
+    const r = await fetch(`/api/v1${url}`, { method: method as string, headers: { "X-CSRF-Token": csrf, "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: r.status, body: await r.json().catch(() => null) };
+  }, [method, url, body] as const);
+  const made = await call("POST", "/dev/workspaces", { host: "local", source_repo: src, mode: "branch", branch: `enforce-focus/${id}`, github_repo: repo, name: `enforce-focus-${id}`, settings: { editor: "web" } });
+  expect(made.status).toBe(201);
+  const dev = made.body as { id: string };
+  const openDev = () => page.evaluate((d) => window.dispatchEvent(new CustomEvent("waw:open-dev", { detail: { id: d } })), dev.id);
+  try {
+    // a discussion of lib.py, marked in the editor's margin
+    await openDev();
+    await expect(page.getByTestId("webide")).toBeVisible({ timeout: 20000 });
+    await page.locator('[data-testid="webide-tree-item"][data-path="lib.py"] .webide-name').click();
+    await page.locator(".monaco-editor .view-lines").click();
+    await page.keyboard.press("Control+Home");
+    await page.keyboard.press("Shift+ArrowDown");
+    await page.keyboard.press("Shift+End");
+    await page.getByTestId("webide-discuss-btn").click();
+    await page.getByTestId("webide-discuss-input").fill(`About add ${id}`);
+    await page.getByTestId("webide-discuss-input").press("Enter");
+    const task = page.locator('[data-testid="dev-task"]').last();
+    await expect(task.locator('[data-testid="message-agent"][data-status="completed"]')).toContainText(`echo: About add ${id}`, { timeout: 20000 });
+    const thread = (await task.getAttribute("data-thread"))!;
+    const glyph = page.locator(".webide-thread-glyph");
+    await expect(glyph).toHaveCount(1);
+    const target = page.getByTestId("dev-target");
+    // opened from the margin: the agent panel continues it
+    await page.getByTestId("dev-target").selectOption("__new__");
+    await glyph.click();
+    await expect(target).toHaveValue(thread);
+    // the handoff takes over: a new task, kept when the panel is folded and shown again (it remounts) or the workspace reopened
+    const box = await openLearning(page);
+    const l = box.getByTestId("learning-lesson").filter({ hasText: "Every op needs a margin test." });
+    await l.getByTestId("learning-handoff").click();
+    await expect(l.getByTestId("learning-handoff-dev")).toHaveValue(dev.id);
+    await l.getByTestId("learning-handoff-open").click();
+    const composer = page.locator(".dev-composer textarea");
+    await expect(composer).toHaveValue(/Every op needs a margin test\./, { timeout: 15000 });
+    await expect(target).toHaveValue("__new__");
+    await page.getByTestId("dev-view").getByRole("button", { name: "Agent", exact: true }).click();
+    await page.getByTestId("dev-agent-strip").click();
+    await expect(composer).toHaveValue(/Every op needs a margin test\./);
+    await expect(target).toHaveValue("__new__");
+    await expect(page.getByTestId("dev-scope")).toHaveValue("none");
+    await openDev();
+    await expect(target).toHaveValue("__new__");
+    // opening the discussion from the margin again is your choice: it continues it
+    await glyph.click();
+    await expect(target).toHaveValue(thread);
+  } finally {
+    await call("DELETE", `/dev/workspaces/${dev.id}?purge=true`);
+  }
+});

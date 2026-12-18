@@ -23,7 +23,7 @@ const WebIde = lazy(() => import("./webide/WebIde"));
 export default function DevView({ devId, workspaces, sessions, onSessionsChanged, onArchived, onOpenPrReview, projectsFolded, onShowProjects, discussPr, onDiscussionOpened, focus = null, handoff = null, onHandoffTaken }: {
   discussPr: boolean; onDiscussionOpened: () => void;
   /** a task handed over from elsewhere (an Agent learning enforcement draft): for the agent panel's composer */
-  handoff?: Handoff | null; onHandoffTaken?: () => void;
+  handoff?: Handoff | null; onHandoffTaken?: (accepted: boolean) => void;
   /** a task to show in the agent panel (opened from Recent agent sessions) */
   focus?: { id: string; at: number } | null;
   /** the list of workspaces (the sidebar) is folded: » in the toolbar shows it */
@@ -328,7 +328,8 @@ export default function DevView({ devId, workspaces, sessions, onSessionsChanged
         {agentOpen && dev.status === "ready" && (
           <aside className="dev-side" style={{ width: agentPane.size }}>
             <DevAgentPanel dev={dev} sessions={sessions} threads={threads} fileSessions={fileSessions} onReload={loadThreads} onSessionsChanged={onSessionsChanged}
-              discussPr={discussPr} onDiscussionOpened={onDiscussionOpened} handoff={handoff} onHandoffTaken={onHandoffTaken}
+              discussPr={discussPr} onDiscussionOpened={onDiscussionOpened} handoff={handoff}
+              onHandoffTaken={(accepted) => { if (accepted) setFocusThread(null); onHandoffTaken?.(accepted); }}
               onTurnFinished={() => setRefresh((n) => n + 1)} files={web ? files : null} focusThread={focusThread}
               onRevealAnchor={web ? (a) => setReveal({ anchor: a, at: Date.now() }) : undefined} onFold={() => setAgentOpen(false)} />
           </aside>
