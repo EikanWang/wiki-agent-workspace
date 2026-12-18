@@ -314,24 +314,29 @@ its runs to a merged pull request.
 | `status` | VARCHAR(10) | `backlog`, `queued`, `running`, `failed`, `verified`, `review`, `merged`, `closed`, `held`. |
 | `queued_by` | VARCHAR(8) | Scheduler capability authorizing dispatch (`queue`, `retry`, `revise`); empty for owner selections. |
 | `launch_input` | TEXT (JSON) | Private snapshot of the repository and item passed to Studio, retained during a running attempt for replay and inspection. |
-| `held_from` | VARCHAR(10) | The status before it was held (`backlog`: its pull request was closed; queueing it starts over). |
+| `verified_base` | TEXT | Branch name frozen for verification; publication and merge must use this target. |
+| `pr_base` | TEXT | Last base branch observed on GitHub, empty until read. |
+| `merge_queued` | BOOLEAN | Merge pending confirmation; blocks revision and further writes. |
+| `feedback_events` | TEXT (JSON) | Individual event and revision keys for the current feedback. |
+| `closed_from` | TEXT (JSON) | Status and detail before confirmed issue closure, restored on reopen. |
+| `held_from` | VARCHAR(10) | Status to resume on release. Closed PRs retain their identity until explicit abandonment. |
 | `detail` | TEXT | What is happening or why it waits. |
 | `attempt` | INTEGER | Runs launched so far, revisions included (never reset). |
 | `run_key` | VARCHAR(80) | The current attempt's identity `<id>:<attempt>`, stored before the launch and sent with it (idempotency key; a lost launch is re-sent with it). |
 | `mission_id` | TEXT | The current attempt's Agent Force mission (empty while launching). |
-| `missions` | TEXT (JSON) | Every attempt: `{attempt, run_key, mission_id, kind (run / revision), status, started_at, finished_at, detail}`. |
+| `missions` | TEXT (JSON) | Every attempt: `{attempt, run_key, project_id, mission_id, kind (run / revision), status, started_at, finished_at, detail}`. |
 | `commit`, `branch`, `base_sha`, `evidence` | TEXT | What the last verified (or failed) mission reported. |
 | `pr_number` | INTEGER, nullable | Its pull request. |
 | `pr_url` | TEXT | Its link. |
 | `pr_state` | VARCHAR(10) | `draft`, `open`, `merged`, `closed`, `conflict` (empty: none). |
 | `ci` | VARCHAR(10) | `pending`, `passed`, `failed`, `unknown`. |
 | `feedback` | TEXT | The pull request's actionable feedback, or what a queued revision addresses. |
-| `feedback_done` | TEXT (JSON) | Digests of feedback already revised for (links, SHAs and numbers ignored): not revised for again automatically. |
+| `feedback_done` | TEXT (JSON) | Event and revision keys already handled. |
 | `revised_head` | VARCHAR(64) | The pull request head when the last revision was queued. |
 | `head_sha` | VARCHAR(64) | The pull request's head commit at the last check. |
 | `published_sha` | VARCHAR(64) | The commit last published successfully (the run's `commit`); kept across revisions, apart from `head_sha`. |
 | `approved` | BOOLEAN | Approved at the last check. |
-| `intent` | TEXT (JSON) | A GitHub action under way (`{op: publish / merge, key, head, at}`), recorded before it is sent; one left by a restart is never repeated automatically. |
+| `intent` | TEXT (JSON) | Unresolved GitHub action (`{op: publish / ready / merge, step, key, repo, base, branch, expected_head, commit, pr_number, at}`), recorded before writing and reconciled after interruption. |
 | `checked_at` | DATETIME, nullable | Last check of the pull request (null: needs one before automatic merges and revisions). |
 | `created_at` | DATETIME | Added. |
 | `updated_at` | DATETIME | Last change. |

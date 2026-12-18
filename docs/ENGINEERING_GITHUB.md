@@ -3,8 +3,7 @@
 `backend/app/engineering_github.py` is the GitHub side of an Engineering item. It reads a repository's open issues,
 checks an issue is still eligible for an autonomous run, publishes a verified commit as a draft pull request, reports
 the PR's state, marks it ready for review and merges it. Its only state is what the caller persists
-(`item["published_sha"]`, `pr_number`); GitHub and the local checkout are the rest of the record, so every call is
-safe to repeat.
+(`item["published_sha"]`, `pr_number`, the verified base and write intent). Read remote state before retrying any write.
 
 ## Requirements
 
@@ -37,11 +36,13 @@ Errors are `ApiError`s: the `ENG_GH_*` / `ENG_GIT_*` codes below, or the usual `
 |---|---|---|
 | `sync_issues(repo)` | every open issue (REST), paged until the last page (no cap; more than 100 000 raises `ENG_GH_TOO_MANY`), pull requests left out, each issue's comments appended to its body (author and time) | `[{number, title, body, labels: [str], url}]`, oldest first |
 | `eligible(repo, item)` | reads the issue again (REST `issues/{number}`) right before an autonomous run: it must still exist in this repository (not transferred — the answer's `repository_url` is checked — or deleted), match `item["url"]` when given, be open, be an issue, not be locked, and pass `repo["labels"]` and any additional `filters` | `bool` (`False` for an item without an issue number) |
-| `publish(repo, item)` | pushes the commit to the item branch, then creates the draft PR (`Fixes #number`, the evidence, the commit, a hidden marker `<!-- waw-engineering-item: id -->`) or updates the existing one (title, body, base through REST `PATCH pulls/{n}`) | `{pr_number, pr_url, published_sha}` |
-| `check_pr(repo, item)` | reads the PR, every review, unresolved review thread, comment and check of its head (GraphQL, all pages) | `{pr_state, ci, feedback, head_sha, approved, merge_queued?}` |
-| `ready(repo, item)` | marks the draft ready for review, only when it is at the verified commit | `{pr_number, pr_url, pr_state}` |
+| `publish(repo, item)` | pushes the commit to the item branch, then creates the draft PR (`Fixes #number`, evidence, commit, hidden marker `<!-- waw-engineering-item: id -->`) or updates title and body through REST. Shortens the description first and neutralizes closing keywords in copied text. | `{pr_number, pr_url, pr_base, published_sha}` |
+| `check_pr(repo, item)` | reads the PR, reviews, threads, comments and head checks | `{pr_state, pr_base, ci, feedback, feedback_events, head_sha, approved, merge_queued?}` |
+| `ready(repo, item)` | marks the draft ready for review, only when it is at the verified commit | `{pr_number, pr_url, pr_base, pr_state}` |
 | `merge(repo, item)` | merges, see below | `None`, only once merged |
-| `rebase(repo, item)` | replays the item onto the remote base head, see below | `{commit, base_sha, rebased, conflict, conflicts, needs_verification}` |
+| `fetch_base(repo)` | fetches only the scoped remote base into a remote-tracking ref | commit SHA |
+| `issue_closed(repo, number)` | confirms closure in the original repository | boolean |
+| `publication(repo, item)` | read-only recovery of push, creation and revision | remote head and, when found, PR identity, status and completion flag |
 
 **`published_sha`.** Persist the `published_sha` that `publish` returns, and only after it returned. Pass it on the
 next `publish`: it is the lease for the push (see Safety), and a commit other than it is a *revision*.
@@ -65,7 +66,7 @@ next `publish`: it is the lease for the push (see Safety), and a commit other th
 
 ## Safety
 
-- **Scoped pushes.** Only the item branch, only to the remote of the slug (configured and effective URLs), with
+- **Scoped pushes.** Only the item branch, only to the remote of the slug (configured and effective URLs), with `--no-follow-tags` and
   `--force-with-lease=refs/heads/<branch>:<published_sha>`: the push succeeds only if the branch is still exactly
   where this item left it. Without `published_sha` the branch must not exist yet. A branch at any other commit —
   a maintainer's fixup on the PR, someone else's branch of that name — is left alone: `ENG_GH_BRANCH_MOVED`
@@ -98,12 +99,13 @@ next `publish`: it is the lease for the push (see Safety), and a commit other th
 - **Targeted API calls.** Lookups, edits and status are REST / GraphQL `gh api` calls. `gh pr edit` is not used:
   gh 2.46 queries the retired Projects (classic) fields in it and fails. Only `gh pr create`, `gh pr ready` and
   `gh pr merge` are porcelain. A GraphQL answer with errors is not used to decide (`ENG_GH_ANSWER`).
-- **Stale branches.** `rebase` fetches the base from the scoped remote and, if the commit is not on top of it,
-  replays `base_sha..commit` onto it in a throwaway `git worktree` (the user's checkout, its branches and working
-  tree are untouched; the committer identity of the original commit is kept). The result is kept from garbage
-  collection under `refs/waw-engineering/rebased/<id>`. Nothing is pushed: the new commit has
-  `needs_verification: true` and must be verified again before `publish` (with the old `published_sha` as lease).
-  On a conflict the rebase is aborted and `conflict: true` lists the files; the commit stays as it was.
+- **Stale branches.** Revision missions start at the PR head, merge the pinned remote base when needed and
+  repeat independent verification before publication under the old lease. A different target branch blocks
+  publish, ready and merge (`ENG_GH_BASE`); the adapter never retargets a PR. Merge queue entries block writes.
+- **Write boundaries.** The queue supplies a private guard invoked before push and each gh mutation after quota
+  waits. Git and gh have individual deadlines; cancellation kills the process group and reaps the child.
+- **Feedback.** `feedback_events` carries `{id, head, text}` per actionable review, thread (latest reply),
+  comment, failed check and base conflict. Reviews retain the reviewed commit; checks use their queried SHA.
 
 ## Tests
 

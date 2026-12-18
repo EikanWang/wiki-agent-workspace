@@ -419,7 +419,7 @@ def _objective(repo: dict[str, Any], item: dict[str, Any], prev: dict[str, Any])
     parts = [f"{head} of {repo.get('slug') or repo['id']}: {item['title'].strip()}"]
     if item.get("url"):
         parts.append(f"Issue: {item['url']}")
-    parts.append(f"Base branch: {repo['base']}")
+    parts.append(f"Base branch: {repo['base']} {repo.get('base_sha', '')}".rstrip())
     if (item.get("body") or "").strip():
         parts.append("Issue description:\n" + _clip(item["body"].strip(), BODY_LIMIT))
     if (item.get("feedback") or "").strip():
@@ -467,10 +467,14 @@ def _create(db, ctx: Any, repo: dict[str, Any], item: dict[str, Any]) -> str:
         f = snap["force"]
         stages = {s["id"]: s for s in f["stages"]}
         target = {"id": TARGET, "repo": repo["path"], "revision": f"refs/heads/{repo['base']}"}
-        base = _git(repo['path'], 'show-ref', '--verify', '--hash', target['revision'], check=False)
-        if base.returncode or not SHA.fullmatch(base.stdout.strip()):
-            raise service.rejected(f"Base branch {repo['base']} not found in {repo['path']}.", 'revision_unknown')
-        target["repo"], target["commit"] = force_catalog._commit(dict(target, revision=base.stdout.strip()), "repo")
+        if repo.get('start_sha'):
+            start = target['revision'] = repo['start_sha']
+        else:
+            base = _git(repo['path'], 'show-ref', '--verify', '--hash', target['revision'], check=False)
+            if base.returncode or not SHA.fullmatch(base.stdout.strip()):
+                raise service.rejected(f"Base branch {repo['base']} not found in {repo['path']}.", 'revision_unknown')
+            start = base.stdout.strip()
+        target["repo"], target["commit"] = force_catalog._commit(dict(target, revision=start), "repo")
         for p in f["pools"]:
             if p["id"] in (stages[IMPLEMENT]["pool"], stages[VERIFY]["pool"]):
                 p["targets"] = [dict(target)]
@@ -487,7 +491,7 @@ def _create(db, ctx: Any, repo: dict[str, Any], item: dict[str, Any]) -> str:
         if lessons:
             m.setdefault("notes", []).extend(lessons)
         m["engineering"] = {**ident, "key": key, "path": target["repo"], "base": str(repo["base"]),
-                            "baseSha": target["commit"], "slug": repo.get("slug"), "setup": repo.get("setup") or "",
+                            "baseSha": repo.get("base_sha") or target["commit"], "slug": repo.get("slug"), "setup": repo.get("setup") or "",
                             "previous": prev, "prep": {"status": "pending"}, "handoffs": [], "verified": None,
                             "failure": None}
         force_schedule.action(m, {"action": "pause"})

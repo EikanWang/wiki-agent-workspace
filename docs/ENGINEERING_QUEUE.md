@@ -8,10 +8,10 @@ imported only when used:
 | Adapter | Functions (all `async`) |
 | --- | --- |
 | `backend/app/engineering_force.py` | `teams(app) -> [{project_id, team_id, name, description}]`; `launch(app, repo, item) -> mission id`; `inspect_mission(app, repo, item) -> {status: running / failed / verified, detail, commit, branch, base_sha, evidence}` |
-| `backend/app/engineering_github.py` | `sync_issues(repo) -> [{number, title, body, labels, url}]` (every open issue); `eligible(repo, item) -> bool`; `publish(repo, item) -> {pr_number, pr_url, published_sha}`; `check_pr(repo, item) -> {pr_state, ci, feedback, head_sha, approved, merge_queued?}`; `ready(repo, item) -> {pr_state, pr_url, pr_number}`; `merge(repo, item) -> None` |
+| `backend/app/engineering_github.py` | `sync_issues(repo) -> [{number, title, body, labels, url}]` (every open issue); `eligible(repo, item) -> bool`; `publish(repo, item) -> {pr_number, pr_url, pr_base, published_sha}`; `check_pr(repo, item) -> {pr_state, pr_base, ci, feedback, feedback_events, head_sha, approved, merge_queued?}`; `ready(repo, item) -> {pr_state, pr_url, pr_base, pr_number}`; `merge(repo, item) -> None` |
 
 `repo` and `item` are the full public dictionaries below. A missing adapter is reported, never fatal: `GET` lists
-it in `errors`, a sync answers 502, a launch fails the attempt with the reason.
+it in `errors`, a sync answers 502, dispatch holds the item before claiming an attempt.
 
 ## API
 
@@ -31,13 +31,21 @@ gets 403, a server without `gh` 503). Mutations need the CSRF token like every o
 | `POST /repos/{id}/sync` | Full backlog sync now (409 while one runs; 502 on failure, kept in `error`). |
 | `POST /repos/{id}/tasks` `{title, body, queue?}` | A task in your own words. An empty title takes the first line of the text. Queued unless `queue: false`. |
 | `POST /repos/{id}/dispatch` `{ids?}` | Bulk dispatch: queues the listed items, or every backlog item. Returns `{queued, skipped: [{id, code, message}]}`. |
-| `POST /items/{id}/{action}` | `queue`, `hold`, `retry`, `publish`, `ready`, `refresh`, `merge`, `revise` `{feedback}`, `edit` `{priority?, depends_on?, conflicts?}`. Returns the item. |
+| `POST /items/{id}/{action}` | `queue`, `hold`, `retry`, `abandon`, `publish`, `ready`, `refresh`, `merge`, `revise` `{feedback}`, `edit` `{priority?, depends_on?, conflicts?}`. Returns the item. |
 
 **Repo**: `id, slug, path, base, project_id, team_id, setup, mode, paused, concurrency, max_attempts, token_limit, labels,
 auto_sync, error, synced_at`.
 **Item**: `id, repo_id, source, title, body, number, url, labels, priority, depends_on, conflicts, status, held_from,
 detail, mission_id, missions, attempt, run_key, commit, branch, base_sha, evidence, pr_number, pr_url, pr_state, ci,
-feedback, head_sha, published_sha, approved, intent, created_at, updated_at`.
+feedback, head_sha, published_sha, approved, pr_base, merge_queued, intent, created_at, updated_at`.
+`pr_base` is the branch reported by GitHub (empty before a read); `merge_queued` is true while a merge awaits
+confirmation. Each mission includes its originating `project_id`; usage and token limits sum across projects.
+
+A team requires a project (400). Dispatch confirms the pair is available before spending an attempt. Fresh queued
+work takes the checkout, base and setup at launch. Changes to base or checkout return 409 `REPO_BUSY` while work
+is running or unlanded, including queued revisions. Setup changes affect subsequent attempts. Dispatch fetches
+the scoped remote base and freezes its SHA in the launch snapshot. Failure holds the item without an attempt.
+Revisions also check the PR before launch, start from its published head, and must include the fresh base.
 
 ## Item life cycle
 
@@ -49,19 +57,21 @@ any idle status ─hold→ held ─queue→ (back where it was, or queued)      
 ```
 
 - **queue**: from `backlog` / `closed` (starts fresh: earlier work fields cleared, `missions` and `attempt` kept),
-  `failed`, or `held` (back to `verified` / `review` if held there, else `queued`; a held item whose pull request
-  was closed starts fresh).
-- **hold**: any status but `running`, `merged`, `closed`. Nothing automatic touches a held item.
+  `failed`, or `held` (back to `verified` / `review` if held there, else `queued`).
+- **hold**: any status but `running`, `merged`, `closed`. A hold prevents automatic writes.
+- **abandon**: only a held closed PR, after checking again. Clears work and releases conflict keys; queue to start over.
+
 - **retry**: a `failed` item back to `queued`.
 - **publish**: `verified` work with a branch: opens the draft pull request, or pushes to the original PR branch
   after a revision even though the second Task Force mission has a different local branch.
-  Success sets `review`, `ci: pending`, `checked_at: null`, clears `feedback` (addressed by this push) and sets
+  Success sets `review`, `ci: unknown`, `checked_at: null`, clears `feedback` (addressed by this push) and sets
   `published_sha` to the run's `commit`. `published_sha` is ours: it is kept across revisions and is independent of
   `head_sha`, initially the pushed commit and then the head reported at the last check. An unexpected head holds the item.
 - **ready**: a `review` item whose pull request is a draft: GitHub marks it ready; the next check precedes any
   automatic merge.
 - **refresh**: inspects a running mission, otherwise checks the pull request (`check_pr`). `merged` → `merged`;
-  closed without merging → `held` (`held_from: backlog`, the work counts as abandoned).
+  closed without merging → `held`. A closed PR retains its branch and lease. Reopen it and refresh before
+  release. A changed head or target holds work for inspection. Refresh also reconciles unresolved writes.
 - **merge**: a `review` item whose pull request is `open`. GitHub may queue the merge; the item stays in review until GitHub confirms it merged.
 - **revise**: finished work (a branch or pull request) with your feedback (or the pull request's): queued as a
   revision; the agent gets `item.feedback`, the branch and pull request.
@@ -77,7 +87,8 @@ Until you edit an item, its priority comes from its labels (`P0`/`P1`/`high`/`ur
 `P3`/`P4`/`low`/`minor`/`trivial` → low, else medium), and its dependencies from "depends on #N" / "blocked by #N"
 in the body (only issues of the backlog; an edge that would close a cycle is dropped). An item whose issue is no
 longer open becomes `closed` if it is idle (`backlog`, `queued`, `held`, `failed`, with no unlanded work); one with
-work under way only gets a note. A closed item whose issue is open again goes back to `backlog`.
+work under way only gets a note. Missing issues are checked individually before closure; errors preserve state.
+Reopening restores the prior status, including holds and queued selections.
 
 Periodic sync is opt-in per repository (`auto_sync`), every `SYNC_SECONDS` (30 minutes). A failed sync is kept
 in the repository's `error` and is not retried before the next interval.
@@ -95,10 +106,8 @@ after issues), then age. A blocked item is skipped (not the queue) and its `deta
 
 - **dependencies**: each item in `depends_on` must be `merged`;
 - **conflicts**: no other item sharing a conflict key may have *unlanded work*: `running`, `verified` or `review`,
-  or a branch / pull request (failed, held, a queued revision) not yet merged or closed. Keys are held through
-  review until GitHub confirms the merge, or the work is abandoned (pull request closed, item closed, or queued
-  afresh).
-- **eligibility**: before a fresh run of a GitHub issue (not a revision, not your own task) `eligible(repo, item)`
+  or work awaiting landing, even on a closed PR, until explicitly abandoned.
+- **eligibility**: before every automatically selected issue, revision and retry, `eligible(repo, item)`
   confirms that the issue is still open, in this repository and matching the filter. `False` or an error holds the
   item (`held_from: queued`, no attempt used); queue it again to retry.
 
@@ -106,7 +115,8 @@ after issues), then age. A blocked item is skipped (not the queue) and its `deta
 `status: running` and a `missions` entry (`kind` `run` or `revision`, `status: launching`) *before* calling
 `launch`; the adapter gets `run_key` as its idempotency key. The mission id is stored when `launch` returns. A
 launch timeout keeps the original attempt running: the next pass replays its frozen input under the same key.
-Other launch failures fail the attempt. Attempts are never reset, across retries, revisions and fresh restarts. An
+A rejected initial launch fails the attempt. Failed replay retains `running`, its slot, keys and frozen input;
+inspect Studio and refresh to retry the same identity. Attempts are never reset, across retries, revisions and fresh restarts. An
 item at `max_attempts` is not launched, not retried, not revised (409 `ATTEMPTS_EXHAUSTED` for your actions):
 raise the repository's `max_attempts` to go on. `missions` keeps every attempt's mission id for later use.
 Before claiming an attempt, a positive `token_limit` checks [usage](ENGINEERING_USAGE.md) across all previous
@@ -129,29 +139,26 @@ Whatever the mode, queued items run and the owner can do every action. What the 
   holds queued automatic work that is no longer authorized.
 - Pull requests in `review` are checked every `REFRESH_SECONDS` (5 minutes), also while paused (read-only).
 - **Revise on feedback**: a checked pull request with feedback, failing CI or a conflict with the base. Feedback
-  is compared by digest without links, SHAs, numbers and punctuation: feedback already revised for (by you or
-  automatically) is not revised for again; the item says it needs you. Nothing is revised while the head is the
-  one of the last revision, or after the attempt budget is used.
+  is tracked separately by GitHub event and revision. Standing feedback alone cannot launch another revision.
+  A pending merge blocks revisions and publication until GitHub confirms merge or removal.
+
 - **Merge**: only `open`, `approved`, CI `passed`, no feedback, checked since the last publish.
 - **Pause** stops launches and every automatic action.
 - **Policy is re-read at the moment of action.** Each automatic queue / retry / revision / publish / merge checks
   the repository's current mode and pause in the same transaction that records it, so switching to a lower mode
   or pausing takes effect even during a pass.
 - An automatic publish or merge that fails holds the item (`held_from` the status), so it is not repeated in a
-  loop; your own failed action answers 502 and leaves the status as it was.
+  loop. Owner actions preserve adapter status, code and safe details; unexpected exceptions return 502 `GITHUB_FAILED`.
 
 ## Remote actions and restarts
 
-Publish, ready and merge first record `intent` (`{op, key: run_key, head, at}`) in the item, then call GitHub,
-then clear it with the result. While an intent is set, other actions on the item answer 409.
-
-At startup (`recover`) an intent left behind means GitHub may or may not have acted:
-
-- **publish**: the item is held (`held_from` its status) with a note. It is never published again automatically.
-  Check GitHub, then queue it (back to `verified`) and publish: `publish` must reuse the branch and its pull
-  request (idempotent per branch / `run_key`).
-- **merge**, **ready**: the item stays in `review` with `ci: unknown` and `checked_at: null`: no automatic merge
-  until a check of the pull request, which also shows whether it was merged.
+Publish, ready and merge persist intent (operation, attempt key, repository, target, branch, previous head,
+verified SHA, PR number and timestamp). Each write records its step and rechecks policy, including after quota
+waits. A policy change can stop the operation with 409 `POLICY_CHANGED`. Refresh and writes are serialized.
+Timeout, cancellation and restart retain unresolved intent, invalidate approval and CI, and hold the item.
+Refresh reads the remote branch and marked PR for publication, the draft flag for ready, and the queue and
+merge state for merge. Unconfirmed results require owner inspection and release after reconciliation. Failed
+reads leave the intent intact. An unresolved first publication without a PR number needs explicit refresh.
 
 Running items keep running: their missions are inspected again. A claimed attempt without a mission id (the
 server stopped during `launch`) is re-sent by the next pass with the **same** `run_key`, never as a new attempt.
@@ -160,5 +167,5 @@ In-memory guards (items with a call in flight, repositories being synced) start 
 ## Tests
 
 `tests/backend/test_engineering.py` replaces both adapters with fakes in `sys.modules` (no GitHub or Agent Force
-call is ever made) and drives the scheduler with `q.tick(app)` (`TICK` raised so the background loop never runs
+call is ever made) and drives the scheduler with `q.tick(app)` (`TICK` and `INSPECT_SECONDS` raised so the background loop never runs
 during a test). Restart cases stop the app and start a new one on the same state folder.

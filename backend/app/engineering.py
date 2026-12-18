@@ -15,7 +15,7 @@ from .github_hub import require_owner, require_owner_mutating
 
 router = APIRouter(prefix="/engineering")
 
-ACTIONS = ("queue", "hold", "retry", "publish", "refresh", "merge", "revise", "edit", "ready")
+ACTIONS = ("queue", "hold", "retry", "publish", "refresh", "merge", "revise", "edit", "ready", "abandon")
 
 
 def _body(body: Any) -> dict[str, Any]:
@@ -153,7 +153,7 @@ async def item_action(iid: str, action: str, request: Request, body: Any = Body(
     if action == "ready":
         return await q.ready_item(app, iid)
     try:
-        return (await q.refresh_item(app, iid)) or {"ok": True}
+        return (await q.refresh_item(app, iid, abandon=action == "abandon")) or {"ok": True}
     except ApiError:
         raise
     except Exception as exc:  # noqa: BLE001

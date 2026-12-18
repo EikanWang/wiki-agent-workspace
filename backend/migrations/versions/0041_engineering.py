@@ -35,8 +35,8 @@ def upgrade() -> None:
         sa.Column("auto_sync", sa.Boolean(), nullable=False, server_default="0"),
         _text("error"),
         sa.Column("synced_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
     )
     op.create_table(
         "engineering_items",
@@ -75,8 +75,8 @@ def upgrade() -> None:
         sa.Column("approved", sa.Boolean(), nullable=False, server_default="0"),
         _text("intent"),
         sa.Column("checked_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
         sa.UniqueConstraint("repo_id", "number", name="uq_engineering_items_repo_number"),
     )
     op.create_index("ix_engineering_items_repo_id", "engineering_items", ["repo_id"])
