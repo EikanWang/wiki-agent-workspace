@@ -1,4 +1,4 @@
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { useId, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 
 /**
  * In-app confirmation for actions that are easy to trigger by mistake (closing a folder, hiding a GitHub repository,
@@ -12,10 +12,17 @@ let current: Request | null = null;
 const subs = new Set<() => void>();
 const emit = () => subs.forEach((f) => f());
 
-export function confirmAction(opts: { title: string; message: string; confirmLabel: string; danger?: boolean }): Promise<boolean> {
+export function confirmAction(opts: { title: string; message: string; confirmLabel: string; danger?: boolean }, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false);
   current?.resolve(false);
   return new Promise((resolve) => {
-    current = { danger: true, ...opts, resolve: (ok) => { current = null; emit(); resolve(ok); } };
+    const abort = () => req.resolve(false);
+    const req: Request = { danger: true, ...opts, resolve: (ok) => {
+      signal?.removeEventListener("abort", abort);
+      current = null; emit(); resolve(ok);
+    } };
+    current = req;
+    signal?.addEventListener("abort", abort);
     emit();
   });
 }
@@ -33,19 +40,32 @@ export function chooseAction(opts: { title: string; message: string; actions: Ac
 export function ConfirmHost() {
   const req = useSyncExternalStore((f) => { subs.add(f); return () => { subs.delete(f); }; }, () => current);
   const cancel = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
+  const description = useId();
+  useLayoutEffect(() => {
     if (!req) return;
+    const trigger = document.activeElement;
+    const box = cancel.current!.parentElement!;
     cancel.current?.focus();
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") req.resolve(false); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); req.resolve(false); }
+      if (e.key !== "Tab") return;
+      const buttons = Array.from(box.querySelectorAll("button:enabled")) as HTMLButtonElement[];
+      const index = buttons.findIndex(b => b === document.activeElement);
+      e.preventDefault();
+      buttons[(index + (e.shiftKey ? -1 : 1) + buttons.length) % buttons.length]?.focus();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
+    };
   }, [req]);
   if (!req) return null;
   return (
     <div className="confirm-backdrop" onClick={() => req.resolve(false)}>
-      <div className="confirm-box" role="alertdialog" aria-modal="true" aria-label={req.title} onClick={(e) => e.stopPropagation()} data-testid="confirm-dialog">
+      <div className="confirm-box" role="alertdialog" aria-modal="true" aria-label={req.title} aria-describedby={description} onClick={(e) => e.stopPropagation()} data-testid="confirm-dialog">
         <div className="confirm-title">{req.title}</div>
-        <div className="confirm-message">{req.message}</div>
+        <div className="confirm-message" id={description}>{req.message}</div>
         <div className="row confirm-buttons">
           <span className="spacer" />
           <button ref={cancel} className="btn" onClick={() => req.resolve(false)} data-testid="confirm-cancel">Cancel</button>

@@ -5,13 +5,13 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { ApiError } from "../api";
-import { EngineeringTriage } from "../EngineeringTriage";
+import { EngineeringTriage, type WithItems } from "../EngineeringTriage";
 import { confirmAction } from "./Confirm";
 import { usePersistentState } from "../persist";
 import {
   BASE_RE, baseMismatch, type Candidate, createTeam, dispatch, disputedIdentity, issueBlocked, missingLaunch, projects, type Projects, releases, removeRepo, replaceCheckout, unlanded, usage, type Usage, verifiedHead,
   ACTION_LABEL, type Action, act, active, addTask, blockers, byPriority, can, ciTone, clip, connect, done, draftTask, type Item, itemRef,
-  load, MODE_RANK, MODES, type Mode, modeLabel, PRIORITIES, type Priority, type Repo, type RepoSettings, saveRepo, shortSha, SLUG_RE, STATUSES,
+  load, MODE_RANK, MODES, type Mode, modeLabel, PRIORITIES, type Priority, type Repo, type RepoSettings, saveRepo, schedulePatch, shortSha, SLUG_RE, STATUSES,
   STATUS_LABEL, type State, type Status, stale, stats, syncRepo, type Team, teamKey, teamOf,
 } from "./engineeringApi";
 import "./Engineering.css";
@@ -30,28 +30,67 @@ type Section = (typeof SECTIONS)[number]["id"];
 
 const errText = (e: unknown) => (e instanceof ApiError ? e.message || e.code : e instanceof Error ? e.message : String(e));
 
+function sameItems(items: Item[], snapshot: State | null) {
+  const current = new Map(snapshot?.items.map(i => [i.id, i]));
+  return items.every(i => JSON.stringify(i) === JSON.stringify(current.get(i.id)));
+}
+
 /** The server state, read while the view is shown: every 15 s, every 4 s while work is queued or running. */
 function useEngineering(shown: boolean) {
+  const latest = useRef<State | null>(null);
+  const awaiting = useRef(new Set<string>());
+  const [uncertain, setUncertain] = useState(new Set<string>());
+  const dialog = useRef<{ items: Item[]; controller: AbortController } | null>(null);
+  const confirmItems = useCallback(async (items: Item[], options: Parameters<typeof confirmAction>[0]) => {
+    if (!sameItems(items, latest.current)) return false;
+    const controller = new AbortController();
+    dialog.current = { items, controller };
+    const ok = await confirmAction(options, controller.signal);
+    if (dialog.current?.controller === controller) dialog.current = null;
+    return ok && sameItems(items, latest.current);
+  }, []);
+  useEffect(() => () => dialog.current?.controller.abort(), []);
   const [state, setState] = useState<State | null>(null);
   const [error, setError] = useState<{ text: string; status: number } | null>(null);
   const [loadedAt, setLoadedAt] = useState<number | null>(null);
   const seq = useRef(0);
   const [loading, setLoading] = useState(false);
+  const install = useCallback((snapshot: State) => {
+    latest.current = snapshot;
+    if (dialog.current && !sameItems(dialog.current.items, snapshot)) dialog.current.controller.abort();
+    setState(snapshot);
+  }, []);
+  // Discard reads started before the write settled. An error or ID-only result
+  // needs a subsequent successful read before another write is safe.
+  const settle = useCallback((ids: string[], result?: Item) => {
+    ++seq.current;
+    setLoading(false);
+    const s = latest.current;
+    if (result?.id === ids[0] && result.status && s) install({ ...s, items: s.items.map(i => i.id === result.id ? result : i) });
+    else {
+      ids.forEach(id => awaiting.current.add(id));
+      setUncertain(new Set(awaiting.current));
+    }
+  }, [install]);
   const reload = useCallback(async () => {
     const n = ++seq.current;
     setLoading(true);
     try {
       const s = await load();
       if (n !== seq.current) return;
-      setState({ repos: s.repos ?? [], items: s.items ?? [], teams: s.teams ?? [], errors: s.errors ?? [] });
+      const snapshot = { repos: s.repos ?? [], items: s.items ?? [], teams: s.teams ?? [], errors: s.errors ?? [] };
+      install(snapshot);
+      awaiting.current.clear();
+      setUncertain(new Set());
       setError(null);
       setLoadedAt(Date.now());
+      return snapshot;
     } catch (e) {
       if (n === seq.current) setError({ text: errText(e), status: e instanceof ApiError ? e.status : 0 });
     } finally {
       if (n === seq.current) setLoading(false);
     }
-  }, []);
+  }, [install]);
   const busyWork = !!state?.items.some((i) => active(i.status) || i.intent || i.publication_pending);
   useEffect(() => {
     if (!shown) return;
@@ -65,7 +104,7 @@ function useEngineering(shown: boolean) {
     const t = window.setTimeout(() => { if (document.visibilityState === "visible") void reload(); }, busyWork ? 4000 : 15000);
     return () => window.clearTimeout(t);
   }, [shown, loading, busyWork, state, error, reload]);
-  return { state, error, loadedAt, reload };
+  return { state, error, loadedAt, reload, settle, latest, uncertain, awaiting, confirmItems };
 }
 
 type Notice = { tone: "ok" | "error" | "warn"; text: string; candidates?: Candidate[]; key?: string };
@@ -77,7 +116,9 @@ interface Ctx {
   repoOf: (id: string) => Repo | undefined;
   busy: (key: string) => boolean;
   run: <T>(key: string, fn: () => Promise<T>, ok?: string | ((result: T) => string | Notice)) => Promise<boolean>;
-  bulk: (label: string, items: Item[], operation: "dispatch" | ((i: Item) => Promise<unknown>)) => Promise<void>;
+  bulk: (label: string, items: Item[], operation: "dispatch" | ((i: Item) => Promise<Item>)) => Promise<void>;
+  confirmItems: ReturnType<typeof useEngineering>["confirmItems"];
+  withItems: WithItems;
   reload: () => void;
   go: (s: Section) => void;
   onOpenStudio: (projectId: string, teamId?: string) => void;
@@ -86,39 +127,61 @@ interface Ctx {
 export default function EngineeringView({ shown, onOpenStudio }: { shown: boolean; onOpenStudio: Ctx["onOpenStudio"] }) {
   const [section, setSection] = usePersistentState<Section>("engineering.section", "overview");
   const [repoFilter, setRepoFilter] = usePersistentState<string>("engineering.repo", "");
-  const { state, error, loadedAt, reload } = useEngineering(shown);
+  const { state, error, loadedAt, reload, settle, latest, uncertain, awaiting, confirmItems } = useEngineering(shown);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(new Set());
   const busyRef = useRef(new Set<string>());
-  const mark = (key: string, on: boolean) => {
-    if (on) busyRef.current.add(key); else busyRef.current.delete(key);
+  const acquire = useCallback((keys: string[]) => {
+    if (keys.some(k => busyRef.current.has(k) || (k.startsWith("item:") && awaiting.current.has(k.slice(5))))) return false;
+    keys.forEach(k => busyRef.current.add(k));
     setBusyKeys(new Set(busyRef.current));
-  };
+    return true;
+  }, [awaiting]);
+  const release = useCallback((keys: string[]) => {
+    keys.forEach(k => busyRef.current.delete(k));
+    setBusyKeys(new Set(busyRef.current));
+  }, []);
+  const write = useCallback(async (id: string, fn: () => Promise<Item>) => {
+    try {
+      const item = await fn();
+      settle([id], item);
+      return item;
+    } catch (e) { settle([id]); throw e; }
+  }, [settle]);
+  const withItems = useCallback<Ctx["withItems"]>(async (ids, work) => {
+    const keys = ids.map(id => `item:${id}`);
+    if (!acquire(keys)) return false;
+    try {
+      await work(id => latest.current?.items.find(i => i.id === id), write);
+      return true;
+    } finally { release(keys); void reload(); }
+  }, [acquire, latest, release, reload, write]);
   const run = useCallback<Ctx["run"]>(async (key, fn, ok) => {
-    if (busyRef.current.has(key)) return false;
-    mark(key, true);
+    if (!acquire([key])) return false;
     try {
       const result = await fn();
+      if (key.startsWith("item:")) settle([key.slice(5)], result as Item);
       const message = typeof ok === "function" ? ok(result) : ok;
       setNotice(typeof message === "string" ? { tone: "ok", text: message } : message ?? null);
       return true;
     } catch (e) {
+      if (key.startsWith("item:")) settle([key.slice(5)]);
       const candidates = e instanceof ApiError && Array.isArray(e.details?.candidates) ? e.details.candidates : undefined;
       setNotice({ tone: "error", text: errText(e), candidates, key });
       return false;
     } finally {
-      mark(key, false);
+      release([key]);
       void reload();
     }
-  }, [reload]);
+  }, [acquire, release, reload, settle]);
   const bulk = useCallback<Ctx["bulk"]>(async (label, list, operation) => {
-    if (busyRef.current.has("bulk")) return;
-    mark("bulk", true);
+    const keys = ["bulk", ...list.map(i => `item:${i.id}`)];
+    if (!acquire(keys)) return;
     const failed: string[] = [];
     let okCount = 0;
     if (operation !== "dispatch") {
       for (const i of list) {
-        try { await operation(i); okCount++; } catch (e) { failed.push(`${itemRef(i)}: ${errText(e)}`); }
+        try { await write(i.id, () => operation(i)); okCount++; } catch (e) { failed.push(`${itemRef(i)}: ${errText(e)}`); }
       }
     } else {
       for (const id of new Set(list.map((i) => i.repo_id))) {
@@ -126,7 +189,13 @@ export default function EngineeringView({ shown, onOpenStudio }: { shown: boolea
         for (let start = 0; start < group.length; start += 5000) {
           const batch = group.slice(start, start + 5000);
           try {
-            const result = await dispatch(id, batch.map((i) => i.id));
+            // Earlier repository requests can span a poll after confirmation.
+            if (!sameItems(batch, latest.current)) {
+              failed.push(`${batch.map(itemRef).join(", ")}: Selection changed. Review and confirm again.`);
+              continue;
+            }
+            const ids = batch.map(i => i.id);
+            const result = await dispatch(id, ids).finally(() => settle(ids));
             // Dispatch returns an ID even when the acceptance read changed the hold.
             const accepting = batch.filter((i) => i.held_from === "merged" && result.queued.includes(i.id));
             okCount += result.queued.length - accepting.length;
@@ -135,7 +204,7 @@ export default function EngineeringView({ shown, onOpenStudio }: { shown: boolea
               failed.push(`${item ? itemRef(item) : skip.id}: ${skip.message || skip.code}`);
             }
             if (accepting.length) {
-              const after = await load().catch(() => null);
+              const after = await reload();
               for (const old of accepting) {
                 const now = after?.items.find((i) => i.id === old.id);
                 if (now?.status === "merged") okCount++;
@@ -147,12 +216,12 @@ export default function EngineeringView({ shown, onOpenStudio }: { shown: boolea
         }
       }
     }
-    mark("bulk", false);
+    release(keys);
     setNotice(failed.length
       ? { tone: "error", text: `${label} ${okCount} of ${list.length}. ${failed.join("; ")}` }
       : { tone: "ok", text: `${label} ${okCount} item${okCount === 1 ? "" : "s"}.` });
     void reload();
-  }, [reload]);
+  }, [acquire, latest, release, reload, settle, write]);
 
   const known = state?.repos.some((r) => r.id === repoFilter);
   const filter = known ? repoFilter : "";
@@ -162,9 +231,9 @@ export default function EngineeringView({ shown, onOpenStudio }: { shown: boolea
     repos: filter ? state.repos.filter((r) => r.id === filter) : state.repos,
     items: filter ? state.items.filter((i) => i.repo_id === filter) : state.items,
     repoOf: (id: string) => state.repos.find((r) => r.id === id),
-    busy: (k: string) => busyKeys.has(k) || busyKeys.has("bulk"),
-    run, bulk, reload, go: setSection, onOpenStudio,
-  }, [state, filter, busyKeys, run, bulk, reload, setSection, onOpenStudio, notice]);
+    busy: (k: string) => busyKeys.has(k) || (k.startsWith("item:") && uncertain.has(k.slice(5))),
+    run, bulk, reload, confirmItems, withItems, go: setSection, onOpenStudio,
+  }, [state, filter, busyKeys, uncertain, run, bulk, reload, confirmItems, withItems, setSection, onOpenStudio, notice]);
 
   const current = SECTIONS.some((s) => s.id === section) ? section : "overview";
   const attention = state ? attentionOf(state.repos, state.items, state.teams).length : 0;
@@ -365,7 +434,7 @@ function ItemActions({ ctx, item, actions }: { ctx: Ctx; item: Item; actions: Ac
   if (!shown.length) return null;
   const run = async (a: Action) => {
     const c = confirmFor(a, item, ctx.repoOf(item.repo_id), ctx.state.teams);
-    if (c && !(await confirmAction(c))) return;
+    if (c && !(await ctx.confirmItems([item], c))) return;
     const selection = a === "refresh" && item.publication_pending && number ? { pr_number: +number } : {};
     await ctx.run(`item:${item.id}`, () => act(item.id, a, selection), (result): string | Notice => {
       if (a === "abandon") {
@@ -511,8 +580,13 @@ function attentionOf(repos: Repo[], items: Item[], teams: Team[]): Attention[] {
     else if (!teamOf(r, teams)) out.push({ key: `rm:${r.id}`, text: `${r.slug}: its team is no longer in Agent Studio.`, tone: "bad", section: "teams" });
   }
   for (const i of items) {
-    const slug = repos.find((r) => r.id === i.repo_id)?.slug ?? "";
-    if (i.status === "failed") out.push({ key: `f:${i.id}`, text: `${slug} ${itemRef(i)} failed${i.detail ? `: ${i.detail}` : ""}`, tone: "bad", section: "missions", item: i });
+    const repo = repos.find(r => r.id === i.repo_id);
+    const slug = repo?.slug ?? "";
+    const launch = missingLaunch(i) && !i.launching && (!i.run_key || !!i.reason_code);
+    if (launch || i.publication_pending || (i.status === "held" && (i.reason_code !== "owner_hold" || i.issue_closed))) {
+      const section = launch ? "missions" : i.pr_number || i.publication_pending ? "prs" : "backlog";
+      out.push({ key: `recover:${i.id}`, text: `${slug} ${itemRef(i)}: ${i.detail ? i.detail + " · " : ""}${nextStep(i, repo)}`, tone: "wait", section });
+    } else if (i.status === "failed") out.push({ key: `f:${i.id}`, text: `${slug} ${itemRef(i)} failed${i.detail ? `: ${i.detail}` : ""}`, tone: "bad", section: "missions", item: i });
     else if (can(i, "publish", repos.find((r) => r.id === i.repo_id))) out.push({ key: `p:${i.id}`, text: `${slug} ${itemRef(i)} is verified and waits to be published.`, tone: "wait", section: "prs", item: i });
     else if (i.status === "review" && ciTone(i.ci) === "bad") out.push({ key: `c:${i.id}`, text: `${slug} PR #${i.pr_number}: checks fail.`, tone: "bad", section: "prs", item: i });
     else if (i.status === "review" && i.feedback) out.push({ key: `r:${i.id}`, text: `${slug} PR #${i.pr_number} has review feedback.`, tone: "wait", section: "prs", item: i });
@@ -783,16 +857,18 @@ function Backlog({ ctx }: { ctx: Ctx }) {
   useEffect(() => { if (allRef.current) allRef.current.indeterminate = picked.length > 0 && !all; }, [picked.length, all]);
 
   const queueable = picked.filter((i) => can(i, "queue", ctx.repoOf(i.repo_id)));
-  const readOnly = picked.some((i) => !can(i, "edit"));
-  const triageProblem = readOnly ? "Deselect protected items to edit priority or use AI triage."
-    : picked.some((i) => i.repo_id !== picked[0].repo_id) ? "Select items from one repository for AI triage."
+  const pending = picked.filter(i => ctx.busy(`item:${i.id}`));
+  const blockedSelection = !!pending.length || ctx.busy("bulk");
+  const protectedItems = picked.filter(i => !can(i, "edit"));
+  const readOnly = !!protectedItems.length;
+  const triageProblem = picked.some((i) => i.repo_id !== picked[0].repo_id) ? "Select items from one repository for AI triage."
     : picked.length > 40 ? "Select at most 40 items for AI triage." : "";
   const holdable = picked.filter((i) => can(i, "hold", ctx.repoOf(i.repo_id)));
   const bulkQueue = async () => {
     const blocked = queueable.filter((i) => blockers(i, ctx.state.items).length).length;
     const rehearsals = ctx.repos.filter((r) => teamOf(r, ctx.state.teams)?.rehearsal && queueable.some((i) => i.repo_id === r.id && !releases(i)));
     const noTeam = [...new Set(queueable.map((i) => ctx.repoOf(i.repo_id)).filter((r) => r && !r.team_id).map((r) => r!.slug))];
-    const ok = await confirmAction({
+    const ok = await ctx.confirmItems(picked, {
       title: `Queue ${queueable.length} item${queueable.length === 1 ? "" : "s"}?`,
       message: `New attempts start by priority within each repository's concurrency limit. Live teams send item text to their model provider.`
         + rehearsals.map((r) => ` ${r.slug}: ${rehearsalWarning}`).join("")
@@ -800,7 +876,7 @@ function Backlog({ ctx }: { ctx: Ctx }) {
         + (queueable.some((i) => releases(i) && i.held_from !== "merged") ? " Held verified or review items return to their previous status and automation may resume. Check GitHub first." : "")
         + (blocked ? ` ${blocked} wait for prerequisites or a shared conflict key.` : "")
         + (noTeam.length ? ` ${noTeam.join(", ")} has no team yet.` : "")
-        + (picked.length > queueable.length ? ` ${picked.length - queueable.length} selected cannot be queued in their state and are skipped.` : ""),
+        + (picked.length > queueable.length ? ` Skipped: ${picked.filter(i => !queueable.includes(i)).map(itemRef).join(", ")}.` : ""),
       confirmLabel: "Queue", danger: false,
     });
     if (!ok) return;
@@ -811,7 +887,7 @@ function Backlog({ ctx }: { ctx: Ctx }) {
   const bulkPriority = async (p: Priority) => {
     const list = picked.filter((i) => i.priority !== p);
     if (!list.length) return;
-    await ctx.bulk(`Set ${p} priority on`, list, (i) => act(i.id, "edit", { priority: p, depends_on: i.depends_on, conflicts: i.conflicts }));
+    await ctx.bulk(`Set ${p} priority on`, list, (i) => act(i.id, "edit", { priority: p }));
   };
   const filtered = !!(needle || prio || label || status !== "open");
 
@@ -848,11 +924,15 @@ function Backlog({ ctx }: { ctx: Ctx }) {
         {picked.length > 0 && (
           <div className="eng-bulk" role="toolbar" aria-label="Selected items" data-testid="eng-bulk">
             <strong>{picked.length} selected</strong>
-            <button className="btn small primary" disabled={!queueable.length || ctx.busy("bulk")} onClick={() => void bulkQueue()} data-testid="eng-bulk-queue">Queue {queueable.length}</button>
-            <button className="btn small" disabled={!holdable.length || ctx.busy("bulk")} onClick={() => void bulkHold()} data-testid="eng-bulk-hold">Hold {holdable.length}</button>
+            {!!pending.length && <span className="small warn">Waiting for: {pending.map(itemRef).join(", ")}</span>}
+            {readOnly && <span className="small warn">Protected from edits: {protectedItems.map(itemRef).join(", ")}</span>}
+            {queueable.length < picked.length && <span className="small muted">Cannot queue: {picked.filter(i => !queueable.includes(i)).map(itemRef).join(", ")}</span>}
+            {holdable.length < picked.length && <span className="small muted">Cannot hold: {picked.filter(i => !holdable.includes(i)).map(itemRef).join(", ")}</span>}
+            <button className="btn small primary" disabled={!queueable.length || blockedSelection} onClick={() => void bulkQueue()} data-testid="eng-bulk-queue">Queue {queueable.length}</button>
+            <button className="btn small" disabled={!holdable.length || blockedSelection} onClick={() => void bulkHold()} data-testid="eng-bulk-hold">Hold {holdable.length}</button>
             <label className="eng-inline">
               <span>Priority</span>
-              <select value="" disabled={readOnly || ctx.busy("bulk")} onChange={(e) => { if (e.target.value) void bulkPriority(e.target.value as Priority); }} data-testid="eng-bulk-priority">
+              <select value="" disabled={readOnly || blockedSelection} onChange={(e) => { if (e.target.value) void bulkPriority(e.target.value as Priority); }} data-testid="eng-bulk-priority">
                 <option value="">Set…</option>
                 {PRIORITIES.map((p) => <option key={p} value={p}>{p}</option>)}
               </select>
@@ -862,8 +942,8 @@ function Backlog({ ctx }: { ctx: Ctx }) {
         )}
         {!picked.length && shown.length > 0 && <p className="small muted">Select up to 40 items from one repository for AI triage.</p>}
         {picked.length > 0 && (triageProblem ? <p className="small muted">{triageProblem}</p> :
-          <EngineeringTriage key={JSON.stringify(picked.map((i) => [i.id, i.priority, i.depends_on, i.conflicts, ctx.busy(`item:${i.id}`)]))} repoId={picked[0].repo_id} ids={picked.map((i) => i.id)}
-            names={Object.fromEntries(ctx.items.map((i) => [i.id, i.title]))} onRefresh={ctx.reload} />)}
+          <EngineeringTriage key={JSON.stringify([[...selected], needle, status, prio, label])} repoId={picked[0].repo_id} items={picked} disabled={blockedSelection || readOnly}
+            names={Object.fromEntries(ctx.items.map((i) => [i.id, i.title]))} withItems={ctx.withItems} />)}
         {!ctx.items.length ? (
           <Empty title="The backlog is empty">{ctx.state.repos.length ? "Sync a repository to import its open issues, or describe a new task." : "Connect a repository first."}</Empty>
         ) : !shown.length ? <Empty title="Nothing matches these filters" /> : (
@@ -937,19 +1017,19 @@ function reaches(from: string, target: string, items: Item[], seen = new Set<str
 
 /** Remember the saved values at the first edit. A poll can update a clean form but never replaces a draft. */
 function useDraft<T>(saved: T) {
-  const [edit, setEdit] = useState<{ original: string; value: T } | null>(null);
+  const [edit, setEdit] = useState<{ original: T; value: T } | null>(null);
   const sig = JSON.stringify(saved);
   const reset = () => setEdit((current) => current === edit ? null : current);
-  const update = (value: T) => setEdit(JSON.stringify(value) === sig ? null : { original: edit?.original ?? sig, value });
-  const warning = edit && edit.original !== sig && <div className="small warn" role="status">
-    Saved values changed. Your draft is still here. Saving will overwrite the changed values.{" "}
+  const update = (value: T) => setEdit(JSON.stringify(value) === sig ? null : { original: edit?.original ?? saved, value });
+  const warning = edit && JSON.stringify(edit.original) !== sig && <div className="small warn" role="status">
+    Saved values changed. Your draft is still here. Review your changes before saving.{" "}
     <button type="button" className="btn small" onClick={reset}>Reload saved values</button>
   </div>;
-  return [edit?.value ?? saved, update, warning, reset] as const;
+  return [edit?.value ?? saved, update, warning, reset, edit?.original ?? saved] as const;
 }
 
 function Triage({ ctx, item }: { ctx: Ctx; item: Item }) {
-  const [draft, update, warning, reset] = useDraft({ priority: item.priority, deps: item.depends_on, keys: item.conflicts.join(", ") });
+  const [draft, update, warning, reset, original] = useDraft({ priority: item.priority, deps: item.depends_on, keys: item.conflicts.join(", ") });
   const { priority, deps, keys } = draft;
   const [find, setFind] = useState("");
   const peers = ctx.state.items.filter((i) => i.repo_id === item.repo_id && i.id !== item.id).sort(byPriority);
@@ -958,12 +1038,13 @@ function Triage({ ctx, item }: { ctx: Ctx; item: Item }) {
   const tooMany = deps.length > 50 || conflicts.length > 20 || conflicts.some((k) => k.length > 100);
   const cycle = deps.find((d) => reaches(d, item.id, ctx.state.items.map((i) => (i.id === item.id ? { ...i, depends_on: deps } : i))) && d !== item.id);
   const known = [...new Set(ctx.state.items.filter((i) => i.repo_id === item.repo_id).flatMap((i) => i.conflicts))];
-  const dirty = priority !== item.priority || deps.join() !== item.depends_on.join() || conflicts.join() !== item.conflicts.join();
+  const patch = schedulePatch({ priority: original.priority, depends_on: original.deps, conflicts: original.keys ? original.keys.split(", ") : [] }, { priority, depends_on: deps, conflicts });
+  const dirty = Object.keys(patch).length > 0;
   const listId = useId();
   const save = (e: React.FormEvent) => {
     e.preventDefault();
     if (!can(item, "edit") || !dirty || cycle || tooMany) return;
-    void ctx.run(`item:${item.id}`, () => act(item.id, "edit", { priority, depends_on: deps, conflicts }), `Saved triage of ${itemRef(item)}.`).then((ok) => { if (ok) reset(); });
+    void ctx.run(`item:${item.id}`, () => act(item.id, "edit", patch), `Saved triage of ${itemRef(item)}.`).then((ok) => { if (ok) reset(); });
   };
   return (
     <form className="eng-form eng-triage" onSubmit={save} aria-label={`Triage ${itemRef(item)}`} data-testid={`eng-triage-${item.id}`}>
@@ -1386,7 +1467,7 @@ function PrCard({ ctx, item }: { ctx: Ctx; item: Item }) {
         </div>
         <div className="eng-actions">
           <ItemActions ctx={ctx} item={item} actions={["queue", "hold", "retry", "publish", "refresh", "release-launch", "ready", "merge", "abandon"]} />
-          {revisable && <button className="btn small" aria-expanded={revising} onClick={() => { if (!revising && !feedback) setFeedback(item.feedback); setRevising(!revising); }} data-testid={`eng-revise-open-${item.id}`}>Request revision</button>}
+          {revisable && <button className="btn small" disabled={ctx.busy(`item:${item.id}`)} aria-expanded={revising} onClick={() => { if (!revising && !feedback) setFeedback(item.feedback); setRevising(!revising); }} data-testid={`eng-revise-open-${item.id}`}>Request revision</button>}
         </div>
       </div>
       <ItemNotice item={item} repo={repo} />

@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { TOKEN } from "./agentstudio_helpers";
 
 async function engineering(page: Page) {
@@ -13,10 +14,69 @@ async function engineering(page: Page) {
   return response;
 }
 
-test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
-test.afterEach(async ({ page, request }) => {
-  await page.close();
-  await request.post("/e2e/reset-ui-state");
+// Keep layout writes local to this page. All Engineering and Studio routes are real.
+test.beforeEach(async ({ page }) => {
+  const state = {};
+  await page.route("**/api/v1/ui-state**", route => {
+    if (route.request().method() === "PUT") Object.assign(state, route.request().postDataJSON().state);
+    return route.fulfill({ json: { state } });
+  });
+});
+
+test("Engineering provisions a Studio rehearsal, validates dependencies and reports mixed dispatch", async ({ page }) => {
+  await page.goto("/");
+  await page.getByTestId("login-github").click();
+  await expect(page.getByTestId("account-menu")).toBeVisible();
+  const { csrf_token } = await (await page.request.get("/api/v1/bootstrap")).json();
+  const headers = { "X-CSRF-Token": csrf_token, Origin: new URL(page.url()).origin };
+  const post = async (path: string, data: object) => {
+    const r = await page.request.post(`/api/v1${path}`, { headers, data });
+    expect(r.ok(), await r.text()).toBeTruthy();
+    return r.json();
+  };
+  const store = "/studio/stores/default";
+  const api = "/engineering";
+  const path = mkdtempSync(join(tmpdir(), "eng-rehearsal-"));
+  const slug = `e2e-user/${path.split("/").pop()}`;
+  let project = "", rid = "";
+  const items = async () => (await (await page.request.get(`/api/v1${api}`)).json()).items.filter((i: {repo_id: string}) => i.repo_id === rid);
+  try {
+    expect((await post(`${store}/init`, { requestId: randomUUID() })).ready).toBe(true);
+    project = (await post(`${store}/projects`, { name: `Rehearsal ${randomUUID()}`, requestId: randomUUID() })).project;
+    const team = await post(`${api}/teams`, { project_id: project, name: `Team ${randomUUID()}` });
+    expect(team).toMatchObject({ project_id: project, rehearsal: true, provider: "" });
+    const git = (...args: string[]) => execFileSync("git", ["-C", path, ...args]);
+    git("init", "-q", "-b", "main");
+    git("-c", "user.name=Owner", "-c", "user.email=owner@example.org", "commit", "-q", "--allow-empty", "-m", "Initial");
+    // The temporary checkout serves its own main via upload-pack. No ssh client or network.
+    git("config", "core.sshCommand", "sh -c 'exec git upload-pack .'");
+    git("config", "ssh.variant", "simple");
+    git("remote", "add", "origin", `git@github.com:${slug}.git`);
+    rid = (await post(`${api}/repos`, { slug, path, base: "main" })).id;
+    const repo = `${api}/repos/${rid}`;
+    await post(repo, { project_id: project, team_id: team.team_id, max_attempts: 1, paused: true });
+    const a = await post(`${repo}/tasks`, { title: "Rehearse", queue: true });
+    const b = await post(`${repo}/tasks`, { title: "Wait for rehearsal", queue: false });
+    await post(`${api}/items/${b.id}/edit`, { depends_on: [a.id], conflicts: ["schema"] });
+    expect(await post(`${api}/items/${b.id}/edit`, { priority: "high" })).toMatchObject({ depends_on: [a.id], conflicts: ["schema"] });
+    const cycle = await page.request.post(`/api/v1${api}/items/${a.id}/edit`, { headers, data: { depends_on: [b.id] } });
+    expect(cycle.status()).toBe(409);
+    expect((await cycle.json()).error.code).toBe("DEPENDENCY_CYCLE");
+    await post(repo, { paused: false });
+    await expect.poll(async () => (await items()).find((i: {id: string}) => i.id === a.id), { timeout: 65000 }).toMatchObject({ attempt: 1, status: "failed" });
+    await post(repo, { paused: true });
+    expect(await post(`${repo}/dispatch`, { ids: [a.id, b.id] })).toMatchObject({ queued: [b.id], skipped: [{ id: a.id, code: "ATTEMPTS_EXHAUSTED" }] });
+  } finally {
+    try {
+      if (rid) {
+        await expect.poll(async () => (await items()).some((i: {status: string}) => i.status === "running"), { timeout: 15000 }).toBe(false);
+        expect((await page.request.delete(`/api/v1${api}/repos/${rid}`, { headers })).ok()).toBeTruthy();
+      }
+    } finally {
+      rmSync(path, { recursive: true, force: true });
+      if (project) await post(`${store}/projects/${project}/remove`, { confirm: project });
+    }
+  }
 });
 
 test("Engineering denies an access-token session and explains owner sign-in", async ({ page }) => {

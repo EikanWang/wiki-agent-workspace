@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, post } from "./api";
 import { confirmAction } from "./components/Confirm";
+import { act, can, type Item, schedulePatch } from "./components/engineeringApi";
 
 /** One suggestion of the agent for a backlog item; nothing changes until the owner applies it. */
 export interface TriageSuggestion {
@@ -14,7 +15,8 @@ export interface TriageSuggestion {
   reason: string;
 }
 
-type RowState = "applying" | "applied" | "dismissed" | { error: string };
+type RowState = "applying" | "applied" | "dismissed" | "stale" | { error: string };
+export type WithItems = (ids: string[], work: (get: (id: string) => Item | undefined, write: (id: string, fn: () => Promise<Item>) => Promise<Item>) => Promise<void>) => Promise<boolean>;
 
 /**
  * AI triage of the selected backlog items: asks the configured agent (read-only) for priority, dependency, conflict
@@ -23,7 +25,10 @@ type RowState = "applying" | "applied" | "dismissed" | { error: string };
  * current dependencies and conflict keys and only adds to them. A duplicate is only shown: it never closes an item.
  * `names` (item ID → issue title) shows titles instead of IDs where it has them.
  */
-export function EngineeringTriage({ repoId, ids, onRefresh, names }: { repoId: string; ids: string[]; onRefresh: () => void; names?: Record<string, string> }) {
+export function EngineeringTriage({ repoId, items, withItems, disabled, names }: { repoId: string; items: Item[]; withItems: WithItems; disabled: boolean; names?: Record<string, string> }) {
+  const ids = items.map(i => i.id);
+  const [original, setOriginal] = useState(new Map<string, Item>());
+  const [progress, setProgress] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [suggestions, setSuggestions] = useState<TriageSuggestion[] | null>(null);
@@ -33,13 +38,13 @@ export function EngineeringTriage({ repoId, ids, onRefresh, names }: { repoId: s
   // a new repository (or a cleared list) starts a new generation: answers of an older one are dropped
   const gen = useRef(0);
   const inFlight = useRef(false); // (a second click before the next render sees the lock)
-  const locked = busy || applying;
+  const locked = busy || applying || disabled;
 
   useEffect(() => {
     gen.current += 1;
     inFlight.current = false;
     setSuggestions(null); setRows({}); setErr(null); setBusy(false); setApplying(false);
-    return () => { gen.current += 1; }; // stop a batch if the selected items or their saved scheduling fields change
+    return () => { gen.current += 1; };
   }, [repoId]);
 
   const name = (id: string) => names?.[id] || id;
@@ -66,6 +71,8 @@ export function EngineeringTriage({ repoId, ids, onRefresh, names }: { repoId: s
     try {
       const r = await post<{ suggestions: TriageSuggestion[] }>(`/engineering/repos/${encodeURIComponent(repoId)}/triage`, { ids: asking });
       if (g !== gen.current) return;
+      setOriginal(new Map(items.map(i => [i.id, i])));
+      setProgress("");
       setSuggestions(r.suggestions ?? []);
       setAsked(asking);
       setRows({});
@@ -76,17 +83,18 @@ export function EngineeringTriage({ repoId, ids, onRefresh, names }: { repoId: s
     }
   };
 
-  const applyOne = async (s: TriageSuggestion, g: number) => {
-    setRows((r) => ({ ...r, [s.id]: "applying" }));
-    try {
-      await post(`/engineering/items/${encodeURIComponent(s.id)}/edit`, { priority: s.priority, depends_on: s.depends_on, conflicts: s.conflicts });
-      if (g === gen.current) setRows((r) => ({ ...r, [s.id]: "applied" }));
-      return true;
-    } catch (e) {
-      if (g === gen.current) setRows((r) => ({ ...r, [s.id]: { error: (e as ApiError).message } }));
-      return false;
-    }
+  const changed = (id: string, current?: Item) => {
+    const before = original.get(id);
+    return !before || !current || !!Object.keys(schedulePatch(before, current)).length;
   };
+  // A poll may see our own in-flight edit. Only invalidate untouched rows.
+  useEffect(() => {
+    if (!suggestions) return;
+    setRows(previous => {
+      const stale = suggestions.filter(s => (!previous[s.id] || typeof previous[s.id] === "object") && changed(s.id, items.find(i => i.id === s.id)));
+      return stale.length ? { ...previous, ...Object.fromEntries(stale.map(s => [s.id, "stale"])) } : previous;
+    });
+  }, [items, suggestions, original]);
 
   /** Applies the given suggestions one after another; every control stays locked until the last one is done. */
   const apply = async (batch: TriageSuggestion[]) => {
@@ -94,16 +102,28 @@ export function EngineeringTriage({ repoId, ids, onRefresh, names }: { repoId: s
     const g = gen.current;
     inFlight.current = true;
     setApplying(true);
-    let any = false;
+    let count = 0;
+    setProgress("");
     try {
-      for (const s of batch) {
-        if (g !== gen.current) break;
-        any = (await applyOne(s, g)) || any;
-      }
+      await withItems(batch.map(s => s.id), async (get, write) => {
+        for (const s of batch) {
+          if (g !== gen.current) break;
+          const now = get(s.id);
+          const mark = (state: RowState) => setRows(r => ({ ...r, [s.id]: state }));
+          if (!now || changed(s.id, now) || !can(now, "edit")) { mark("stale"); continue; }
+          mark("applying");
+          try {
+            const patch = schedulePatch(now, s);
+            if (Object.keys(patch).length) await write(s.id, () => act(s.id, "edit", patch));
+            mark("applied");
+            count++;
+          } catch (e) { mark({ error: (e as ApiError).message }); }
+        }
+      });
+      if (count < batch.length) setProgress(`Applied ${count} of ${batch.length}. Review the remaining suggestions.`);
     } finally {
       if (g === gen.current) { inFlight.current = false; setApplying(false); }
     }
-    if (any) onRefresh();
   };
 
   const pending = (suggestions ?? []).filter((s) => rows[s.id] === undefined || typeof rows[s.id] === "object");
@@ -123,6 +143,7 @@ export function EngineeringTriage({ repoId, ids, onRefresh, names }: { repoId: s
         <span className="spacer" />
       </div>
       {err && <div className="error-text" role="alert" data-testid="triage-error">{err}</div>}
+      {suggestions && progress && <div role="status">{progress}</div>}
       {suggestions && !suggestions.length && <div className="muted small" data-testid="triage-empty">The agent made no usable suggestion.</div>}
       {suggestions && suggestions.length > 0 && (
         <ul className="triage-list" data-testid="triage-list">
@@ -138,7 +159,7 @@ export function EngineeringTriage({ repoId, ids, onRefresh, names }: { repoId: s
                   {s.category && <span className="chip">{s.category}</span>}
                   {s.complexity && <span className="chip">{s.complexity}</span>}
                   <span className="spacer" />
-                  {st === "applied" ? <span className="muted small">Applied</span> : (
+                  {st === "stale" ? <span className="small warn">Item changed. Review its current schedule.</span> : st === "applied" ? <span className="muted small">Applied</span> : (
                     <>
                       <button className="btn" disabled={locked} data-testid="triage-apply"
                         onClick={() => apply([s])}>{st === "applying" ? "Applying…" : "Apply"}</button>

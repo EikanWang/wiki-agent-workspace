@@ -170,6 +170,12 @@ export const createTeam = (body: { project_id: string; name?: string; provider?:
 export const act = (id: string, action: Action, body: Record<string, unknown> = {}) =>
   api<Item>("POST", `/engineering/items/${encodeURIComponent(id)}/${action}`, action === "release-launch" ? undefined : body);
 
+type Schedule = Pick<Item, "priority" | "depends_on" | "conflicts">;
+export function schedulePatch(before: Schedule, after: Schedule) {
+  return Object.fromEntries((["priority", "depends_on", "conflicts"] as const)
+    .filter(k => JSON.stringify(before[k]) !== JSON.stringify(after[k])).map(k => [k, after[k]]));
+}
+
 /** Item counts and rates, independent of usage metering. */
 export function stats(items: Item[]) {
   const count = (s: Status) => items.filter((i) => i.status === s).length;
