@@ -618,3 +618,50 @@ async def test_a_queued_turn_whose_attachments_are_gone_fails_instead_of_running
                                   context={"attachments": [str(here), str(tmp_path / "gone.png")]}, agent_message_id=None)
     ev = await api.wait_job(job)
     assert ev[-1]["type"] == "failed" and "ATTACHMENT_MISSING" in json.dumps(ev[-1]) and "gone.png" in json.dumps(ev[-1]), ev[-1]
+
+
+async def test_deleting_a_conversation_removes_its_and_its_side_questions_stored_inputs(running_app):
+    h = await running_app()
+    api = h.api
+    chat = (await api.post("/api/v1/chats", json={"title": "Inputs go"})).json()
+    cd = (await api.get(f"/api/v1/documents/open?path={chat['path']}")).json()
+    main = await ask(api, cd, question="main", items=[doc("m"), pic(PNG, "image/png")])
+    await api.wait_job(main["job_id"])
+    side = await ask(api, cd, question="side", quote="main", side_of=main["thread_id"], items=[doc("s")])
+    await api.wait_job(side["job_id"])
+    other = await ask(api, cd, question="other", items=[doc("o")])
+    await api.wait_job(other["job_id"])
+    folder = lambda tid: Path(h.ctx.documents.snapshots_dir) / "attachments" / tid  # noqa: E731
+    assert all(any(folder(x["thread_id"]).iterdir()) for x in (main, side, other))
+    # refused while the agent works in it: nothing removed
+    with h.ctx.db.write() as s:
+        s.get(Job, main["job_id"]).status = "running"
+    assert (await api.delete(f"/api/v1/conversations/{main['thread_id']}")).status_code == 409
+    assert folder(main["thread_id"]).is_dir() and folder(side["thread_id"]).is_dir()
+    with h.ctx.db.write() as s:
+        s.get(Job, main["job_id"]).status = "completed"
+    r = await api.delete(f"/api/v1/conversations/{main['thread_id']}")
+    assert r.status_code == 200 and set(r.json()["deleted"]) == {main["thread_id"], side["thread_id"]}, r.text
+    assert not folder(main["thread_id"]).exists() and not folder(side["thread_id"]).exists()
+    assert folder(other["thread_id"]).is_dir()  # (another conversation of the same chat keeps its own)
+
+
+async def test_purging_a_development_workspace_removes_its_discussions_stored_inputs(running_app, tmp_path, workspace, fake_env):
+    from test_development import dev_settings, make_source, new_branch_ws
+
+    from backend.app.models import DevWorkspace, Thread
+
+    h = await running_app(dev_settings.__wrapped__(tmp_path, workspace))
+    api = h.api
+    src, _ = make_source(tmp_path)
+    d = await new_branch_ws(api, src, None)
+    r = await api.post(f"/api/v1/dev/workspaces/{d['id']}/ask", json={"text": "look", "kind": "ask", "items": [doc("note"), pic(PNG, "image/png")]})
+    assert r.status_code == 201, r.text
+    await api.wait_job(r.json()["job_id"])
+    with h.ctx.db.read() as s:
+        doc_id = s.get(DevWorkspace, d["id"]).document_id
+        tids = [t.id for t in s.query(Thread).filter_by(document_id=doc_id)]
+    folders = [p for p in h.ctx.settings.state_dir.rglob("attachments/*") if p.name in tids]
+    assert folders and all(any(p.iterdir()) for p in folders)
+    assert (await api.delete(f"/api/v1/dev/workspaces/{d['id']}", params={"purge": "true"})).status_code == 200
+    assert [p for p in folders if p.exists()] == []

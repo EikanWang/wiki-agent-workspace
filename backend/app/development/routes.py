@@ -357,6 +357,8 @@ async def purge_dev(ctx: AppContext, dev_id: str) -> dict[str, Any]:
                 s.delete(doc)
     rt = ctx.workspaces.runtimes.get(doc_ws) if doc_ws and ctx.workspaces is not None else None
     snap_root = rt.docs.snapshots_dir if rt else ctx.settings.state_dir / "snapshots"
+    for tid in tids:  # its discussions' inputs and pasted pictures (once they are gone)
+        shutil.rmtree(snap_root / "attachments" / tid, ignore_errors=True)
     if doc_id:
         shutil.rmtree(snap_root / doc_id, ignore_errors=True)  # its versions
         stub = dev_snapshot_path(snap_root, dev_doc_path(dev_id))

@@ -388,7 +388,7 @@ def delete_conversation(thread_id: str, request: Request, ctx: AppContext = Depe
     from .chats import is_chat_path
     from .models import AnchorHistory, Document, Job, Message, MessageRendering, ReviewComment, Thread
 
-    t, doc, _ = _visible(ctx, request, thread_id)
+    t, doc, about = _visible(ctx, request, thread_id)
     with ctx.db.write() as s:
         threads = s.query(Thread).filter(Thread.document_id == doc.id).all()
         sides = [x.id for x in threads if _is_side(x) == (True, thread_id)]
@@ -412,6 +412,12 @@ def delete_conversation(thread_id: str, request: Request, ctx: AppContext = Depe
             d = s.get(Document, doc.id)
             if d is not None:
                 d.hidden = True
+    import shutil
+
+    from .annotations import attachments_dir
+
+    for x in ids:  # their messages' inputs and pasted pictures, the images they were about (once they are gone)
+        shutil.rmtree(attachments_dir(Path(about["snapshots"]), x), ignore_errors=True)
     marks = labels(ctx)
     if any(marks.pop(x, None) is not None for x in ids):
         kv_put(ctx, LABELS_KEY, marks)
