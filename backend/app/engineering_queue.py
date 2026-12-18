@@ -65,6 +65,7 @@ MAX_ATTEMPTS = 20
 MAX_KEYS = 20
 PASS_LIMIT = 16
 READ_TIMEOUT = 60
+SYNC_TIMEOUT = 300.0  # reading every open issue of a repository (many pages on a large one)
 ACTIONS = ('queue', 'hold', 'retry', 'publish', 'refresh', 'merge', 'revise', 'edit', 'ready', 'abandon', 'release-launch')
 
 
@@ -711,11 +712,11 @@ async def sync_repo(app: Any, rid: str) -> dict[str, Any]:
         with ctx.db.read() as s:
             repo = repo_dict(_repo(s, rid))
         try:
-            issues = await _call(adapter("github").sync_issues(repo), READ_TIMEOUT)
+            issues = await _call(adapter("github").sync_issues(repo), SYNC_TIMEOUT)
             if not isinstance(issues, list):
                 raise ValueError("the GitHub adapter did not return a list of issues")
         except Exception as exc:  # noqa: BLE001
-            msg = f"Sync failed: {_err(exc)}"
+            msg = f"Sync failed: {f'timed out after {SYNC_TIMEOUT:g} s' if isinstance(exc, asyncio.TimeoutError) else _err(exc)}"
             with ctx.db.write() as s:
                 r = s.get(Repo, rid)
                 if r is not None:

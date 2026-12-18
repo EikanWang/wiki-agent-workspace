@@ -41,6 +41,7 @@ from .errors import ApiError
 MARKER = "<!-- waw-engineering-item: {id} -->"
 PER_PAGE = 100  # REST page size
 GQL_PAGE = 100  # GraphQL connection page size
+ISSUE_PAGE = 50  # issues per GraphQL page of a sync (each carries its first 100 comments)
 MAX_PAGES = 1000  # a guard against a runaway loop, not a truncation: exceeding it raises
 MAX_BODY = 60000  # GitHub's limit for a PR body is 65536 characters
 GIT_TIMEOUT = 300
@@ -101,6 +102,21 @@ query EngineeringComments($owner: String!, $name: String!, $number: Int!, $n: In
       conn: comments(first: $n, after: $after) {
         pageInfo { hasNextPage endCursor }
         nodes { id author { __typename login } body createdAt }
+      }
+    }
+  }
+}
+"""
+
+ISSUES_QUERY = """
+query EngineeringIssues($owner: String!, $name: String!, $n: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    conn: issues(states: OPEN, first: $n, after: $after, orderBy: {field: CREATED_AT, direction: ASC}) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number title body url
+        labels(first: 100) { totalCount nodes { name } }
+        comments(first: 100) { totalCount nodes { author { login } body createdAt } }
       }
     }
   }
@@ -339,14 +355,15 @@ async def _graphql(query: str, **variables: Any) -> dict[str, Any]:
     return _field(data, 'data', dict)
 
 
-async def _connection(query: str, pick: Callable[[dict[str, Any]], dict[str, Any] | None], **variables: Any) -> list[dict[str, Any]]:
+async def _connection(query: str, pick: Callable[[dict[str, Any]], dict[str, Any] | None], *, size: int = 0,
+                      **variables: Any) -> list[dict[str, Any]]:
     """Every node of a GraphQL connection, page by page; a missing connection or cursor fails."""
     out: list[dict[str, Any]] = []
     after = None
     cursors = set()
     for _ in range(MAX_PAGES):
         try:
-            conn = pick(await _graphql(query, **variables, n=GQL_PAGE, after=after))
+            conn = pick(await _graphql(query, **variables, n=size or GQL_PAGE, after=after))
             if conn is None and after is None and query == CHECKS_QUERY:
                 return []  # only an initial null rollup means no checks
             nodes, info = conn['nodes'], conn['pageInfo']
@@ -364,7 +381,7 @@ async def _connection(query: str, pick: Callable[[dict[str, Any]], dict[str, Any
             raise _bad('page cursor')
         cursors.add(cursor)
         after = cursor
-    raise EngineeringGitHubError("ENG_GH_TOO_MANY", "a pull request connection has too many entries", status=502)
+    raise EngineeringGitHubError("ENG_GH_TOO_MANY", "a GitHub list has too many entries", status=502)
 
 
 def _url_slug(url: str, host: str) -> str | None:
@@ -463,22 +480,39 @@ def _labels(i: dict[str, Any]) -> list[str]:
     return [lb if isinstance(lb, str) and lb else _field(lb, 'name') for lb in _field(i, 'labels', list)]
 
 
+def _gql_comment(c: dict[str, Any]) -> dict[str, Any]:
+    author = _field(c, 'author', dict, nullable=True)
+    return {'user': None if author is None else {'login': _field(author, 'login')},
+            'body': _field(c, 'body'), 'created_at': _field(c, 'createdAt')}
+
+
 async def sync_issues(repo: dict[str, Any]) -> list[dict[str, Any]]:
-    """All open issues of the repository (not pull requests), oldest first, comments appended to the body."""
+    """All open issues of the repository (not pull requests), oldest first, comments appended to the body.
+
+    One GraphQL page brings ISSUE_PAGE issues with their labels and first 100 comments, so a repository with many
+    issues costs a few requests instead of one per commented issue; only longer discussions are read separately."""
     r = _repo(repo)
+    owner, name = r['slug'].split('/')
     seen: dict[int, dict[str, Any]] = {}
-    for i in await _pages(f"repos/{r['slug']}/issues?state=open&sort=created&direction=asc"):
-        if 'pull_request' in i:
-            continue
+    for i in await _connection(ISSUES_QUERY, lambda d: d['repository']['conn'], size=ISSUE_PAGE, owner=owner, name=name):
         seen.setdefault(_field(i, 'number', int), i)  # an issue may move between pages
     out = []
     for n, i in seen.items():
         body = _field(i, 'body', nullable=True)
         body = '' if body is None else body.strip()
-        if _field(i, 'comments', int):
-            comments = await _pages(f"repos/{r['slug']}/issues/{n}/comments")
-            body = "\n\n---\n\n".join([body, *(_format_comment(c) for c in comments)]).strip()
-        out.append({'number': n, 'title': _field(i, 'title'), 'body': body, 'labels': _labels(i), 'url': _field(i, 'html_url')})
+        labels, comments = _field(i, 'labels', dict), _field(i, 'comments', dict)
+        label_nodes, comment_nodes = _field(labels, 'nodes', list), _field(comments, 'nodes', list)
+        if _field(labels, 'totalCount', int) > len(label_nodes):
+            raise _bad('label list')
+        total = _field(comments, 'totalCount', int)
+        if total > len(comment_nodes):
+            rows = await _pages(f"repos/{r['slug']}/issues/{n}/comments")
+        else:
+            rows = [_gql_comment(c) for c in comment_nodes]
+        if rows:
+            body = "\n\n---\n\n".join([body, *(_format_comment(c) for c in rows)]).strip()
+        out.append({'number': n, 'title': _field(i, 'title'), 'body': body,
+                    'labels': [_field(lb, 'name') for lb in label_nodes], 'url': _field(i, 'url')})
     return out
 
 

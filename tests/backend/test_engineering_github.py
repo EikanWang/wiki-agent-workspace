@@ -144,11 +144,12 @@ def _review(state: str, oid: str, login: str = "rev", body: str = "") -> dict:
 # ---------------------------------------------------------------------- issues
 
 async def test_sync_issues_reads_every_page_skips_prs_and_appends_comments(world, monkeypatch):
-    monkeypatch.setattr(eg, "PER_PAGE", 2)
+    monkeypatch.setattr(eg, "ISSUE_PAGE", 2)
     issues = [_issue(n) for n in range(1, 6)] + [_issue(6, pull_request={"url": "x"}), _issue(7, state="closed")]
     issues[2] = _issue(3, comments=3, labels=[{"name": "bug"}, {"name": "ui"}], body=None)
     comments = {"3": [{"user": {"login": f"u{i}"}, "body": f"comment {i}", "created_at": f"2026-01-0{i}T00:00:00Z"}
                       for i in range(1, 4)]}
+    comments["3"][1]["user"] = None
     world.update(lambda st: st.update(issues=issues, comments=comments))
 
     out = await eg.sync_issues(world.repo)
@@ -156,9 +157,27 @@ async def test_sync_issues_reads_every_page_skips_prs_and_appends_comments(world
     assert [i["number"] for i in out] == [1, 2, 3, 4, 5]
     three = out[2]
     assert three["labels"] == ["bug", "ui"] and three["url"].endswith("/issues/3") and three["title"] == "Issue 3"
-    assert [f"comment {i}" in three["body"] for i in (1, 2, 3)] == [True] * 3 and "@u3" in three["body"]
+    assert [f"comment {i}" in three["body"] for i in (1, 2, 3)] == [True] * 3 and "@u3" in three["body"] and "@ghost" in three["body"]
+    assert three["body"].startswith("---\n\n**Comment by @u1** (2026-01-01T00:00:00Z):\n\ncomment 1\n\n---\n\n")
     assert out[0] == {"number": 1, "title": "Issue 1", "body": "body 1", "labels": ["bug"], "url": issues[0]["html_url"]}
-    assert len(world.calls("api", "-i", "repos/acme/widgets/issues/3/comments?per_page=2&page=2")) == 1
+    calls = [c for c in world.calls("api", "-i") if c[2] != "rate_limit"]  # (the limiter's own refreshes)
+    assert len(calls) == 3 and all(c[2] == "graphql" for c in calls)  # 5 open issues at 2 a page, comments included
+
+
+async def test_sync_issues_of_a_large_repository_costs_a_request_per_page(world, monkeypatch):
+    monkeypatch.setattr(eg, "PER_PAGE", 50)
+    issues = [_issue(n, comments=1) for n in range(1, 121)] + [_issue(121, comments=105)]
+    comments = {str(n): [{"user": {"login": "u"}, "body": f"on {n}", "created_at": "2026-01-01T00:00:00Z"}] for n in range(1, 121)}
+    comments["121"] = [{"user": {"login": "u"}, "body": f"long {i}", "created_at": "2026-01-01T00:00:00Z"} for i in range(105)]
+    world.update(lambda st: st.update(issues=issues, comments=comments))
+
+    out = await eg.sync_issues(world.repo)
+
+    assert [i["number"] for i in out] == list(range(1, 122))
+    assert all(out[n - 1]["body"].endswith(f"on {n}") for n in range(1, 121))
+    assert all(f"long {i}\n" in out[-1]["body"] + "\n" for i in range(105))
+    # 3 pages of 50 issues, then the one discussion longer than a page inlines: 3 REST pages of its comments
+    assert [c[2] == "graphql" for c in world.calls("api", "-i") if c[2] != "rate_limit"] == [True] * 3 + [False] * 3
 
 
 async def test_eligible_checks_the_issue_is_still_open_here_and_passes_the_filters(world):

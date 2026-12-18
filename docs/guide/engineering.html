@@ -26,7 +26,9 @@ regression test, implement the fix and independently verify the commit. Inspect 
 publishing a draft pull request.</p>
 </blockquote>
 <p id="topic-14"><strong>Connect and plan.</strong> In <strong>Repositories</strong>, enter the GitHub name (<code>owner/repository</code>), absolute path to
-an existing local checkout and base branch. Sync issues, then open <strong>Backlog</strong>. You can also create a
+an existing local checkout and base branch. Sync issues, then open <strong>Backlog</strong>. A sync reads every open
+issue with its comments, 50 issues per GitHub request, and gives up after 5 minutes. A large repository
+can take a minute or more. You can also create a
 local task with a title and description. Include reproduction steps, the expected outcome and any
 required test commands. Avoid putting secrets in the task or repository settings.</p>
 <p id="topic-17"><strong>Suggest triage.</strong> Select up to 40 related items in one repository. Review the confirmation before

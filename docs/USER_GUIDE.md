@@ -897,7 +897,9 @@ checkout, see [ENGINEERING_GITHUB.md](ENGINEERING_GITHUB.md) first.
 > publishing a draft pull request.
 
 **Connect and plan.** In **Repositories**, enter the GitHub name (`owner/repository`), absolute path to
-an existing local checkout and base branch. Sync issues, then open **Backlog**. You can also create a
+an existing local checkout and base branch. Sync issues, then open **Backlog**. A sync reads every open
+issue with its comments, 50 issues per GitHub request, and gives up after 5 minutes. A large repository
+can take a minute or more. You can also create a
 local task with a title and description. Include reproduction steps, the expected outcome and any
 required test commands. Avoid putting secrets in the task or repository settings.
 

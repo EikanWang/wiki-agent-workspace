@@ -76,6 +76,18 @@ def graphql(st, v, q):
             return {"repository": {"object": {"statusCheckRollup": None}}}
         p = hits[0]
         return {"repository": {"object": {"statusCheckRollup": {"state": rollup_state(p), "conn": page(p["checks"], v)}}}}
+    if op == "EngineeringIssues":
+        nodes = []
+        for i in st["issues"]:
+            if i.get("state", "open") != "open" or "pull_request" in i:
+                continue
+            comments = [{"author": c["user"], "body": c["body"], "createdAt": c["created_at"]}
+                        for c in st["comments"].get(str(i["number"]), [])]
+            labels = [{"name": lb} if isinstance(lb, str) else lb for lb in i["labels"]]
+            nodes.append({"number": i["number"], "title": i["title"], "body": i["body"], "url": i["html_url"],
+                          "labels": {"totalCount": len(labels), "nodes": labels[:100]},
+                          "comments": {"totalCount": len(comments), "nodes": comments[:100]}})
+        return {"repository": {"conn": page(nodes, v)}}
     hit = [p for p in st["prs"] if p["number"] == v["number"]]
     if not hit:
         return {"repository": {"pullRequest": None}}
