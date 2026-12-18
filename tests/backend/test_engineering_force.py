@@ -3,6 +3,7 @@ and workflow engine, real Git worktrees; only each worker's reply is scripted (i
 import asyncio
 import os
 import shlex
+import shutil
 import signal
 import subprocess
 import threading
@@ -405,6 +406,68 @@ async def test_repository_settings_cannot_hide_qa_edits(env, monkeypatch, tmp_pa
     await ef.launch(app.app, repo, item())
     res = await until_done(app, repo, item())
     assert res['status'] == 'failed' and 'uncommitted changes' in res['detail'], res
+
+
+async def test_task_force_git_and_setup_ignore_replacements(env, monkeypatch, tmp_path):
+    app, repo, _ = env
+    real = shutil.which('git')
+    # Only the test's simulated users bypass the wrapper.
+    monkeypatch.setitem(git.__globals__, 'GIT', [real, *GIT[1:]])
+    log = tmp_path / 'calls'
+    wrapper = tmp_path / 'git'
+    wrapper.write_text(f'''#!/bin/sh
+echo "${{GIT_NO_REPLACE_OBJECTS:-missing}} $*" >> {shlex.quote(str(log))}
+exec {shlex.quote(real)} "$@"
+''')
+    wrapper.chmod(0o755)
+    monkeypatch.delenv('GIT_NO_REPLACE_OBJECTS', raising=False)
+    monkeypatch.setenv('PATH', f"{tmp_path}:{os.environ['PATH']}")
+    repo['setup'] = 'git rev-parse HEAD && ' + repo['setup']
+
+    def engineer(ws, n, a):
+        reply = good_engineer(ws, n, a)
+        git(ws, 'replace', 'HEAD', 'main')
+        assert not git(ws, 'ls-tree', 'HEAD', 'fix1.txt')
+        return reply
+
+    def qa(ws, n, a):
+        assert (ws / 'fix1.txt').read_text() == 'fixed\n'
+        return good_qa(ws, n, a)
+
+    Workers(monkeypatch, engineer, qa)
+    await ef.launch(app.app, repo, item())
+    res = await until_done(app, repo, item())
+    assert res['status'] == 'verified', res
+    calls = log.read_text().splitlines()
+    assert calls.count('1 rev-parse HEAD') >= 2
+    assert any('ls-files' in c for c in calls) and any('worktree add' in c for c in calls)
+    assert all(c.startswith('1 ') for c in calls), calls
+
+
+@pytest.mark.parametrize('late', [False, True])
+async def test_legacy_grafts_refused_in_linked_worktree(env, monkeypatch, tmp_path, late):
+    app, repo, _ = env
+    source = Path(repo['path'])
+    linked = tmp_path / 'linked'
+    git(source, 'worktree', 'add', '--detach', str(linked))
+    repo['path'] = str(linked)
+    grafts = source / '.git/info/grafts'
+    line = git(source, 'rev-parse', 'HEAD') + '\n'
+    if not late:
+        grafts.write_text(line)
+        with pytest.raises(ApiError, match='legacy Git grafts'):
+            await ef.launch(app.app, repo, item())
+        return
+
+    def qa(ws, n, a):
+        report = good_qa(ws, n, a)
+        grafts.write_text(line)
+        return report
+
+    Workers(monkeypatch, good_engineer, qa)
+    await ef.launch(app.app, repo, item())
+    res = await until_done(app, repo, item())
+    assert res['status'] == 'failed' and 'legacy Git grafts' in res['detail'], res
 
 
 async def test_configured_state_symlink_works(env, monkeypatch, tmp_path):

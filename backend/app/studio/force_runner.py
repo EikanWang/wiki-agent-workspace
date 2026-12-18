@@ -71,16 +71,34 @@ def _work_prompt(m: dict[str, Any], task: dict[str, Any], attempt: dict[str, Any
 
 
 # ---------------------------------------------------------------------------------------------------- workspaces
+def git_env(*, setup=False):
+    env = {**os.environ, 'GIT_NO_REPLACE_OBJECTS': '1', 'GIT_TERMINAL_PROMPT': '0'}
+    if not setup:
+        env['LC_ALL'] = 'C'
+    return env
+
+
+def run_git(args, cwd, timeout=GIT_TIMEOUT):
+    return subprocess.run(['git', *args], cwd=cwd, capture_output=True, text=True, errors='replace',
+                          stdin=subprocess.DEVNULL, timeout=timeout, env=git_env())
+
+
 def _git(args: list[str], cwd: str | Path | None = None) -> str:
     try:
-        p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=GIT_TIMEOUT,
-                           env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"})
+        p = run_git(args, cwd)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise rejected(f"git {args[0]} failed: {exc}", "workspace_failed", location="workspace") from None
     if p.returncode != 0:
         raise rejected(f"git {args[0]} failed: {(p.stderr or p.stdout).strip()[-400:]}", "workspace_failed",
                        location="workspace")
     return p.stdout.strip()
+
+
+def reject_grafts(path: Path) -> None:
+    grafts = path / _git(['rev-parse', '--git-path', 'info/grafts'], path)
+    if grafts.exists() or grafts.is_symlink():
+        raise rejected('Checkout contains legacy Git grafts; remove info/grafts or use a clean checkout.',
+                       'workspace_failed', location='workspace')
 
 
 def _checkout(repo: Any) -> Path:
@@ -96,6 +114,7 @@ def _checkout(repo: Any) -> Path:
         raise rejected(f"{repo} is not a Git checkout", "workspace_repo", location="repo") from None
     if top != path.resolve():
         raise rejected(f"{repo} is inside the checkout {top}: name its top folder", "workspace_repo", location="repo")
+    reject_grafts(top)
     return top
 
 
@@ -123,8 +142,8 @@ def _verify(repo: Path, path: Path, branch: str, commit: str | None = None) -> N
     if not ours:
         raise rejected(f"{path} exists and is not a worktree of {repo}", "workspace_failed", location="workspace")
     try:
-        head = subprocess.run(["git", "symbolic-ref", "-q", "HEAD"], cwd=path, capture_output=True, text=True,
-                              timeout=GIT_TIMEOUT).stdout.strip()
+        reject_grafts(path)
+        head = run_git(['symbolic-ref', '-q', 'HEAD'], path).stdout.strip()
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise rejected(f"git symbolic-ref failed: {exc}", "workspace_failed", location="workspace") from None
     if head != f"refs/heads/{branch}":
@@ -144,8 +163,7 @@ def _worktree(repo: Path, path: Path, branch: str, commit: str | None = None) ->
             return
         path.parent.mkdir(parents=True, exist_ok=True)
         _git(["check-ref-format", "--branch", branch], repo)
-        exists = subprocess.run(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], cwd=repo,
-                                capture_output=True, timeout=GIT_TIMEOUT).returncode == 0
+        exists = run_git(['show-ref', '--verify', '--quiet', f'refs/heads/{branch}'], repo).returncode == 0
         if exists:
             _check_base(repo, commit, f"refs/heads/{branch}")
             _git(["worktree", "add", str(path), branch], repo)
@@ -234,6 +252,8 @@ def check_engineering_dispatch(h, root):
         return
     try:
         m, task, attempt = h.session.read(force_runtime._current, *row[1:])
+        if task and task['id'] == 'implement':
+            reject_grafts(Path(row[0]))
         if task and task['id'] == 'verify':
             from ..engineering_force import validate_qa
             observed = validate_qa(m, Path(row[0]), attempt)

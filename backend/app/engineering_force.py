@@ -187,8 +187,7 @@ async def teams(app: Any) -> list[dict[str, Any]]:
 # ====================================================================== git
 def _git(cwd: Path | str, *args: str, check: bool = True) -> subprocess.CompletedProcess:
     try:
-        p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, errors='replace', timeout=GIT_TIMEOUT,
-                           stdin=subprocess.DEVNULL, env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"})
+        p = force_runner.run_git(args, cwd, GIT_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ApiError(409, "engineering_git", f"git {args[0]} failed in {cwd}: {exc}") from None
     if check and p.returncode != 0:
@@ -251,12 +250,10 @@ sys.exit(rc)
 
 def _stream(ws, args, timeout, *, role=None, cancelled=None, index_flags=False):
     """Bound memory while draining the pipe. Keep status whole or refuse it; keep only setup's tail."""
-    env = {**os.environ, 'GIT_TERMINAL_PROMPT': '0'}
+    env = force_runner.git_env(setup=bool(role))
     if role:
         env['WAW_ENGINEERING_ROLE'] = role
         args = [sys.executable, '-I', '-S', '-c', _SUPERVISE, *args]
-    else:
-        env['LC_ALL'] = 'C'
     buf, err = bytearray(), bytearray()
     deadline = time.monotonic() + timeout
     drain_deadline = None
@@ -673,6 +670,7 @@ def _prepare_engineer(ctx: Any, h: Any, project: str, mid: str, _: str, cancelle
     repo, branch = Path(eng["path"]), _branch(m, IMPLEMENT)
     continued = None
     try:
+        force_runner.reject_grafts(repo)
         prev = eng.get("previous", {}).get("commit")
         exists = _git(repo, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}", check=False).returncode == 0
         if prev and not exists:
@@ -774,6 +772,7 @@ def _prepare_qa(ctx: Any, h: Any, project: str, mid: str, token: str, cancelled)
     sha, repo = handoff["commit"], Path(eng["path"])
     branch, ws = _branch(m, VERIFY), _worktree(ctx, h, m, VERIFY)
     try:
+        force_runner.reject_grafts(repo)
         root = force_runner._root(ctx, h, mid)
         eng.setdefault('qaRoot', str(root))
         if (ws.resolve() != ws or str(root) != eng['qaRoot'] or
@@ -917,6 +916,7 @@ def _check_engineer(ctx: Any, h: Any, m: dict[str, Any], a: dict[str, Any]) -> t
     ws, branch = _worktree(ctx, h, m, IMPLEMENT), _branch(m, IMPLEMENT)
     if not ws.is_dir():
         return None, [f"the engineer's worktree {ws} is gone"]
+    force_runner.reject_grafts(ws)
     if not _on_branch(ws, branch):
         return None, [f"the engineer's worktree is not on its branch {branch}; switch back to it"]
     head = _rev(ws, "HEAD")
