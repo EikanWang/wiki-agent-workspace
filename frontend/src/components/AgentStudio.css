@@ -394,3 +394,14 @@
 .as-components .as-list .as-cat-form .btn.primary { background: var(--primary); color: var(--primary-fg); border-color: transparent; }
 /* the built-in group of definitions without a category, never mistaken for a category of that name */
 .as-def-unfiled { font-style: italic; }
+.mixed-inputs { display: flex; flex-direction: column; gap: 4px; border-radius: 6px; }
+.mixed-inputs.drop { outline: 2px dashed var(--accent, #48f); outline-offset: 2px; }
+.mixed-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 260px; overflow: auto; }
+.mixed-item { display: grid; grid-template-columns: 64px 1fr auto; gap: 6px; align-items: center; border: 1px solid var(--border, #ccc); border-radius: 6px; padding: 3px; background: var(--bg); }
+.mixed-preview img { height: 48px; max-width: 64px; object-fit: contain; display: block; }
+.mixed-preview pre { margin: 0; max-height: 48px; max-width: 64px; overflow: hidden; font-size: 9px; line-height: 1.15; white-space: pre-wrap; word-break: break-all; }
+.mixed-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mixed-actions { display: inline-flex; gap: 2px; }
+.mixed-entry { display: flex; flex-direction: column; gap: 4px; }
+.mixed-entry textarea { font-family: var(--mono, monospace); width: 100%; }
+.mixed-errors { margin: 0; padding-left: 18px; }

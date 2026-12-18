@@ -6,7 +6,15 @@ import type { RunView } from "./agentStudioApi";
 
 export type Target = "runtime" | "design";
 
-export interface MessageBody { text: string; attachmentRefs: string[]; contextRefs: string[] }
+/** One mixed input of a message: a text file's text, or a picture as a data URL. */
+export type MessageItem = { name: string; mediaType: string; text: string } | { name: string; mediaType: string; data_url: string };
+/** A message: its text may be empty when it carries items. */
+export interface MessageBody { text: string; attachmentRefs: string[]; contextRefs: string[]; items?: MessageItem[] }
+/** The items in the shape the server takes (only their name, media type and text or data URL). */
+export const wireItems = (xs: readonly object[]): MessageItem[] => xs.map((x) => {
+  const o = x as Record<string, unknown>, name = String(o.name ?? ""), mediaType = String(o.mediaType ?? "");
+  return typeof o.data_url === "string" ? { name, mediaType, data_url: o.data_url } : { name, mediaType, text: String(o.text ?? "") };
+});
 export interface Sent { run: string; revision: string; inputVersion: string; digest: string; origin: string; status: string; replayed?: boolean }
 export interface Question {
   wait: string; run: string; invocation: string; op: string; node: string; round: number | null; callPath: string | null;
@@ -15,7 +23,8 @@ export interface Question {
 }
 export interface Receipt { receipt: string; wait: string; questionId: string; version: string | null; state: string; reason?: string; replayed?: boolean }
 export type Item =
-  | { kind: "message"; turn: number; version: string; text: string | null; digest: string | null; origin: string; cursor: number; correctionOf?: string }
+  | { kind: "message"; turn: number; version: string; text: string | null; digest: string | null; origin: string; cursor: number; correctionOf?: string;
+      items?: { name: string; mediaType?: string }[] | null }
   | { kind: "question"; cursor: number; op: string; wait: string; questionId: string; revision: number; prompt: string; fields: string[]; deadline: number | null; callPath: string | null; round: number | null }
   | { kind: "answer"; turn: number; version: string; cursor: number; text: string | null; questionId: string; receipt: string; op: string };
 export interface Transcript {

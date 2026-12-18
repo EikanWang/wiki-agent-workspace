@@ -10,6 +10,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { T } from "../DataEditor";
 import { ValueEditor } from "../DataEditor";
 import { DocumentSource } from "../DocumentSource";
+import { wireItems } from "../studioInteractionApi";
+import { MixedInputs, type MixedItem } from "./MixedInputs";
 import FolderPicker from "../FolderPicker";
 import { readPersistentState, writePersistentState } from "../../persist";
 import { type DefView, requestId, type Rule, type RunView, sget, spost, storePath, studioToken } from "../agentStudioApi";
@@ -21,7 +23,7 @@ import { setHostLive, useLive } from "./useLive";
 export type LaunchMode = "normal" | "debug";
 export interface HistoryRun { id: string; revision: number; status: string; mode: string }
 interface Port { name: string; type: string; required: boolean; readers: string[] }
-type FieldKind = "document" | "prompt" | "folder" | "folders" | "list" | "text" | "integer" | "number" | "boolean" | "enum" | "structured" | "json";
+type FieldKind = "message" | "document" | "prompt" | "folder" | "folders" | "list" | "text" | "integer" | "number" | "boolean" | "enum" | "structured" | "json";
 /** What the dialog remembers per workflow: the input versions the last launch ran with (omitted inputs are not in
     it), its rules and its budget. No typed value is kept in the browser, and the machine pick is for one launch. */
 interface LaunchConfig { inputs: Record<string, string>; rules: Rule[]; budget: string }
@@ -34,6 +36,18 @@ const configKey = (store: string, definition: string) => `studio.launch.v2.${sto
 const legacyKey = (store: string, definition: string) => `studio.launch.${store}|${definition}`;
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const hasOwn = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
+/** A message's typed value while it is written: its text and its mixed inputs (text files and pictures). */
+interface MessageDraft {
+  text: string; items: MixedItem[];
+  /** the other parts of a value it was copied from (its references, locale, …): kept as they are */
+  rest?: Record<string, unknown>;
+  /** the pictures of that value that are not copied (a frozen picture is not sent again): to be added again */
+  dropped?: string[];
+}
+/** The parts a message input may have; every other one makes it a structured value. */
+const MESSAGE_PARTS = new Set(["text", "attachmentRefs", "contextRefs", "items", "locale"]);
+const isMessageDraft = (v: unknown): v is MessageDraft => isObj(v) && typeof v.text === "string" && Array.isArray(v.items);
+const EMPTY_MESSAGE: MessageDraft = { text: "", items: [] };
 const positive = (s: string) => /^[1-9]\d*$/.test(s.trim()) && Number.isSafeInteger(Number(s.trim()));
 
 /** The remembered settings, or null: anything not of the expected shape (an older format) is dropped. */
@@ -112,6 +126,9 @@ function kindOf(p: Port, types: Record<string, T>): FieldKind {
   const r = resolve(p.type, types);
   if (!r) return "json";
   if (r.kind === "document") return "document";
+  // only the catalog MixedMessage takes documents and pictures (the server refuses items for any other type, also
+  // UserMessage), so only it is written as a message with mixed inputs
+  if (p.type === MIXED_TYPE && isMessageType(r, types)) return "message";
   if (r.kind === "enum") return "enum";
   if (r.kind === "scalar") {
     if (r.base === "boolean") return "boolean";
@@ -125,6 +142,43 @@ function kindOf(p: Port, types: Record<string, T>): FieldKind {
   }
   return "structured";
 }
+const MIXED_TYPE = "MixedMessage";
+/** Whether a record is a message with mixed inputs (as MixedMessage): a required text, a list of items of name, media
+    type and text, and otherwise only lists of references and a locale. Any other record keeps its typed editor. */
+function isMessageType(r: T, types: Record<string, T>): boolean {
+  if (r.kind !== "record") return false;
+  const fields = r.fields ?? [], by = new Map(fields.map((f) => [f.id, f]));
+  if (!fields.every((f) => MESSAGE_PARTS.has(f.id))) return false;
+  const text = by.get("text"), items = by.get("items");
+  const isString = (t: T | undefined) => { const x = resolve(t, types); return x?.kind === "scalar" && x.base === "string"; };
+  if (!text?.required || !isString(text.type) || !items) return false;
+  const list = resolve(items.type, types), item = list?.kind === "list" ? resolve(list.item, types) : null;
+  const parts = new Map((item?.kind === "record" ? item.fields ?? [] : []).map((f) => [f.id, f]));
+  if (!["name", "mediaType", "text"].every((k) => parts.has(k) && isString(parts.get(k)!.type))) return false;
+  for (const ref of ["attachmentRefs", "contextRefs"]) {
+    const f = by.get(ref);
+    if (!f) continue;
+    const l = resolve(f.type, types);
+    if (l?.kind !== "list" || !isString(l.item)) return false;
+  }
+  return !by.has("locale") || isString(by.get("locale")!.type);
+}
+/** A message value as the dialog writes it: its documents and new pictures; a frozen picture (kept by the server by
+    its digest) is not sent again and is named to be added again. Its other parts are kept as they are. */
+function messageDraft(v: unknown): MessageDraft | undefined {
+  if (!isObj(v)) return undefined;
+  const { text, items, ...rest } = v;
+  const kept: MixedItem[] = [], dropped: string[] = [];
+  for (const it of Array.isArray(items) ? items : []) {
+    if (!isObj(it)) continue;
+    const name = typeof it.name === "string" ? it.name : "", mediaType = typeof it.mediaType === "string" ? it.mediaType : "";
+    if (typeof it.text === "string") kept.push({ name, mediaType, text: it.text });
+    else if (typeof it.data_url === "string") kept.push({ name, mediaType, data_url: it.data_url });
+    else dropped.push(name || "a picture");
+  }
+  return { text: typeof text === "string" ? text : "", items: kept, ...(Object.keys(rest).length ? { rest } : {}), ...(dropped.length ? { dropped } : {}) };
+}
+
 /** The problem of a typed value against its type (null: none): every required field present, nothing null that is
     not nullable, every scalar of its base, every enumeration value known, every collection key distinct. */
 function problemOf(v: unknown, t: T | string | undefined, types: Record<string, T>, at: string, depth = 0): string | null {
@@ -185,6 +239,7 @@ const listOf = (v: unknown): string[] | undefined => (Array.isArray(v) ? v.map((
 /** The text a field shows for a stored value of its kind. */
 function shownValue(kind: FieldKind, v: unknown): unknown {
   if (v === undefined || v === null) return undefined;
+  if (kind === "message") return messageDraft(v);
   if (kind === "document") return isObj(v) && "text" in v ? String(v.text ?? "") : String(v);
   if (kind === "folders" || kind === "list") return listOf(v);
   if (kind === "integer" || kind === "number") return typeof v === "number" ? String(v) : typeof v === "string" ? v : undefined;
@@ -194,6 +249,7 @@ function shownValue(kind: FieldKind, v: unknown): unknown {
 /** Nothing given: never set, an empty text where a text stands for a value, or a folder of only spaces. A list given
     as no rows is an empty list, which is a value. */
 const absent = (kind: FieldKind, v: unknown) => v === undefined
+  || (kind === "message" && (!isMessageDraft(v) || (!v.text.trim() && !v.items.length)))
   || (kind === "folder" && typeof v === "string" && !v.trim())
   || ((kind === "text" || kind === "prompt" || kind === "document" || kind === "json" || kind === "integer" || kind === "number" || kind === "enum") && v === "");
 /** The controls a field's focus goes to (the first of them). */
@@ -204,7 +260,7 @@ function check(p: Port, kind: FieldKind, v: unknown, r: T | null, types: Record<
   if (absent(kind, v)) {
     if (!p.required) return { error: null, hint: null };
     return { error: kind === "folder" ? "Choose or type a folder." : kind === "folders" ? "Add a folder, or choose an empty list." : kind === "list" ? "Add an item, or choose an empty list."
-      : kind === "boolean" ? "Choose true or false." : kind === "enum" ? "Choose a value." : "Enter a value.", hint: null };
+      : kind === "message" ? "Write a message, or add a text file or a picture." : kind === "boolean" ? "Choose true or false." : kind === "enum" ? "Choose a value." : "Enter a value.", hint: null };
   }
   if (kind === "integer") {
     const s = String(v).trim();
@@ -230,6 +286,12 @@ function check(p: Port, kind: FieldKind, v: unknown, r: T | null, types: Record<
 /** The value a field's text stands for, as the input version stores it. */
 function valueFor(kind: FieldKind, v: unknown, r: T | null): unknown {
   switch (kind) {
+    case "message": {
+      // the references the type declares are kept (none are given here); the items are sent when there are some
+      const m = isMessageDraft(v) ? v : EMPTY_MESSAGE, has = (id: string) => (r?.fields ?? []).some((f) => f.id === id);
+      return { ...(has("attachmentRefs") ? { attachmentRefs: [] } : {}), ...(has("contextRefs") ? { contextRefs: [] } : {}), ...m.rest,
+        text: m.text, ...(m.items.length || has("items") ? { items: wireItems(m.items) } : {}) };
+    }
     case "document": return { mediaType: r?.mediaType, text: String(v ?? "") };
     case "integer": case "number": return Number(String(v).trim());
     case "folders": return (listOf(v) ?? []).map((x) => x.trim());
@@ -283,6 +345,17 @@ export default function LaunchDialog({ store, project, workflow, view, history, 
   const [bad, setBad] = useState<Record<string, Set<string>>>({});
   const [tried, setTried] = useState(false);
   const [busy, setBusy] = useState(false);
+  // the message inputs whose mixed inputs are still being read: nothing is launched until they are in
+  const [reading, setReading] = useState<ReadonlySet<string>>(new Set());
+  // per message input, what was still being read or written when its editor was replaced (a new start, a version
+  // switch, another revision): it was not added, and the field says so until dismissed
+  const [stoppedReads, setStoppedReads] = useState<Record<string, string[]>>({});
+  const stoppedFor = (port: string) => (names: string[]) => { if (!unmounting.current) setStoppedReads((x) => ({ ...x, [port]: [...(x[port] ?? []), ...names] })); };
+  const dismissStopped = (port: string) => setStoppedReads((x) => { const n = { ...x }; delete n[port]; return n; });
+  const readingFor = (port: string, b: boolean) => setReading((x) => {
+    if (b === x.has(port)) return x;
+    const n = new Set(x); if (b) n.add(port); else n.delete(port); return n;
+  });
   const submitting = useRef(false);
   const [msg, setMsg] = useState<Msg>(null);
   const [browse, setBrowse] = useState<{ port: string; index?: number; start?: string; added?: boolean } | null>(null);
@@ -352,6 +425,7 @@ export default function LaunchDialog({ store, project, workflow, view, history, 
     setNumber(s.number);
     setFrozen(s.frozen);
     setVals({});
+    setReading(new Set());
     if (s.rules) setRules(s.rules);
     if (s.budget !== undefined) setBudget(s.budget);
     setRule((x) => ({ ...DRAFT, kind: x.kind }));
@@ -421,7 +495,7 @@ export default function LaunchDialog({ store, project, workflow, view, history, 
   // a launch waits for the inputs, the machine assignment (where Browse… and the run go), the live setting and the
   // folder picker; one launch at a time
   const targetKnown = assignment !== undefined || (machine.error !== null && onMachine !== "");
-  const canLaunch = ready && !busy && !browse && targetKnown && !savingLive;
+  const canLaunch = ready && !busy && !browse && targetKnown && !savingLive && !reading.size;
 
   // the first input to fill in has the focus once the inputs are known (otherwise the launch button)
   useEffect(() => {
@@ -471,7 +545,22 @@ export default function LaunchDialog({ store, project, workflow, view, history, 
     if (v !== undefined) return { ...x, [port]: v };
     const n = { ...x }; delete n[port]; return n;
   });
+  // an editor of an earlier start (or version switch) no longer holds the launch
+  const busyFor = (port: string, ed: number) => {
+    const g = gen;
+    return (b: boolean) => { if (g === genNow.current && ed === (editorNow.current[port] ?? 0)) readingFor(port, b); };
+  };
+  // a change of a message, only from its editor of this start and version (a file read that ends after a new start
+  // or a version switch is dropped, not added to the new value)
+  const messageFor = (port: string, ed: number) => {
+    const g = gen;
+    return (part: Partial<MessageDraft>) => {
+      if (g !== genNow.current || ed !== (editorNow.current[port] ?? 0)) return;
+      setVals((x) => ({ ...x, [port]: { ...(isMessageDraft(x[port]) ? x[port] as MessageDraft : EMPTY_MESSAGE), ...part } }));
+    };
+  };
   const pickVersion = (port: string, vid: string) => {
+    readingFor(port, false);
     // a new value starts from the version that was chosen, so it can be edited instead of typed again; from an empty
     // field when that value is not shown. A value typed before a version was chosen is not brought back.
     const f = fields.find((x) => x.p.name === port);
@@ -615,6 +704,10 @@ export default function LaunchDialog({ store, project, workflow, view, history, 
                       <pre className="as-pre as-launch-frozen" data-testid="as-launch-frozen" tabIndex={0} data-focus="" aria-label={`${f.p.name}: the value of ${f.version ? `v${f.version.number}` : "the version"}`}
                         aria-invalid={err ? true : undefined} aria-describedby={described}>
                         {!f.shown || !f.version ? f.veil : typeof f.version.value === "string" ? f.version.value : j(f.version.value)}</pre>
+                    ) : f.kind === "message" ? (
+                      <MessageField common={common} name={f.p.name} value={isMessageDraft(f.v) ? f.v : null} disabled={locked} editorKey={`${gen}|${editor[f.p.name] ?? 0}`}
+                        onChange={messageFor(f.p.name, editor[f.p.name] ?? 0)} onBusy={busyFor(f.p.name, editor[f.p.name] ?? 0)}
+                        onCancelled={stoppedFor(f.p.name)} />
                     ) : f.kind === "document" ? (
                       <span data-focus-wrap=""><DocumentSource media={f.r?.mediaType ?? ""} text={String(f.v ?? "")} label={`${f.p.name}: ${f.p.type} source`} onChange={(v) => setVal(f.p.name, v)} test="as-run-input" port={f.p.name} /></span>
                     ) : f.kind === "prompt" ? (
@@ -648,6 +741,12 @@ export default function LaunchDialog({ store, project, workflow, view, history, 
                       <textarea {...common} className="as-json" rows={3} value={String(f.v ?? "")} onChange={(e) => setVal(f.p.name, e.target.value)} data-testid="as-run-input" data-port={f.p.name} placeholder="a JSON value, or text" spellCheck={false} />
                     ) : (
                       <input {...common} value={String(f.v ?? "")} onChange={(e) => setVal(f.p.name, e.target.value)} data-testid="as-run-input" data-port={f.p.name} data-enter="" className="as-launch-text" />
+                    )}
+                    {!!stoppedReads[f.p.name]?.length && (
+                      <div className="small warn" role="status" data-testid="as-run-message-cancelled">
+                        Not added (the form started over, or another version or revision was chosen, while {stoppedReads[f.p.name].length === 1 ? "it was" : "they were"} read or written): {stoppedReads[f.p.name].join(", ")}. Add {stoppedReads[f.p.name].length === 1 ? "it" : "them"} again if needed.{" "}
+                        <button type="button" className="link-btn" onClick={() => dismissStopped(f.p.name)} data-testid="as-run-message-cancelled-dismiss">Dismiss</button>
+                      </div>
                     )}
                     {err && <span id={`${id}-error`} className="small error-text" data-testid="as-launch-error">{err}</span>}
                     {f.hint && !f.usesVersion && <span id={`${id}-hint`} className="small muted" data-testid="as-launch-hint">{f.hint}</span>}
@@ -728,6 +827,29 @@ export default function LaunchDialog({ store, project, workflow, view, history, 
           requestAnimationFrame(() => dialog.current?.querySelector<HTMLElement>(`[data-field="${CSS.escape(b.port)}"] [data-testid="${b.index === undefined ? "as-run-input" : "as-run-item"}"]${b.index === undefined ? "" : `[data-index="${b.index}"]`}`)?.focus());
         }} /></div>}
     </dialog>
+  );
+}
+
+/** A message input: its text, and its mixed inputs (text files and pictures, also pasted or dropped into the text). */
+function MessageField({ common, name, value, disabled, editorKey, onChange, onBusy, onCancelled }: {
+  common: Record<string, unknown>; name: string; value: MessageDraft | null; disabled: boolean; editorKey: string;
+  onChange: (part: Partial<MessageDraft>) => void; onBusy: (busy: boolean) => void;
+  onCancelled: (names: string[]) => void;
+}) {
+  const box = useRef<HTMLTextAreaElement>(null);
+  return (
+    <div className="as-launch-message" data-testid="as-run-message" data-port={name} data-count={value?.items.length ?? 0}>
+      <textarea {...common} ref={box} className="as-launch-prompt" rows={4} value={value?.text ?? ""} onChange={(e) => onChange({ text: e.target.value })}
+        data-testid="as-run-input" data-port={name} placeholder={`Type the ${name}, or add text files and pictures…`} spellCheck />
+      {!!value?.dropped?.length && (
+        <div className="small warn" role="status" data-testid="as-run-message-dropped" data-count={value.dropped.length}>
+          {value.dropped.length === 1 ? "A picture" : `${value.dropped.length} pictures`} of the version {value.dropped.length === 1 ? "is" : "are"} not copied into the new value:{" "}
+          {value.dropped.map((n, i) => <span key={i}>{i ? ", " : ""}<code data-testid="as-run-message-dropped-name">{n}</code></span>)}. Add {value.dropped.length === 1 ? "it" : "them"} again to send {value.dropped.length === 1 ? "it" : "them"} with this run.{" "}
+          <button type="button" className="link-btn" disabled={disabled} onClick={() => onChange({ dropped: undefined })} data-testid="as-run-message-dropped-dismiss">Dismiss</button>
+        </div>
+      )}
+      <MixedInputs key={editorKey} items={value?.items ?? []} disabled={disabled} onChange={(items) => onChange({ items })} onBusy={onBusy} pasteTarget={box} onCancelled={onCancelled} />
+    </div>
   );
 }
 

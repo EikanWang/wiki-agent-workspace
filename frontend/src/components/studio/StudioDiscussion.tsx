@@ -4,7 +4,8 @@
    Propose change returns a design, previewed under the answer (what changes, the Agents it makes or changes, the
    problems the validator found, the callers whose call no longer fits). Only Apply changes anything: the Agents are
    frozen at once (an Undo of the graph does not remove them) and the graph goes into this Designer's working copy as
-   one undoable change. The workflow itself is not saved, frozen or run. */
+   one undoable change. The workflow itself is not saved, frozen or run. A message can carry inputs, in order (MixedInputs:
+   documents and pictures, chosen, dropped, pasted or written), or be inputs only; the sent message names them. */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AgentSession, ApiError, Message as ChatMessage, get, post } from "../../api";
 import { MessageView, useJobStream } from "../DiscussionPanel";
@@ -16,10 +17,11 @@ import { usePersistentState, writePersistentState } from "../../persist";
 import { type Diag, requestId, sget, spost, storePath } from "../agentStudioApi";
 import { cap, errText } from "./common";
 import { useLive } from "./useLive";
+import { MixedInputs, isImage, type MixedItem } from "./MixedInputs";
 
 export const DISCUSSION_EXAMPLE = "I want to ask questions about our documents. Show me where the answer came from. If the documents disagree, tell me. Have somebody double-check the facts and the wording before I see it.";
 
-interface ProviderOption { name: string; available: boolean; reason: string | null; behaviour: unknown; liveAgents: boolean }
+interface ProviderOption { name: string; available: boolean; reason: string | null; behaviour: unknown; liveAgents: boolean; images?: boolean }
 interface Options { providers: ProviderOption[]; default: string | null; liveRuns: boolean; liveReason: string | null }
 interface ProposalAgent { name: string; change: "new" | "changed"; instructions: string; interface: { inputs?: Record<string, unknown>; outputs?: Record<string, unknown>; outcomes?: Record<string, string[]> }; fields: string[]; from?: { number: number }; number?: number; live?: boolean }
 interface Proposal {
@@ -38,6 +40,8 @@ interface Message {
   choice: Choice | null; turn_model: ChatMessage["turn_model"];
   /** what the answer ran with (agent_prefs "studio"): agent, model, reasoning level, extra instructions */
   agent_config?: AgentConfig | null;
+  /** the inputs sent with an author's message, in order (their names and types; the agent was given them with it) */
+  items?: { name: string; mediaType: string }[] | null;
 }
 interface Thread { thread: string; title: string; provider: string | null; model: string | null; variant: string | null; session: string | null; messages: Message[] }
 interface ThreadItem { thread: string; title: string; provider: string | null; model: string | null; messages: number; first: string }
@@ -63,7 +67,7 @@ const TERMINAL = new Set(["completed", "failed", "cancelled", "interrupted"]);
 /** A Studio message in the shape every discussion of the app shows (DiscussionPanel's MessageView). */
 function asChat(m: Message): ChatMessage {
   const status = m.status === "pending" ? "running" : m.status === "done" ? "completed" : m.error_code === "CANCELLED" ? "cancelled" : "failed";
-  const content = m.role === "author" && !m.text ? "Generate the design from our conversation." : m.content;
+  const content = m.role === "author" && !m.text ? (m.items?.length ? "" : "Generate the design from our conversation.") : m.content;
   const out: ChatMessage & { agent_config?: AgentConfig | null } = { id: m.id, role: m.role === "author" ? "user" : "agent", content, status, session_id: m.session_id, job_id: m.job_id,
     created_at: m.created_at ?? "", error_code: m.error_code, error_message: m.error_message, turn_model: m.turn_model };
   out.agent_config = m.agent_config ?? null; // shown by MessageView as the answer's receipt
@@ -74,8 +78,15 @@ function asChat(m: Message): ChatMessage {
  * workflow are told apart even when they start alike). */
 const threadLabel = (t: ThreadItem) => `${t.first ? (t.first.length > 48 ? `${t.first.slice(0, 47)}…` : t.first) : "(no messages yet)"} — ${t.provider ? `${t.provider}${t.model ? ` · ${t.model}` : ""}` : "default agent"} · ${t.messages} message${t.messages === 1 ? "" : "s"}`;
 const itemOf = (t: Thread): ThreadItem => ({ thread: t.thread, title: t.title, provider: t.provider, model: t.model, messages: t.messages.length,
-  first: t.messages.find((m) => m.role === "author" && m.text)?.text ?? "" });
+  first: firstWords(t.messages.find((m) => m.role === "author" && (m.text || m.items?.length))) });
+const firstWords = (m: Message | undefined) => m?.text || (m?.items?.length ? `[${m.items.map((i) => i.name).join(", ")}]` : "");
 const NEW = "new";
+const NO_ITEMS: MixedItem[] = [];
+/** A draft's tries not yet known to be done (see `attempts`). */
+interface Attempt { made?: string; thread?: string; message?: { thread: string; sig: string; items: MixedItem[]; id: string } }
+/** Whether a request may have been done although its reply did not come (no answer, a server error), rather than
+ * refused (then it was not done, and is not tried again with the same id). */
+const replyLost = (e: unknown) => !(e instanceof ApiError) || e.status === 0 || e.status >= 500;
 const draftKey = (definition: string, sel: string | null) => `studio.discussion.text.${definition}.${sel ?? NEW}`;
 const choiceKey = (definition: string, sel: string | null) => `studio.discussion.model.${definition}.${sel ?? NEW}`;
 const agentKey = (definition: string, sel: string | null) => `studio.discussion.agent.${definition}.${sel ?? NEW}`;
@@ -110,6 +121,29 @@ export default function StudioDiscussion({ store, definition, name, current, sel
   // the next message's own agent (over the "studio" preferences), for that message only; like the draft and the
   // model choice it belongs to one thread (and the new discussion)
   const [agentCfg, setAgentCfg] = usePersistentState<AgentConfig>(agentKey(definition, sel), {});
+  // the inputs of the next message, like its draft, belong to one thread (and the new discussion): another thread
+  // shows its own, and a file still being read when the thread changes goes to the one it was added to (kept in
+  // memory only: they can be large)
+  const itemsKey = `${definition}.${sel ?? NEW}`;
+  const [drafts, setDrafts] = useState<Record<string, MixedItem[]>>({});
+  const [readingIn, setReadingIn] = useState<Record<string, boolean>>({});
+  const items = drafts[itemsKey] ?? NO_ITEMS;
+  const reading = !!readingIn[itemsKey];
+  const setItemsOf = useCallback((k: string, next: MixedItem[]) => setDrafts((d) => {
+    if (next.length) return { ...d, [k]: next };
+    if (!(k in d)) return d;
+    const rest = { ...d }; delete rest[k]; return rest;
+  }), []);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  // files still being read in a discussion that was left are not added to it (nor to the one shown): said here
+  const [cancelled, setCancelled] = useState<string | null>(null);
+  // per draft (itemsKey: a thread, or a workflow's new discussion), until its message is stored: the thread made
+  // for a new discussion's first message (`made`), and the request ids of the last try whose reply did not come (a
+  // lost reply, a server error; `thread`, `message`). The same request tried again from that draft goes with the
+  // same id, so that the server returns what it did then instead of storing it twice; sending from another draft
+  // neither uses nor clears them.
+  const attempts = useRef(new Map<string, Attempt>());
+  const attemptOf = (k: string) => { let a = attempts.current.get(k); if (!a) attempts.current.set(k, (a = {})); return a; };
   // the agent the "studio" preferences give a new discussion (the server answers its first message with it), read
   // again whenever preferences are saved anywhere in the app (a superseded read is dropped)
   const prefsGen = useGeneration();
@@ -133,6 +167,8 @@ export default function StudioDiscussion({ store, definition, name, current, sel
   const bottom = useRef<HTMLDivElement | null>(null);
   const seq = useRef(0);
 
+  const threadsRef = useRef(threads);
+  threadsRef.current = threads;
   const upsertItem = useCallback((t: Thread) => setThreads((l) => {
     const item = itemOf(t), rest = (l ?? []).filter((x) => x.thread !== t.thread);
     return (l ?? []).some((x) => x.thread === t.thread) ? (l ?? []).map((x) => (x.thread === t.thread ? item : x)) : [item, ...rest];
@@ -215,22 +251,54 @@ export default function StudioDiscussion({ store, definition, name, current, sel
   const count = thread?.messages.length ?? 0;
   useEffect(() => { bottom.current?.scrollIntoView?.({ block: "end" }); }, [count, !!pending]);
 
-  const send = async (mode: "discuss" | "propose", words = text, clear = words === text) => {
-    if (pending || busy) return;
-    const from = selRef.current, fromText = text;
+  /** Send `words` (by default the draft, then cleared) with the composer's inputs (`withItems`: by default when the
+   * draft is sent; never with a message the app words itself, as Fix and Regenerate). */
+  const send = async (mode: "discuss" | "propose", words = text, clear = words === text, withItems = clear) => {
+    if (pending || busy || (withItems && reading)) return;
+    const from = selRef.current, fromText = text, fromKey = itemsKey;
+    const sent = withItems ? items : NO_ITEMS;
+    if (!words.trim() && !sent.length && mode === "discuss") return;
     setError(null); setStale(null); setBusy(true);
     try {
-      let id = from;
-      if (!id) {
-        const t = await spost<Thread>(`${base}/discussions/threads`, { workflow: definition, requestId: requestId("discussion-thread") });
-        upsertItem(t);
-        id = t.thread;
-      }
       const now = current();
       const targets = about ? selection : [];
-      await spost(`${base}/discussions/threads/${cap(id)}/messages`, { text: words.trim(), mode, ...(targets.length > 1 ? { targets } : { target: targets[0] ?? null }), workflow: now.body, model_choice: modelChoice, agent_config: agentOf(), requestId: requestId("discussion-msg") });
+      const ask = { text: words.trim(), mode, ...(targets.length > 1 ? { targets } : { target: targets[0] ?? null }), workflow: now.body, model_choice: modelChoice, agent_config: agentOf() };
+      const sigIn = (thread: string) => canonicalJson({ thread, ...ask });
+      // the last try of this draft whose reply was lost, if this is the same message tried again unchanged
+      const at = attemptOf(fromKey);
+      const same = (thread: string) => !!at.message && at.message.thread === thread && at.message.sig === sigIn(thread) && at.message.items === sent;
+      let id = from;
+      if (!id) {
+        // a new discussion is stored with its first message. The thread made for it is used again by a first
+        // message refused (nothing stored: the thread is still empty), or by the same message tried again after
+        // its reply was lost (the server then answers as it did); a changed message after a lost reply (which may
+        // have been stored) gets a thread of its own
+        const made = at.made;
+        const reuse = made && (at.message ? same(made) : threadsRef.current?.find((x) => x.thread === made)?.messages === 0) ? made : null;
+        if (reuse) id = reuse;
+        else {
+          const tryId = at.thread ?? requestId("discussion-thread");
+          at.thread = tryId;
+          const t = await spost<Thread>(`${base}/discussions/threads`, { workflow: definition, requestId: tryId }).catch((e: unknown) => {
+            if (!replyLost(e)) delete at.thread;
+            throw e;
+          });
+          delete at.thread;
+          upsertItem(t);
+          id = t.thread;
+          at.made = id;
+        }
+      }
+      const msgId = same(id) ? at.message!.id : requestId("discussion-msg");
+      at.message = { thread: id, sig: sigIn(id), items: sent, id: msgId };
+      await spost(`${base}/discussions/threads/${cap(id)}/messages`, { ...ask, ...(sent.length ? { items: sent } : {}), requestId: msgId }).catch((e: unknown) => {
+        if (!replyLost(e)) delete at.message;
+        throw e;
+      });
+      attempts.current.delete(fromKey);
       // the draft sent and the choice it ran with (from now on the thread's default) are cleared where they were
-      // typed, even when another thread is selected meanwhile
+      // typed, even when another thread is selected meanwhile (so are the inputs sent, unless changed meanwhile)
+      if (sent.length) setDrafts((d) => { if (d[fromKey] !== sent) return d; const rest = { ...d }; delete rest[fromKey]; return rest; });
       if (selRef.current === from) {
         if (clear) setText((x) => (x === fromText ? "" : x));
         setModelChoice(null);
@@ -324,6 +392,8 @@ export default function StudioDiscussion({ store, definition, name, current, sel
   const running = !!pending;
   const waiting = loading || (!!sel && !thread);
   const canAsk = !busy && !running && !waiting && chosenOk;
+  // the agent that would answer says it cannot receive pictures (the server refuses such a message)
+  const imagesRefused = chosenOpt?.images === false && items.some(isImage);
   const liveFor = (m: Message) => (live && m.job_id === live.jobId && !TERMINAL.has(live.status) ? { ...live, text: "" } : null);
   return (
     <div className="chat-view as-dc" data-testid="as-dc" data-state={!available.length ? "unavailable" : waiting ? "loading" : running ? "answering" : "ready"}
@@ -360,6 +430,11 @@ export default function StudioDiscussion({ store, definition, name, current, sel
             <div key={m.id} className="as-dc-turn" data-testid="as-dc-msg" data-role={m.role} data-mode={m.mode} data-status={m.status} data-proposal={m.proposal ? m.proposalStatus ?? "" : ""}>
               <MessageView m={asChat(m)} session={m.session_id ? sessions[m.session_id] : undefined} live={liveFor(m)}
                 onRetry={(sid) => retry(m, sid)} onCancel={cancel} onPermission={permission} sessions={[]} />
+              {m.role === "author" && !!m.items?.length && (
+                <div className="small muted as-dc-note" data-testid="as-dc-items" data-count={m.items.length}>
+                  {m.items.length === 1 ? "Input" : `${m.items.length} inputs`} sent: {m.items.map((p, i) => <span key={i}>{i ? ", " : ""}<code data-testid="as-dc-item-name" data-media-type={p.mediaType}
+                    title={p.mediaType}>{p.name}</code></span>)}</div>
+              )}
               {m.role === "author" && (m.mode === "propose" || targetsOf(m).length > 0) && (
                 <div className="small muted as-dc-note" data-testid="as-dc-asked">{m.mode === "propose" ? "Asked for a design" : "Discussed"}{targetsOf(m).length ? <> · about {targetsOf(m).map((k, i) => <span key={k}>{i ? ", " : ""}<code>{label(k)}</code></span>)}</> : null}</div>
               )}
@@ -377,7 +452,7 @@ export default function StudioDiscussion({ store, definition, name, current, sel
           {chosen} is unavailable{chosenOpt?.reason ? ` (${chosenOpt.reason})` : ""}: choose another agent below.</div>}
         <div className="chat-actions" data-testid="as-dc-actions">
           <span className="small strong">Design:</span>
-          <button className="btn small primary" disabled={!canAsk || (!text.trim() && !thread?.messages.length)} onClick={() => void send("propose")} data-testid="as-dc-propose"
+          <button className="btn small primary" disabled={!canAsk || (!text.trim() && !items.length && !thread?.messages.length) || reading} onClick={() => void send("propose")} data-testid="as-dc-propose"
             title={text.trim() ? "Ask for a design of this message (and the discussion so far)" : "Ask for a design from the discussion so far"}>{designLabel}</button>
           {selection.length > 0 && <label className="small" data-testid="as-dc-about-label" data-count={selection.length}
             title={selection.length > 1 ? "The agent reads your message as being about these marked and selected parts together (it keeps the rest working). Shift+ or Ctrl+click nodes on the canvas to add or remove them." : "The agent reads your message as being about the selected step (it keeps the rest working). Shift+ or Ctrl+click more nodes to discuss several together."}>
@@ -386,24 +461,32 @@ export default function StudioDiscussion({ store, definition, name, current, sel
           {selection.length > 0 && about && !now.empty && (
             <span className="as-row small" role="group" aria-label="Ask about the selection" data-testid="as-dc-asks">
               <span className="muted">Ask about {selection.length > 1 ? `these ${selection.length}` : "it"}:</span>
-              {ASKS.map((a) => <button key={a.id} type="button" className={`btn small${a.mode === "propose" ? " primary" : ""}`} disabled={!canAsk || (a.mode === "propose" && !!now.readOnly)}
-                onClick={() => void send(a.mode, text.trim() ? `${a.text(selection.length)}\n\n${text.trim()}` : a.text(selection.length), !!text.trim())} data-testid={`as-dc-ask-${a.id}`}
-                title={`${a.title}${text.trim() ? " (your message is added to it)" : ""}`}>{a.label}</button>)}
+              {ASKS.map((a) => <button key={a.id} type="button" className={`btn small${a.mode === "propose" ? " primary" : ""}`} disabled={!canAsk || reading || (a.mode === "propose" && !!now.readOnly)}
+                onClick={() => void send(a.mode, text.trim() ? `${a.text(selection.length)}\n\n${text.trim()}` : a.text(selection.length), !!text.trim(), true)} data-testid={`as-dc-ask-${a.id}`}
+                title={`${a.title}${text.trim() || items.length ? " (your message is added to it)" : ""}`}>{a.label}</button>)}
             </span>
           )}
           <span className="small muted" data-testid="as-dc-live" title="Switched by the host owner in Runs & history → Launch">
             {opts.liveRuns ? "Live model calls are on: a proposal's new Agents can answer with the agent that made it." : "Live model calls are off: new Agents use the local test model."}</span>
         </div>
         <div className="chat-composer">
-          <textarea rows={3} value={text} onChange={(e) => setText(e.target.value)} disabled={busy}
-            placeholder={`${now.empty ? `e.g. ${DISCUSSION_EXAMPLE}` : "What should change? e.g. “have a person approve the answer before it is sent”"} (${COMPOSER_HINT})`}
-            aria-label="Message to the agent" onKeyDown={(e) => composerKeyDown(e, () => { if (text.trim() && canAsk) void send("discuss"); }, setText, () => setText(""))} data-testid="chat-input" />
+          <MixedInputs key={itemsKey} items={items} onChange={(next) => setItemsOf(itemsKey, next)} disabled={busy}
+            onBusy={(b) => setReadingIn((r) => ({ ...r, [itemsKey]: b }))} pasteTarget={composerRef}
+            onCancelled={(lost) => setCancelled(`Not added to the discussion you left: ${lost.join(", ")} (still being read or written when you switched). Add ${lost.length === 1 ? "it" : "them"} again there.`)} />
+          {cancelled && <div className="banner warn small row" role="alert" data-testid="as-dc-cancelled">{cancelled}<span className="spacer" />
+            <button type="button" className="icon-btn small" onClick={() => setCancelled(null)} aria-label="Dismiss" data-testid="as-dc-cancelled-dismiss">×</button></div>}
+          {imagesRefused && <div className="banner warn small" role="alert" data-testid="as-dc-images-unsupported">
+            {chosen} cannot receive pictures here: choose another agent, or take the pictures out (documents can be sent).</div>}
+          <textarea ref={composerRef} rows={3} value={text} onChange={(e) => setText(e.target.value)} disabled={busy}
+            placeholder={`${now.empty ? `e.g. ${DISCUSSION_EXAMPLE}` : "What should change? e.g. “have a person approve the answer before it is sent”"} (${COMPOSER_HINT}; paste or drop files to add them as inputs)`}
+            aria-label="Message to the agent"
+            onKeyDown={(e) => composerKeyDown(e, () => { if ((text.trim() || items.length) && canAsk && !reading) void send("discuss"); }, setText, () => setText(""))} data-testid="chat-input" />
           <div className="chat-composer-bar">
             <ModelChoice value={modelChoice} onChange={pickers.onModelChoice} session={session} provider={usual} providers={available.map((p) => p.name)} />
             <AgentPicker feature="studio" sessionId={session?.id} value={agentCfg} onChange={pickers.onAgentConfig} disabled={busy} />
             {chosenOpt?.behaviour ? <span className="muted small as-dc-behaviour" data-testid="as-dc-behaviour" title={String(chosenOpt.behaviour)}>ⓘ what {chosenOpt.name} may do</span> : null}
             <span className="spacer" />
-            <button className="btn primary" disabled={!canAsk || !text.trim()} onClick={() => void send("discuss")} data-testid="chat-send"
+            <button className="btn primary" disabled={!canAsk || reading || (!text.trim() && !items.length)} onClick={() => void send("discuss")} data-testid="chat-send"
               title="Talk it through: the agent answers and asks about what is unclear (no design)">{running ? "Agent is answering…" : "Send"}</button>
           </div>
         </div>
