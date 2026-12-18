@@ -8,10 +8,8 @@
 <header><a href="index.html">Wiki Agent Workspace / User guide</a></header>
 <main>
 <h1 id="agent-studio-design-run-and-debug-typed-agent-workflows">Agent Studio (design, run and debug typed agent workflows)</h1>
+<details><summary>On this page</summary><ul><li><a href="#which-studio-section-should-i-open">Which Studio section should I open?</a></li><li><a href="#try-a-case">Try a case</a></li><li><a href="#what-does-each-project-component-do">What does each project component do?</a></li><li><a href="#navigate-studio">Navigate Studio</a></li><li><a href="#create-and-manage-studio-workspaces-and-projects">Create and manage Studio workspaces and projects</a></li><li><a href="#organize-and-configure-project-components">Organize and configure project components</a></li><li><a href="#navigate-the-designer-canvas-and-inspector">Navigate the Designer canvas and inspector</a></li><li><a href="#design-a-workflow-with-an-agent">Design a workflow with an agent</a></li><li><a href="#add-and-configure-a-reusable-agent">Add and configure a reusable Agent</a></li><li><a href="#save-layouts-and-recover-workflow-drafts">Save layouts and recover workflow drafts</a></li><li><a href="#connect-control-nodes-and-inspect-data">Connect control nodes and inspect data</a></li><li><a href="#inspect-run-history-and-debug-a-workflow">Inspect run history and debug a workflow</a></li><li><a href="#check-tool-access-and-private-skills">Check tool access and private Skills</a></li><li><a href="#compose-workflows-from-reusable-parts">Compose workflows from reusable parts</a></li><li><a href="#choose-run-inputs-and-a-machine">Choose run inputs and a machine</a></li><li><a href="#follow-a-run-and-check-results-and-usage">Follow a run and check results and usage</a></li><li><a href="#send-messages-and-performance-requests">Send messages and performance requests</a></li></ul></details>
 <p>Build repeatable workflows, coordinate teams of agents and inspect what happened at each step.</p>
-<blockquote>
-<p><strong>Example: Plan a release notes workflow.</strong> In <strong>Projects</strong>, create <code>Release notes</code>. In the Designer, start with <strong>Add input</strong> for the change summary. Select <strong>End</strong> and inspect the result settings. Use <strong>Validate</strong> to identify anything still needed before the workflow can run.</p>
-</blockquote>
 <h2 id="which-studio-section-should-i-open">Which Studio section should I open?</h2>
 <p>Use the three linked boxes in the activity bar to open Studio. Choose a section beside the title.</p>
 <table>
@@ -44,7 +42,35 @@
 </tr>
 </tbody>
 </table>
-<p>Only <strong>Projects</strong> has a separate library for each project. The other four sections are shared across workspaces.</p>
+<p>Only <strong>Projects</strong> has a separate library for each project. The other four sections are shared across workspaces. Studio remembers the last workspace in this browser.</p>
+<h2 id="try-a-case">Try a case</h2>
+<p>New to Studio? Start with <a href="check-a-checkout-latency-budget.html#check-a-checkout-latency-budget">checkout timing</a> in <strong>Projects</strong>. You can run it without a model and see why a request went from 242 to 277 ms. Each walkthrough stands on its own.</p>
+<table>
+<thead>
+<tr>
+<th>Decision</th>
+<th>Studio feature</th>
+<th>What you can try</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="check-a-checkout-latency-budget.html#check-a-checkout-latency-budget">Did checkout exceed 250 ms?</a></td>
+<td>Projects → Designer</td>
+<td>Import a working calculation and compare two traces. No model required.</td>
+</tr>
+<tr>
+<td><a href="review-a-release-claim-with-a-writer-and-critic.html#review-a-release-claim-with-a-writer-and-critic">Can we publish a speed claim?</a></td>
+<td>Teams</td>
+<td>Give two agents different responsibilities and inspect the draft before review. Requires a configured agent.</td>
+</tr>
+<tr>
+<td><a href="coordinate-checkout-tests-before-qa-sign-off.html#coordinate-checkout-tests-before-qa-sign-off">Can QA sign off on a price change?</a></td>
+<td>Projects → Task Forces</td>
+<td>Run parallel checks with a human approval step. The local practice team uses simulated replies.</td>
+</tr>
+</tbody>
+</table>
 <h2 id="what-does-each-project-component-do">What does each project component do?</h2>
 <p>Start with a <strong>Workflow</strong>. Add other components as the task requires. For example, a release notes workflow could take a change summary, ask a writer to draft a paragraph and send the draft to a reviewer. The table shows what each component contributes to that example.</p>
 <table>
@@ -108,34 +134,9 @@
 </tr>
 </tbody>
 </table>
-<h2 id="try-a-case">Try a case</h2>
-<p>A checkout release is coming up. Pick the decision you need to make. Each walkthrough stands on its own.</p>
-<table>
-<thead>
-<tr>
-<th>Decision</th>
-<th>Studio feature</th>
-<th>What you can try</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><a href="check-a-checkout-latency-budget.html#check-a-checkout-latency-budget">Did checkout exceed 250 ms?</a></td>
-<td>Projects → Designer</td>
-<td>Import a working calculation and compare two traces. No model required.</td>
-</tr>
-<tr>
-<td><a href="review-a-release-claim-with-a-writer-and-critic.html#review-a-release-claim-with-a-writer-and-critic">Can we publish a speed claim?</a></td>
-<td>Teams</td>
-<td>Give two agents different responsibilities and inspect the draft before review. Requires a configured agent.</td>
-</tr>
-<tr>
-<td><a href="coordinate-checkout-tests-before-qa-sign-off.html#coordinate-checkout-tests-before-qa-sign-off">Can QA sign off on a price change?</a></td>
-<td>Projects → Task Forces</td>
-<td>Run parallel checks with a human approval step. The local practice team uses simulated replies.</td>
-</tr>
-</tbody>
-</table>
+<blockquote>
+<p><strong>Example: Plan a release notes workflow.</strong> As a workspace admin, choose <strong>Projects → New project</strong>, enter <code>Release notes</code> and select <strong>Create</strong>. In Designer, use <strong>Add input</strong> for the change summary. Select <strong>End</strong> to inspect the result settings. Choose <strong>Save draft</strong>, then <strong>Validate</strong>. You now have a saved draft and a list of what to configure before running it.</p>
+</blockquote>
 <p><a class="screenshot" href="images/studio.png"><img src="images/studio.png" alt="The Release notes project with the node palette, starter End node and inspector"><span>The Release notes project with the node palette, starter End node and inspector · Open full size</span></a></p>
 <h2 id="navigate-studio">Navigate Studio</h2>
 <p>Returning to Projects during the same Studio visit keeps your draft, selection and canvas view.</p>
@@ -145,22 +146,17 @@ by focusing it and pressing Left or Right (Shift for larger steps). Home restore
 remembers the widths and, for the Teams list, whether it is folded. Secondary actions sit under <strong>More</strong> menus,
 which close with Escape.</p>
 <ul>
-<li>
-<p><strong>Projects → Task Forces.</strong> Give a manager an objective, reuse a role across several workers and follow
-each assignment through its own project workflow. See <a href="task-forces.html#task-forces">Task Forces</a>.</p>
-</li>
-<li>
-<p><strong>Teams.</strong> Choose <strong>Teams</strong> or <strong>Open Teams</strong> on the welcome screen. No project is required. Select
+<li><strong>Projects → Task Forces.</strong> Give a manager an objective, reuse a role across several workers and follow
+each assignment through its own project workflow. See <a href="task-forces.html#task-forces">Task Forces</a>.</li>
+<li><strong>Teams.</strong> Choose <strong>Teams</strong> or <strong>Open Teams</strong> on the welcome screen. No project is required. Select
 a saved team, or choose a template and <strong>+ New</strong>. See <a href="agent-systems-teams-of-agents.html#agent-systems-teams-of-agents">designing teams</a>. Select a node to edit its role, instructions, model, skills
 and permissions. <strong>Find agent</strong> scrolls to a node; choose <strong>Team settings</strong> there for the entry and limits.
 <strong>Hide list</strong> folds the team list. The team list and the inspector have dividers that you can resize and fold.
 The graph fits its box by default (never above 100%, so no box is cut off). <strong>100%</strong> shows it at full size
 with scroll bars, and <strong>Fit</strong> fits it again. Dragging and linking work at any scale. <strong>Legend</strong> explains the
 shapes and lines and remembers whether it is open. You can also focus the graph and scroll with the arrow keys. Edits autosave. If a save fails, reopen the team in the same tab and correct the unsaved
-fields before reloading.</p>
-</li>
-<li>
-<p><strong>Teams → Deploy &amp; runs.</strong> <a href="deploying-and-following-a-run.html#deploying-and-following-a-run">Start a run</a> here or open one from history,
+fields before reloading.</li>
+<li><strong>Teams → Deploy &amp; runs.</strong> <a href="deploying-and-following-a-run.html#deploying-and-following-a-run">Start a run</a> here or open one from history,
 including runs started before the original activity was retired or from a discussion. Use <strong>Approvals</strong> to inspect a waiting turn, add a note and approve or stop it. <strong>Stop</strong>
 cancels an active run. <strong>Graph</strong>, <strong>Result</strong> and <strong>Steps</strong> jump within the selected run; they stay at the top
 while you scroll. Opening Deploy &amp; runs folds the team list to a thin strip so the run gets the width.
@@ -169,32 +165,28 @@ and <strong>Run</strong> share one row. <strong>Hide history</strong> frees spac
 again; its divider is resizable. Returning to Teams from another Studio section reopens the selected run.
 If it was deleted elsewhere, Teams opens the newest remaining run or shows <strong>No run yet</strong>.
 <strong>Design</strong> edits the current team; each run keeps its original team snapshot. Discussion links still open
-the corresponding run in <strong>Teams</strong>.</p>
-</li>
-<li>
-<p><strong>Workflows.</strong> Open a shared workflow or add, import or create one. <strong>Hide list</strong> gives the graph more room.
+the corresponding run in <strong>Teams</strong>.</li>
+<li><strong>Workflows.</strong> Open a shared workflow or add, import or create one. <strong>Hide list</strong> gives the graph more room.
 One toolbar holds the title, the views, the revision, the status and (for older workflows) Save. <strong>More</strong>
 holds the registry, <strong>Export</strong> and <strong>Delete</strong>. The canvas toolbar keeps the view, zoom and replay controls
 visible. Its own <strong>More</strong> holds Fold all, Expand all, Group into Loop, Extract as Agent, Delete and the legend.
 Switching sections keeps the current editor open. If you replace a workflow with unsaved changes, you can
-cancel, discard, or save a draft when available. Apply raw JSON before saving it.</p>
-</li>
-<li>
-<p><strong>Skill packages.</strong> Create, import or edit a shared draft. When leaving with unsaved operations, choose
+cancel, discard, or save a draft when available. Apply raw JSON before saving it.</li>
+<li><strong>Skill packages.</strong> Create, import or edit a shared draft. When leaving with unsaved operations, choose
 <strong>Save</strong>, <strong>Discard</strong> or <strong>Cancel</strong>. From a workflow, <strong>Open bound Skill</strong> shows the read-only package.
 <strong>Create draft</strong> makes an editable version without changing the binding. <strong>Return to workflow</strong> takes you back.
 In a draft, <strong>Details</strong> shows or hides the package's identity (name, origin, token; hidden by default, and
 remembered), and <strong>Side panel</strong> hides the diagnostics, review and export panel so the editor gets the width.
-In the read-only view, the binding block folds; Studio remembers whether it is open.</p>
-</li>
-<li>
-<p><strong>Component library.</strong> Inspect shared revisions and callers. <strong>Open caller</strong>, <strong>Open bound Skill</strong>, <strong>Open draft</strong>
+In the read-only view, the binding block folds; Studio remembers whether it is open.</li>
+<li><strong>Component library.</strong> Inspect shared revisions and callers. <strong>Open caller</strong>, <strong>Open bound Skill</strong>, <strong>Open draft</strong>
 and <strong>Open workflow</strong> stay in Studio. For components in the selected project, choose <strong>Projects → Library</strong>.
 The list is resizable and foldable from its divider. A selected component shows a header with its name, kind,
 and status (with <strong>Open workflow</strong> for a workflow), then titled sections: Properties, Provenance, and
 Fork and visibility. The project's <strong>Library → Catalog</strong> uses the same layout, and its component list is
-resizable too.</p>
-</li>
+resizable too.</li>
+</ul>
+<h2 id="create-and-manage-studio-workspaces-and-projects">Create and manage Studio workspaces and projects</h2>
+<ul>
 <li>
 <p><strong>Projects</strong> is the local designer and debugger for typed workflows. Project agents answer through deterministic
 local test providers. See <a href="../AGENT_STUDIO.md">AGENT_STUDIO.md</a>.</p>
@@ -272,25 +264,23 @@ Expand <strong>Technical details</strong> to see or copy IDs and hashes, includi
 a selected Agent. Select the heading again to hide them. You can also focus
 the heading with Tab and press Enter to open or close it.</p>
 </li>
-<li>
-<p><strong>Library → Components.</strong> Pick a <a href="agent-studio-design-run-and-debug-typed-agent-workflows.html#what-does-each-project-component-do">component kind</a>, name it and <strong>Create</strong>.
+</ul>
+<h2 id="organize-and-configure-project-components">Organize and configure project components</h2>
+<ul>
+<li><strong>Library → Components.</strong> Pick a <a href="agent-studio-design-run-and-debug-typed-agent-workflows.html#what-does-each-project-component-do">component kind</a>, name it and <strong>Create</strong>.
 Projects without workflows open here. You can build reusable components before creating a workflow. Creating or
 opening a workflow takes you to <strong>Designer</strong>. <strong>Library → Catalog</strong> searches the project by kind and status,
 shows revisions and callers, and lets you manage archives. <strong>Open caller</strong> opens the Agent in Components.
 Edit the draft, <strong>Validate</strong> (every problem points at its field), <strong>Save draft</strong>, then <strong>Freeze revision</strong>. A
 revision never changes; editing again opens a new draft from it. <strong>Dependents</strong> shows who pins the revision.
-<strong>Archive</strong> hides a component from pickers without breaking anything that pins it.</p>
-</li>
-<li>
-<p><strong>Categories.</strong> In <strong>Library → Components</strong>, select <strong>#</strong> beside any definition and type or choose a category.
+<strong>Archive</strong> hides a component from pickers without breaking anything that pins it.</li>
+<li><strong>Categories.</strong> In <strong>Library → Components</strong>, select <strong>#</strong> beside any definition and type or choose a category.
 Then select <strong>File</strong> (or <strong>Move</strong> if it already has one). <strong>Clear</strong> removes its category. Use <strong>By kind</strong> or
 <strong>By category</strong> above the list to group definitions, and the category menu to show one category or only
 <strong>Uncategorized</strong> definitions (the built-in group is shown as <em>— Uncategorized —</em>, apart from any category you name
 that way). When a shown category has no definitions left, the list shows all categories again. Categories belong to the project and are kept when you export and import it.
-Filing a definition does not change its drafts or revisions. Existing projects start uncategorized.</p>
-</li>
-<li>
-<p><strong>Each kind has its own form.</strong> You never write a component as JSON.</p>
+Filing a definition does not change its drafts or revisions. Existing projects start uncategorized.</li>
+<li><strong>Each kind has its own form.</strong> You never write a component as JSON.
 <ul>
 <li><strong>Model</strong>: pick the adapter, then its model identifier (a separate field), and fill in the settings it
 declares. A new Model shows all its fields at once, greyed out until you choose an adapter. Choosing one fills
@@ -345,8 +335,10 @@ a new check before Adopt. If two tabs save the same package, one save wins. The 
 <strong>Reload</strong> or <strong>Save as separate draft</strong>.</li>
 </ul>
 </li>
-<li>
-<p><strong>Workflows open in the Designer.</strong> It is one workspace per workflow:</p>
+</ul>
+<h2 id="navigate-the-designer-canvas-and-inspector">Navigate the Designer canvas and inspector</h2>
+<ul>
+<li><strong>Workflows open in the Designer.</strong> It is one workspace per workflow:
 <ul>
 <li>The <strong>design bar</strong> shows the workflow, revision and any unsaved changes, with New, Open,
 Undo, Redo, Save draft, Validate, Freeze, Run and Debug. It is the only bar: the canvas adds no draft banner,
@@ -394,6 +386,11 @@ Opening a component or editing a Skill in the side panel leaves the canvas as it
 positions, selection, keyboard focus and draft.</li>
 <li>Click a diagnostic to select the node it points at and show it in the Inspector. An incomplete draft can be saved and reopened, but it cannot
 be frozen or run until its diagnostics are gone.</li>
+</ul>
+</li>
+</ul>
+<h2 id="design-a-workflow-with-an-agent">Design a workflow with an agent</h2>
+<ul>
 <li><strong>✦ Discuss: describe what you want, and let an agent design it.</strong> On a new project's empty workflow, <strong>✦ Discuss</strong> in
 the design bar is highlighted: it opens the <strong>Discussion</strong> tab of the side panel (in every Designer, a child opened with
 <strong>Edit child</strong> included). It is a discussion like every other one of the app: the same messages, composer, agent
@@ -486,6 +483,9 @@ one, and an answer that finishes after you switched shows only in its own discus
 <code>python -m backend.app.studio --server auto init</code>); that adds the discussion's tables and changes nothing else.</li>
 </ul>
 </li>
+</ul>
+<h2 id="add-and-configure-a-reusable-agent">Add and configure a reusable Agent</h2>
+<ul>
 <li><strong>＋ New Agent</strong> (palette → <strong>Agents</strong>) creates a reusable Agent of this project and places it in one step.
 Click it, press <strong>Enter</strong> on it, or drag it onto the canvas or into a Loop (with a Loop selected it goes inside).
 The new Agent is frozen at r1 and listed under Definitions as <code>Agent</code> (then <code>Agent 2</code>, …). It has one Text output
@@ -601,6 +601,9 @@ frozen revision, <strong>Open bound Skill</strong> opens in the side panel the e
 even if the Skill has a newer revision. If you have an open draft of the Skill that starts from another revision,
 the files shown are the pinned revision's and <strong>Freeze</strong> is off there; open the Skill from the definitions to
 work on your draft.</li>
+</ul>
+<h2 id="save-layouts-and-recover-workflow-drafts">Save layouts and recover workflow drafts</h2>
+<ul>
 <li>Moving nodes, folding and zooming change only the layout. On a frozen revision they are kept in this browser
 only, are not shared and make no new revision. In a draft, the layout is saved with it a moment after each
 change. Changes made while a save is still on its way, <strong>Save draft</strong> right after one, and leaving the
@@ -621,6 +624,9 @@ next changes save normally and you can click <strong>Freeze</strong> again. Node
 on its way are not written into the draft it removes. They stay on the canvas of the frozen revision and are
 kept as its layout in this browser.</li>
 <li>When you come back to a workflow, its selection, viewport and keyboard focus are as you left them.</li>
+</ul>
+<h2 id="connect-control-nodes-and-inspect-data">Connect control nodes and inspect data</h2>
+<ul>
 <li><strong>Control nodes.</strong> Place a Decision, Branch, Merge or Loop from the palette (there is no Round stencil). Adding
 the first merged port to a Merge removes its plain <code>completion</code> output, since every branch must now give the
 merged value; removing the last merged port brings <code>completion</code> back. A Loop holds the rest of the graph: put
@@ -658,14 +664,14 @@ exact revision and digest. If a pinned
 component's bytes are gone, the pin says <strong>missing pin</strong>: nothing newer is used instead, and launching that
 revision is refused until the same bytes are back.</li>
 </ul>
-</li>
-<li>
-<p><strong>Running from the Designer.</strong> Open <strong>Runs &amp; history</strong> and choose a run from <strong>Run history</strong>. Jump to
+<h2 id="inspect-run-history-and-debug-a-workflow">Inspect run history and debug a workflow</h2>
+<ul>
+<li><strong>Running from the Designer.</strong> Open <strong>Runs &amp; history</strong> and choose a run from <strong>Run history</strong>. Jump to
 <strong>Current run</strong> or <strong>Event log</strong>, or choose <strong>Run again…</strong> to open the launch dialog with that run's revision and
 exact inputs. Selecting a run swaps the design bar for the <strong>run bar</strong>: pinned revision,
 state, check verdict, Into, Over, Out, Continue, Stop and Follow live. The run is replayed on the same canvas
 without the edit tools (Undo, Redo, Group into Loop, Extract, Delete), and a left column lists its invocations. Into, Over and Out are enabled only when the server offers those step modes
-and the held step allows them (Out is off at the top-level workflow). <strong>Back to design</strong> restores the draft selection.</p>
+and the held step allows them (Out is off at the top-level workflow). <strong>Back to design</strong> restores the draft selection.
 <ul>
 <li>With <strong>Follow live</strong> ticked, the canvas keeps up with the run without a reload. When the run stops at a
 breakpoint, Studio selects the held node once, scrolls it into view at the current zoom and identifies the rule and phase. You can select a different
@@ -678,15 +684,15 @@ keep the canvas as it is. Once the run has ended, every run control in the run b
 only the inputs that have no value yet, and mentions the iteration only for a run with a Loop.</li>
 </ul>
 </li>
-<li>
-<p><strong>Debugger tab.</strong> With a run selected, the side panel's <strong>Debugger</strong> tab shows the data, computation, control and check
+<li><strong>Debugger tab.</strong> With a run selected, the side panel's <strong>Debugger</strong> tab shows the data, computation, control and check
 panes of one moment of the run. Click an event, a check or a value to pin that moment (a value also becomes the
 focus); <strong>Prev</strong> / <strong>Next</strong> move between moments. While the run goes on, a pinned view does not change: only
-<em>N newer events</em> appears. The pin survives side panel tab changes. <strong>Live</strong> follows the run again. <strong>Producer</strong> shows where the focused value came from.</p>
-</li>
-<li>
-<p><strong>Agent tools.</strong> Besides its pins and policy, an Agent stays within what the host currently grants. Tools an
-Agent cannot work without go in its required tools; if they are not granted, validation says <code>missing_grant</code>.</p>
+<em>N newer events</em> appears. The pin survives side panel tab changes. <strong>Live</strong> follows the run again. <strong>Producer</strong> shows where the focused value came from.</li>
+</ul>
+<h2 id="check-tool-access-and-private-skills">Check tool access and private Skills</h2>
+<ul>
+<li><strong>Agent tools.</strong> Besides its pins and policy, an Agent stays within what the host currently grants. Tools an
+Agent cannot work without go in its required tools; if they are not granted, validation says <code>missing_grant</code>.
 <ul>
 <li>An Agent names the secrets it may use by reference (<code>&quot;secrets&quot;: [&quot;NAME&quot;]</code>), never by value. The host keeps
 each value in the file <code>NAME</code> of the folder <code>&lt;store&gt;.sqlite3.secrets</code> beside the store, and gives it only to the tool call
@@ -696,31 +702,25 @@ that names it. A value never shows in a body, a preview, a run record or an expo
 a tool the Agent does not have.</li>
 </ul>
 </li>
-<li>
-<p><strong>Private Skills.</strong> Text listed under <code>private:</code> in a Skill's front matter, and its <code>private/</code> files, belong to the
+<li><strong>Private Skills.</strong> Text listed under <code>private:</code> in a Skill's front matter, and its <code>private/</code> files, belong to the
 first Agent that uses the Skill. Another Agent using it, or a copy of it, is refused. That text never reaches
 another Agent and is hidden in run views unless you hold the <strong>review</strong> right. Values of a reviewer-only type are
 shown as <code>restricted</code> in the same way. A value you type into the graph itself (a literal) is part of the
 workflow's source and is not hidden: everyone who can read that revision sees it. Pass restricted data in as a
-run input or let a step produce it.</p>
-</li>
-<li>
-<p><strong>Hiding.</strong> An owner can hide a component from another person: it disappears from their lists, exports and runs.</p>
-</li>
-<li>
-<p><strong>Changing a binding.</strong> A binding preview also lists the tools the site will have before and after the change,
+run input or let a step produce it.</li>
+<li><strong>Hiding.</strong> An owner can hide a component from another person: it disappears from their lists, exports and runs.</li>
+<li><strong>Changing a binding.</strong> A binding preview also lists the tools the site will have before and after the change,
 and what blocks it. Saving the change as a draft needs the edit right; activating it needs the admin right. If a
 grant is revoked after the preview, the preview is out of date: preview again. A Policy is applied to a workflow
-in two steps: first to the Agent (a new Agent revision), then to the workflow site that uses it.</p>
-</li>
-<li>
-<p><strong>Optional inputs and null.</strong> A run input marked <code>&quot;required&quot;: false</code> may be left out; it is then absent, which is
+in two steps: first to the Agent (a new Agent revision), then to the workflow site that uses it.</li>
+<li><strong>Optional inputs and null.</strong> A run input marked <code>&quot;required&quot;: false</code> may be left out; it is then absent, which is
 not the same as <code>null</code>. <code>null</code> is a value only for a type marked <code>&quot;nullable&quot;: true</code>. The End
-<code>core.project@1</code> returns any values unchanged, with their own types and units.</p>
-</li>
-<li>
-<p><strong>Composition</strong> (the <strong>Compose</strong> section of the Designer's inspector, see
-<a href="../AGENT_STUDIO.md#composition">AGENT_STUDIO.md</a>):</p>
+<code>core.project@1</code> returns any values unchanged, with their own types and units.</li>
+</ul>
+<h2 id="compose-workflows-from-reusable-parts">Compose workflows from reusable parts</h2>
+<ul>
+<li><strong>Composition</strong> (the <strong>Compose</strong> section of the Designer's inspector, see
+<a href="../AGENT_STUDIO.md#composition">AGENT_STUDIO.md</a>):
 <ul>
 <li><strong>Convert an Agent to a child workflow.</strong> Select an Agent node and press <strong>Convert</strong>
 (optionally name the child). The node becomes a call of a new workflow that starts with the same Agent (same
@@ -789,9 +789,10 @@ creates a new project and opens it; if any part is invalid, nothing is imported 
 place in the document and a repair.</li>
 </ul>
 </li>
-<li>
-<p><strong>Interaction mode</strong> appears beside the <strong>Interact</strong> composer. Only Run Time is available. Design Time is shown but disabled.</p>
-</li>
+<li><strong>Interaction mode</strong> appears beside the <strong>Interact</strong> composer. Only Run Time is available. Design Time is shown but disabled.</li>
+</ul>
+<h2 id="choose-run-inputs-and-a-machine">Choose run inputs and a machine</h2>
+<ul>
 <li>
 <p><strong>Launch dialog.</strong> <strong>Run</strong> and <strong>Debug</strong> on the design bar, <strong>Run…</strong> and <strong>Debug…</strong> in <strong>Runs &amp; history → Launch</strong>,
 <strong>F5</strong> (debug) and <strong>Ctrl+F5</strong> (normal run) all open one dialog before anything starts. F5 works in the Designer
@@ -867,8 +868,10 @@ is recorded at once and the run goes on in the background (<code>running</code>)
 profile run of minutes) does not hold the page; the command it runs shows under <strong>On machine</strong> while it runs. See
 <a href="../AGENT_STUDIO.md#machines">AGENT_STUDIO.md</a>.</p>
 </li>
-<li>
-<p><strong>Following a run.</strong> The run shows its status, events, values and usage. A held run offers <strong>step</strong>,
+</ul>
+<h2 id="follow-a-run-and-check-results-and-usage">Follow a run and check results and usage</h2>
+<ul>
+<li><strong>Following a run.</strong> The run shows its status, events, values and usage. A held run offers <strong>step</strong>,
 <strong>continue</strong> and <strong>stop</strong>. A Wait offers <strong>Approve</strong> / <strong>Refuse</strong> or an answer field; when the Wait expects a
 structured record (for example a KernelBench handoff), the field takes the record as JSON. A reply the Wait does not
 accept (one that cites the wrong digest or kernel) is reported as not accepted and the Wait stays open. <strong>Rounds</strong> lists the Loop
@@ -884,42 +887,28 @@ to fork from (a pending approval, an open parallel step, an unfinished write) is
 beside the Round start you may pick instead. A run whose Loop sits in a workflow it calls (for example after an
 intake question) is forked by picking a Round of that workflow; the intake is not asked again, but approvals in the
 new Rounds are. The fork lists the model, provider and tool versions it depends on (unknown when not declared) and
-runs every call again.</p>
-</li>
-<li>
-<p><strong>Checks.</strong> A debug assertion is required or a warning. It passes, fails or is unknown when its evidence is
+runs every call again.</li>
+<li><strong>Checks.</strong> A debug assertion is required or a warning. It passes, fails or is unknown when its evidence is
 missing or you may not read it (never a pass; the two are shown apart); a check whose step never ran is skipped. A
 warning never holds the run or changes its route. Each verdict names the exact values it read. A unit that does not
-fit the value's type is refused before the run starts. A finished run keeps its failed checks in the summary.</p>
-</li>
-<li>
-<p><strong>Waits expire.</strong> An Approval or Clarification not answered within a day takes its <em>timeout</em> route on its own;
-an answer sent later is refused. <strong>continue</strong> on a held run never approves anything.</p>
-</li>
-<li>
-<p><strong>Usage</strong> shows, for each kind of token, the sum of what was reported, how many calls reported it out of how many
+fit the value's type is refused before the run starts. A finished run keeps its failed checks in the summary.</li>
+<li><strong>Waits expire.</strong> An Approval or Clarification not answered within a day takes its <em>timeout</em> route on its own;
+an answer sent later is refused. <strong>continue</strong> on a held run never approves anything.</li>
+<li><strong>Usage</strong> shows, for each kind of token, the sum of what was reported, how many calls reported it out of how many
 could, and the total only when every call reported. A call that reported nothing stays <em>unknown</em> (never 0) and is
 listed; a provider that hides its requests shows everything as unknown. An <em>estimate</em> (counted from the visible
-inputs and answers) is shown apart, with what it leaves out.</p>
-</li>
-<li>
-<p><strong>Limits.</strong> A launch that asks for a hard token limit is refused before anything runs, because no local provider
+inputs and answers) is shown apart, with what it leaves out.</li>
+<li><strong>Limits.</strong> A launch that asks for a hard token limit is refused before anything runs, because no local provider
 can enforce one; the refusal offers the bounds that are enforced instead: the activation budget and the retry
-limit per step. No time limit is offered.</p>
-</li>
-<li>
-<p><strong>Evidence review answers.</strong> When the sources a draft cites change before the answer is sealed, those claims and
+limit per step. No time limit is offered.</li>
+<li><strong>Evidence review answers.</strong> When the sources a draft cites change before the answer is sealed, those claims and
 every claim that depends on them are reopened and researched again; a partial answer lists the open questions and
-which of them the final review judged not covered.</p>
-</li>
-<li>
-<p><strong>Copy a workflow.</strong> A workflow revision can be exported with the exact components it uses and imported into a
+which of them the final review judged not covered.</li>
+<li><strong>Copy a workflow.</strong> A workflow revision can be exported with the exact components it uses and imported into a
 project of the same workspace as a draft, previewed first (an API call for now: see
 <a href="../AGENT_STUDIO.md#export-and-import">AGENT_STUDIO.md</a>). A copy with a missing, changed, foreign or unreadable
-component, a taken name or a call back into itself is refused whole.</p>
-</li>
-<li>
-<p><strong>Performance pack.</strong> With the <code>perf</code> pack installed you can draw a profile / validate / review / merge optimizer
+component, a taken name or a call back into itself is refused whole.</li>
+<li><strong>Performance pack.</strong> With the <code>perf</code> pack installed you can draw a profile / validate / review / merge optimizer
 from an empty project. Its measurements, profiles and pull-request states come from the project's observations
 (added by the operator); a merge is promoted only after the merged head was reviewed and verified, once per merge.
 The reviewer approves at <strong>Review</strong>; <strong>Observe</strong> waits for the provider's pull-request notification and shows no
@@ -927,11 +916,9 @@ Approve button: a reply there is refused. The operator (or a test harness) deliv
 with the merged state it reports, through the project's delivery inbox
 (<code>POST /api/v1/studio/stores/{store}/projects/{project}/deliveries</code>, an admin action; see
 <a href="../AGENT_STUDIO.md#running-and-debugging">AGENT_STUDIO.md</a>). Each delivery id counts once; sending it again returns
-the first answer.</p>
-</li>
-<li>
-<p><strong>Debugging.</strong> The Studio API also has these debugger features (the panes for them are not in the Studio
-window yet; <a href="../AGENT_STUDIO.md#running-and-debugging">AGENT_STUDIO.md</a> lists the routes):</p>
+the first answer.</li>
+<li><strong>Debugging.</strong> The Studio API also has these debugger features (the panes for them are not in the Studio
+window yet; <a href="../AGENT_STUDIO.md#running-and-debugging">AGENT_STUDIO.md</a> lists the routes):
 <ul>
 <li><strong>Step Into / Over / Out</strong> from a held gate, and a <strong>hold</strong> of the whole run.</li>
 <li><strong>Pin</strong> a moment of the run: a pinned view never changes, it only shows that newer activity exists. Step back
@@ -944,8 +931,10 @@ work, changed mappings and the verdicts of each check.</li>
 to hold every retry attempt (<code>&quot;perAttempt&quot;: true</code>).</li>
 </ul>
 </li>
-<li>
-<p><strong>Messages instead of JSON.</strong> A workflow whose input is a <code>UserMessage</code> or <code>MixedMessage</code> can be started with a message
+</ul>
+<h2 id="send-messages-and-performance-requests">Send messages and performance requests</h2>
+<ul>
+<li><strong>Messages instead of JSON.</strong> A workflow whose input is a <code>UserMessage</code> or <code>MixedMessage</code> can be started with a message
 (<code>POST /api/v1/studio/stores/{store}/messages</code>, target <code>runtime</code>). Your text is kept exactly as written, sending
 the same request again (after a lost response) returns the same run, and Design Time messages are refused without
 changing anything. If the workflow interprets the message and something is missing or ambiguous, it asks a
@@ -972,19 +961,14 @@ questions (each with its own <strong>Answer</strong> box) and its result appear 
 run on its last step. Approvals the run waits for are listed separately and are given in the run view, never from
 Interact. Switching side panel tabs or hiding the panel keeps the conversation, unsent message and unfinished answers.
 Unsent message text stays with its workflow while you look at other projects. If your access is removed,
-the tab clears what it showed. <strong>Design Time</strong> is shown but not available yet.</p>
-</li>
-<li>
-<p><strong>Performance requests.</strong> With the <code>intake</code>, <code>perf</code> and <code>perftask</code> packs a performance optimizer can start from a
+the tab clears what it showed. <strong>Design Time</strong> is shown but not available yet.</li>
+<li><strong>Performance requests.</strong> With the <code>intake</code>, <code>perf</code> and <code>perftask</code> packs a performance optimizer can start from a
 sentence (&quot;Optimize the kernel in the local test profile.&quot;). The workflow asks for what is missing (the metric,
 bound and goal with its unit) before any profiling. A run may be pinned to one of the workflow's authorized
 profiles (the optional <code>profile</code> input); a pin outside them fails the run with <code>access_denied</code>. A request for a
-device no authorized profile covers ends <code>partial</code> with <code>profile_unavailable</code>; no other device is used instead.</p>
-</li>
-<li>
-<p><strong>People.</strong> The signed-in user is the workspace's owner. To act as the workspace's reviewer, paste its token
-(from the store's <code>.principals.json</code> beside its database file) into <strong>Settings → Principal token</strong> and choose <strong>Apply token</strong>.</p>
-</li>
+device no authorized profile covers ends <code>partial</code> with <code>profile_unavailable</code>; no other device is used instead.</li>
+<li><strong>People.</strong> The signed-in user is the workspace's owner. To act as the workspace's reviewer, paste its token
+(from the store's <code>.principals.json</code> beside its database file) into <strong>Settings → Principal token</strong> and choose <strong>Apply token</strong>.</li>
 </ul>
 <p>Capability packs and a project's source documents are installed by the operator with
 <code>python -m backend.app.studio</code> (see <a href="../AGENT_STUDIO.md#capability-packs-and-source-collections">AGENT_STUDIO.md</a>).</p>

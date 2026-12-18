@@ -48,7 +48,7 @@ def build(output):
     tokens = md.parse((DOCS / 'USER_GUIDE.md').read_text(encoding='utf-8'))
 
     def summary(start):
-        # The opening paragraph after the guide title and each main heading doubles as index copy.
+        # The opening paragraph after each main heading doubles as index copy.
         if tokens[start + 3].type != 'paragraph_open':
             raise ValueError(f'Missing introductory paragraph: {tokens[start + 1].content}')
         return md.renderer.render(tokens[start + 3:start + 6], md.options, {})
@@ -77,8 +77,17 @@ def build(output):
     def link(path):
         return f'<a href="{path}">{escape(sections[path][0])}</a>'
 
+    def rewrite_links(token):
+        for child in token.children or []:
+            if child.type == 'link_open':
+                href = child.attrGet('href')
+                if href.startswith('#'):
+                    child.attrSet('href', destinations[href[1:]])
+                elif not re.match(r'^(?:\w+:|/)', href):
+                    child.attrSet('href', '../' + href)
+
     pages = {}
-    cards = []
+    cards = {}
     paths = list(sections)
     for parent, children in groups.items():
         items = []
@@ -103,21 +112,16 @@ def build(output):
                         heading = part[number + 1].content
                         keywords.append(heading)
                         outline.append(f'<li><a href="#{token.attrGet("id")}">{escape(heading)}</a></li>')
+                rewrite_links(token)
                 bold = False
                 for child in token.children or []:
-                    if child.type == 'link_open':
-                        href = child.attrGet('href')
-                        if href.startswith('#'):
-                            child.attrSet('href', destinations[href[1:]])
-                        elif not re.match(r'^(?:\w+:|/)', href):
-                            child.attrSet('href', '../' + href)
                     if child.type == 'strong_open':
                         bold = True
                     elif child.type == 'strong_close':
                         bold = False
                     elif bold or child.type == 'code_inline':
                         keywords.append(child.content)
-            tag = 'h2' if path == parent else 'li'
+            tag = 'h3' if path == parent else 'li'
             labels = escape(' '.join(dict.fromkeys(keywords)))
             items.append(f'<{tag} data-labels="{labels}">{link(path)}</{tag}>')
             body = '' if path == parent else f'Part of {link(parent)}'
@@ -130,17 +134,39 @@ def build(output):
             prev = '← ' + link(paths[pos - 1]) if pos else ''
             nxt = link(paths[pos + 1]) + ' →' if pos + 1 < len(paths) else ''
             pages[path] = page(title, body + f'<nav><span>{prev}</span><span>{nxt}</span></nav>')
-        cards.append('<section>' + items[0] + summary(sections[parent][1])
-                     + '<ul>' + ''.join(items[1:]) + '</ul></section>')
+        more = (f'<details><summary>Related guides ({len(children)})</summary><ul>'
+                + ''.join(items[1:]) + '</ul></details>') if children else ''
+        cards[parent] = '<article>' + items[0] + summary(sections[parent][1]) + more + '</article>'
 
-    pages['index.html'] = page('User guide', '<h1>Wiki Agent Workspace</h1>\n' + summary(0) + '''
-<p>Choose a feature below for a practical example. Select any screenshot to see the sample workspace full size.</p>
+    # The Markdown task list sets the order of the cards. Child links live inside their parent card.
+    intro = tokens[3:sections[paths[0]][1]]
+    for token in intro:
+        rewrite_links(token)
+    start = next(i for i, t in enumerate(intro) if t.type == 'bullet_list_open')
+    end = next(i for i, t in enumerate(intro) if t.type == 'bullet_list_close')
+    categories = []
+    for row in intro[start:end]:
+        if row.type != 'inline':
+            continue
+        name = next(c.content for c in row.children if c.type == 'text' and c.content).rstrip(':')
+        links = [c.attrGet('href').split('#')[0] for c in row.children if c.type == 'link_open']
+        topics = '\n'.join(cards.pop(path) for path in links if path in groups)
+        categories.append(f'<section><h2>{escape(name)}</h2><div class="topics">{topics}</div></section>')
+    if cards:
+        raise ValueError(f'Missing from Markdown task list: {list(cards)}')
+    # Use the paragraph before the numbered walkthrough as its disclosure label.
+    steps = next(i for i, t in enumerate(intro) if t.type == 'ordered_list_open')
+    finish = next(i for i, t in enumerate(intro) if t.type == 'ordered_list_close')
+    welcome = md.renderer.render(intro[:steps - 3], md.options, {})
+    label = md.renderer.render(intro[steps - 2:steps - 1], md.options, {})
+    walkthrough = md.renderer.render(intro[steps:finish + 1], md.options, {})
+    welcome += f'<details class="walkthrough"><summary>{label}</summary>{walkthrough}</details>'
+    setup = md.renderer.render(intro[end + 1:end + 4], md.options, {})
+    pages['index.html'] = page('User guide', '<h1>Wiki Agent Workspace</h1>\n' + welcome + '''
 <label hidden>Search by feature, heading or control name
 <input type="search" placeholder="Try Upload, New chat or Diff review"></label>
 <p role="status"></p>
-<div class="topics">
-''' + '\n'.join(cards) + '''
-</div>
+''' + '\n'.join(categories) + setup + '''
 <script src="search.js"></script>''')
     output.mkdir(exist_ok=True, parents=True)
     for old in output.glob('*.html'):

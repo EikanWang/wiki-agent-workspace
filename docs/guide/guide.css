@@ -4,6 +4,8 @@
 }
 body { font: 1.05rem/1.65 system-ui, sans-serif; margin: auto; max-width: 76ch; padding: 0 5% 4rem; overflow-wrap: anywhere; }
 body:has(.topics) { max-width: 70rem; }
+main > p, .walkthrough { max-width: 72ch; }
+.walkthrough { margin-bottom: 1rem; }
 header, nav { padding: 1.3rem 0; font-weight: 600; }
 header { border-bottom: 1px solid var(--line); margin-bottom: 2rem; }
 nav { border-top: 1px solid var(--line); margin-top: 3rem; display: flex; gap: 2rem; justify-content: space-between; }
@@ -15,13 +17,14 @@ blockquote { margin: 1.5rem 0; padding: .1rem 1.25rem; border-left: .25rem solid
 blockquote strong:first-child { color: var(--accent); }
 .screenshot { display: block; text-align: center; font-size: .93rem; cursor: zoom-in; margin-bottom: 2rem; }
 .screenshot img { display: block; max-width: 100%; max-height: 65vh; margin: auto auto .5rem; border: 1px solid var(--line); border-radius: .45rem; box-sizing: border-box; }
-h1, h2 { line-height: 1.25; text-wrap: balance; }
+h1, h2, h3 { line-height: 1.25; text-wrap: balance; }
 h1 { font-size: clamp(1.8rem, 5vw, 2.7rem); }
 input { display: block; font: inherit; padding: .6rem; margin-top: .4rem; width: min(100%, 34rem); }
 .topics { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); }
-section, input, pre { border: 1px solid var(--line); border-radius: .6rem; }
-section, pre { padding: 1rem; }
-section h2 { margin: 0; font-size: 1.15rem; }
+article, input, pre { border: 1px solid var(--line); border-radius: .6rem; }
+article, pre { padding: 1rem; }
+article h3 { margin: 0; font-size: 1.15rem; }
+article p:last-child { margin-bottom: 0; }
 ul, ol { padding-left: 1.4em; }
 ul:empty { display: none; }
 li + li { margin-top: .45rem; }

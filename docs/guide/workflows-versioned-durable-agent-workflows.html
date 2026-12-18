@@ -8,31 +8,30 @@
 <header><a href="index.html">Wiki Agent Workspace / User guide</a></header>
 <main>
 Part of <a href="agent-systems-teams-of-agents.html">Agent systems (teams of agents)</a><h1 id="workflows-versioned-durable-agent-workflows">Workflows (versioned, durable agent workflows)</h1>
-<details><summary>On this page</summary><ul><li><a href="#data-flow-workflows-and-the-data-editor-schema-4">Data-flow workflows and the Data editor (schema 4)</a></li><li><a href="#the-component-library">The component library</a></li><li><a href="#topic-525">Component library</a></li><li><a href="#agents-placed-in-a-workflow-the-agent-stencil">Agents placed in a workflow (the Agent stencil)</a></li><li><a href="#composite-agents-a-workflow-called-as-an-agent">Composite Agents (a workflow called as an Agent)</a></li></ul></details>
+<details><summary>On this page</summary><ul><li><a href="#add-import-or-export-a-shared-workflow">Add, import or export a shared workflow</a></li><li><a href="#design-and-validate-a-shared-workflow">Design and validate a shared workflow</a></li><li><a href="#run-a-saved-workflow-revision">Run a saved workflow revision</a></li><li><a href="#data-flow-workflows-and-the-data-editor-schema-4">Data-flow workflows and the Data editor (schema 4)</a></li><li><a href="#inspect-and-edit-data-values-and-types">Inspect and edit data values and types</a></li><li><a href="#the-component-library">The component library</a></li><li><a href="#topic-546">Component library</a></li><li><a href="#agents-placed-in-a-workflow-the-agent-stencil">Agents placed in a workflow (the Agent stencil)</a></li><li><a href="#composite-agents-a-workflow-called-as-an-agent">Composite Agents (a workflow called as an Agent)</a></li></ul></details>
+<p>Use <strong>Agent Studio → Workflows</strong> for workflows shared across workspaces. Choose <a href="agent-studio-design-run-and-debug-typed-agent-workflows.html#which-studio-section-should-i-open">Projects</a> when you need a separate component library for each project.</p>
 <blockquote>
-<p><strong>Example: Trace a data dependency.</strong> In <strong>Workflows</strong>, add the <strong>Profile analysis (native, schema 4)</strong> template. Open its design and follow the connection from the input profile to the analysis step. Select the step and inspect the input mapping before editing it.</p>
+<p><strong>Example: Trace a data dependency.</strong> Select <strong>Profile analysis (native, schema 4)</strong> and click <strong>+ Add</strong>. Open its design and follow the connection from the input profile to the analysis step. Select the step and inspect the input mapping before editing it.</p>
 </blockquote>
 <p><a class="screenshot" href="images/workflow.png"><img src="images/workflow.png" alt="Profile analysis in the Designer with connected inputs and processing steps"><span>Profile analysis in the Designer with connected inputs and processing steps · Open full size</span></a></p>
-<p>Choose <strong>Agent Studio → Workflows</strong> to see your workflows: definitions made of agents, tasks, waits, bounded
-loops and an end node, run by a durable engine that survives server restarts. The format, the engine and the live
+<p>Workflows combine agents, tasks, waits, bounded loops and an end node. Runs survive server restarts. The format, the engine and the live
 configuration are described in <a href="../WORKFLOWS.md">WORKFLOWS.md</a>.</p>
+<h2 id="add-import-or-export-a-shared-workflow">Add, import or export a shared workflow</h2>
 <ul>
-<li>
-<p><strong>Add one.</strong> Pick a template (<em>Wiki evidence review</em> or <em>Kernel performance optimization</em>, both revision 4 on the
-registry release <code>reference@4</code>) and click <strong>+ Add</strong>. <strong>Import…</strong> reads a <code>workflow.json</code> definition, or a project
+<li><strong>Add one.</strong> Pick a template and click <strong>+ Add</strong>. Besides <em>Profile analysis (native, schema 4)</em>, examples include
+<em>Wiki evidence review</em> and <em>Kernel performance optimization</em> (both revision 4 on the registry release <code>reference@4</code>).
+<strong>Import…</strong> reads a <code>workflow.json</code> definition, or a project
 file exported with <strong>Export</strong>. A definition imported on its own gets the automatic layout. An older schema-1 file is
 converted once on import to schema 2 on the release <code>reference@1</code>, so it keeps the behaviour it was written for.
-A key given twice in the file is reported at its path.</p>
-</li>
-<li>
-<p><strong>Export</strong> downloads a portable project, <code>&lt;id&gt;-r&lt;revision&gt;.project.json</code>. It holds <code>workflow.json</code> (the executable
+A key given twice in the file is reported at its path.</li>
+<li><strong>Export</strong> downloads a portable project, <code>&lt;id&gt;-r&lt;revision&gt;.project.json</code>. It holds <code>workflow.json</code> (the executable
 definition) and <code>layout.json</code> (node positions keyed by the workflow id, the revision and the node path). The
-closed JSON Schemas of both formats are linked from the <strong>JSON</strong> tab.</p>
-</li>
-<li>
-<p>The header shows the definition's <strong>registry</strong> release. The editor offers the handlers, roles and Skills of that
-release.</p>
-</li>
+closed JSON Schemas of both formats are linked from the <strong>JSON</strong> tab.</li>
+<li>The header shows the definition's <strong>registry</strong> release. The editor offers the handlers, roles and Skills of that
+release.</li>
+</ul>
+<h2 id="design-and-validate-a-shared-workflow">Design and validate a shared workflow</h2>
+<ul>
 <li>
 <p><strong>Design.</strong> The canvas draws each loop as a container with its nodes inside:</p>
 <ul>
@@ -110,6 +109,9 @@ left it (revision, tab, selection, unsaved edits). <strong>Create draft</strong>
 bytes; saving it changes no workflow, release or run. An edited graph or a draft has no resolved binding, so the
 inspector says to save a revision first. See <a href="../SKILL_PACKAGES.md#bound-skills">SKILL_PACKAGES.md</a>.</p>
 </li>
+</ul>
+<h2 id="run-a-saved-workflow-revision">Run a saved workflow revision</h2>
+<ul>
 <li>
 <p><strong>Runs.</strong> The <strong>Runs</strong> tab starts runs of the saved revision.</p>
 <ul>
@@ -285,8 +287,10 @@ profile's trace reference with its digest. The Analyst sees neither: it only eve
 field the observer may not see shows <strong>🔒 restricted</strong> and has nothing to add, edit or remove. Switching the
 observer reloads every value as the new observer sees it; nothing read or typed as the other one stays.</p>
 </li>
-<li>
-<p>Click a data node to open the <strong>Data editor</strong>:</p>
+</ul>
+<h2 id="inspect-and-edit-data-values-and-types">Inspect and edit data values and types</h2>
+<ul>
+<li>Click a data node to open the <strong>Data editor</strong>:
 <ul>
 <li><strong>Structure</strong> shows the type: fields, units, required and nullable flags, and restricted fields (🔒).
 <strong>Draft a change…</strong> checks a draft record type against the revision shown. It lists each change, whether it
@@ -337,18 +341,15 @@ differ.</li>
 <li><strong>Lineage</strong> shows the producer, the consumers and each version's origin, operation id and digest.</li>
 </ul>
 </li>
-<li>
-<p>Click an operation to see its kind, handler, ports and routes, and, for the selected run, the input each agent
-call captured with its SHA-256 and the <strong>Skill loader receipt</strong> (the Skill, the package and its digest).</p>
-</li>
-<li>
-<p><strong>Runs</strong> starts a run of the revision shown. Choose the <strong>world</strong> (a fixture: its scripted model and seeded
+<li>Click an operation to see its kind, handler, ports and routes, and, for the selected run, the input each agent
+call captured with its SHA-256 and the <strong>Skill loader receipt</strong> (the Skill, the package and its digest).</li>
+<li><strong>Runs</strong> starts a run of the revision shown. Choose the <strong>world</strong> (a fixture: its scripted model and seeded
 inputs) and, for each run input, where its value comes from: the fixture, a stored version, or <strong>typed here</strong> in
 the same editors as under Values. Editing a value makes it a typed input. A typed input carries only what the
 observer can see. For each run the tab shows the pinned identities (product, schema, workflow revision, registry
 release), the bindings, every data version, and each agent invocation with the captured input, its SHA-256 and
 the Skill loader receipt. A run whose projection rejects its input fails with <code>invalid_input</code> and makes no model
-call. Fixture runs are labelled <strong>SYNTHETIC</strong>.</p>
+call. Fixture runs are labelled <strong>SYNTHETIC</strong>.
 <ul>
 <li><strong>live model calls</strong> (when the Agent leaves are adopted onto a live model profile, below) runs the revision
 with real model answers. It needs typed or stored inputs, never a fixture's, and the run is labelled <strong>LIVE</strong>.
@@ -356,17 +357,12 @@ Each call spends the provider account's credits. Enable calls until restart in <
 → Launch → Live model calls</strong>, or set <code>[workflows] live_models = true</code> in <code>config.toml</code> for the startup default.</li>
 </ul>
 </li>
-<li>
-<p><strong>Unsaved work.</strong> An edited value, a schema draft, a correction and typed run inputs are unsaved until you save or
+<li><strong>Unsaved work.</strong> An edited value, a schema draft, a correction and typed run inputs are unsaved until you save or
 submit them. Changing the observer, the revision, the node, the view or the tab then asks first: <strong>Save</strong> (for
-an edited value), <strong>Discard</strong> or <strong>Cancel</strong>. Commit binding keeps the inspector open on the new revision.</p>
-</li>
-<li>
-<p><strong>Errors.</strong> A request that fails (a save, a preview, an export, a delete, loading a run, storing the layout)
-shows the server's code and message in the header.</p>
-</li>
-<li>
-<p><strong>The demonstration</strong>:</p>
+an edited value), <strong>Discard</strong> or <strong>Cancel</strong>. Commit binding keeps the inspector open on the new revision.</li>
+<li><strong>Errors.</strong> A request that fails (a save, a preview, an export, a delete, loading a run, storing the layout)
+shows the server's code and message in the header.</li>
+<li><strong>The demonstration</strong>:
 <ol>
 <li>Add the template (revision 1, <code>profile-demo@1</code>). On <strong>Runs</strong>, choose the world <strong>profile-expanded</strong> and click
 <strong>▶ Start run</strong>. The Analyst gets bandwidth only.</li>
@@ -383,7 +379,7 @@ changed <code>requiredIds</code> and the first differing value, <code>visible.co
 </li>
 </ul>
 <h2 id="the-component-library">The component library</h2>
-<p id="topic-525"><strong>Component library</strong> (under the Skill packages in the sidebar) lists what this host can put into a workflow:
+<p id="topic-546"><strong>Component library</strong> (under the Skill packages in the sidebar) lists what this host can put into a workflow:
 Skills, Agents, workflows, data types, examples, models, tools and stencils. See
 <a href="../WORKFLOWS.md#the-component-library">WORKFLOWS.md</a> for the rules and the API.</p>
 <ul>

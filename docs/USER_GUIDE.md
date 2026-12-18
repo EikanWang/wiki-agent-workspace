@@ -1,25 +1,26 @@
 # User guide
 
-Wiki Agent Workspace is a browser app for reading your wikis, working with AI agents and reviewing changes to files and code. Start by opening a folder. Select a passage to ask a question, use Diff review to check edits, or open Agent Studio to turn a recurring task into a reusable workflow.
+Read wikis, ask agents questions and review changes in your browser. Build workflows in [Agent Studio](#agent-studio-design-run-and-debug-typed-agent-workflows).
+
+**First task: read a file and clarify a sentence**
+
+1. [Sign in](#signing-in) and [open a folder](#folders-multi-root) with **＋ → Add folder**.
+2. [Open a Markdown file](#reading-documents) from the file tree. Choose a heading in the outline to jump to that section. You can stop here: reading needs neither Git nor an agent.
+3. With a configured agent, switch to **Discuss**, select a sentence and [ask](#asking-about-a-passage) “What does this mean?” Press Enter.
+4. To try an edit, use a Git folder with no pending changes and an agent that supports previews. Choose [Preview change](#editing-through-the-agent), quote the sentence and ask for a simpler version. Select **Generate preview**. Choose **Apply** only if the meaning is intact.
+5. After applying, open [Diff](#diff-review) against **HEAD** (the commit you currently have checked out). Verify that only the intended sentence changed. Your edit is saved but still uncommitted.
+
+**Browse by task**
+
+- **Set up your workspace:** [Sign in](#signing-in) · [Folders](#folders-multi-root) · [Search](#searching) · [Upload](#uploading-from-your-computer) · [Local files](#local-files) · [Layout](#window-layout) · [Keyboard](#keyboard) · [Mobile](#mobile)
+- **Read and ask:** [Documents](#reading-documents) · [Ask about a passage](#asking-about-a-passage) · [Discussions](#discussions-panel) · [Chats](#chats-talk-with-a-project-directly) · [Recent sessions](#agent-sessions-recent-conversations) · [Sessions and models](#agent-sessions-and-models) · [Agent preferences](#agent-preferences)
+- **Edit and review documents:** [Edit yourself](#editing-a-file-yourself) · [Preview agent edits](#editing-through-the-agent) · [Locks](#locks) · [Diff review](#diff-review) · [Document reviews](#reviews-stash-then-submit) · [Commit and push](#committing-pushing-pull-requests)
+- **Track work and review code:** [Recent work](#recent-work) · [After a reload](#after-a-reload-or-closing-the-browser) · [To-do list](#to-do-list) · [GitHub reviews](#reviews-github) · [PR Development](#pr-development) · [Repo Insights](#repo-insights)
+- **Run tools and automate tasks:** [Terminal](#terminal) · [Machines](#machines) · [Monitor agents](#agents-monitor) · [Agent Studio](#agent-studio-design-run-and-debug-typed-agent-workflows) · [Teams](#agent-systems-teams-of-agents) · [Shared workflows](#workflows-versioned-durable-agent-workflows) · [AI Radar](#ai-radar)
+
+[Installation](DEPLOYMENT.md) · [Configuration](CONFIGURATION.md) · [Troubleshooting](OPERATIONS.md)
 
 For individual feature pages, open the [HTML guide](guide/index.html) in your browser.
-
-Installation is in [DEPLOYMENT.md](DEPLOYMENT.md) — in
-short, `scripts/install.sh` sets everything up and prints the address and the access token, and
-`scripts/doctor.sh` tells you what is missing for a feature — settings in [CONFIGURATION.md](CONFIGURATION.md),
-troubleshooting in [OPERATIONS.md](OPERATIONS.md).
-
-Contents: [Signing in](#signing-in) · [Window layout](#window-layout) · [Folders (multi-root)](#folders-multi-root) ·
-[Searching](#searching) · [Chats](#chats-talk-with-a-project-directly) · [Uploading](#uploading-from-your-computer) ·
-[Local files](#local-files) · [Reviews (GitHub)](#reviews-github) · [PR Development](#pr-development) ·
-[Machines](#machines) · [Agents (monitor)](#agents-monitor) · [After a reload](#after-a-reload-or-closing-the-browser) ·
-[Reading](#reading-documents) · [Asking about a passage](#asking-about-a-passage) ·
-[Discussions panel](#discussions-panel) · [HTML answers](#html-answers-the-md--html-switches) ·
-[Agent sessions and models](#agent-sessions-and-models) · [Editing a file yourself](#editing-a-file-yourself) ·
-[Editing through the agent](#editing-through-the-agent) · [Locks](#locks) · [Diff review](#diff-review) ·
-[Reviews](#reviews-stash-then-submit) · [Committing, pushing, pull requests](#committing-pushing-pull-requests) ·
-[Recent work](#recent-work) · [Terminal](#terminal) · [Repo Insights](#repo-insights) · [AI Radar](#ai-radar) ·
-[To-do list](#to-do-list) · [Keyboard](#keyboard) · [Mobile](#mobile)
 
 ## Signing in
 
@@ -64,7 +65,7 @@ Arrange the file tree, document outline, reader and discussion panel to fit your
   [**Local files**](#local-files), [**Reviews**](#reviews-github) (GitHub, when signed in as the server's owner),
   [**PR Development**](#pr-development), [**Agents**](#agents-monitor), **Terminal**, [**Repo
   Insights**](#repo-insights), [**AI Radar**](#ai-radar), [**Machines**](#machines) and [**Agent
-  systems**](#agent-systems-teams-of-agents). Drag an icon to reorder
+  Studio**](#agent-studio-design-run-and-debug-typed-agent-workflows). Drag an icon to reorder
   them, or right-click one for **Move up**, **Move down** and **Reset to the default order**; the order is kept.
 - **Terminal** is the wiki's Terminal view on its own: the server's terminals are listed in the sidebar (**+** opens
   one in your home folder, **+ New terminal in a folder…** one where you choose, **+ New terminal on a machine…** an
@@ -360,6 +361,8 @@ counts). Once all are resolved the PR is back in its section by itself (at the n
 its tab). The PR's tab says **Waiting for the author: n Copilot must-fix comments unresolved**, with links to the
 threads. In watched repositories the rows keep the badge and stay listed.
 
+#### Prioritize and defer pull requests
+
 **Priority levels.** Every row ends with its level badge (*P0 Urgent*, *P1 High*, *P2 Normal*, *P3 Low* by default; a
 pale badge is the default level, ✎ set by hand, 🤖 decided by the agent). Hover it for why; click it to **set the
 level by hand**, go **back to rules / agent**, or **ask the agent again**. A PR's level is:
@@ -406,6 +409,8 @@ level by hand**, go **back to rules / agent**, or **ask the agent again**. A PR'
   files (*Files summarized by*, also when every summary came from the cache).
 - **Categories** — the order and names of the three sections.
 The level filter next to the sort (*only P0*, *P0–P1*…) shows only the more urgent PRs.
+#### Refresh the list and automate reviews
+
 **Opening a PR quickly (⚙ → Cache).** PR Review keeps a local copy of each pull request — details, files and diffs,
 viewed marks, checks, review threads, conversation, contributors, and the files you expand — in a folder
 (`<state_dir>/github-cache` by default; private: mode 0700/0600). A PR's tab opens at once from it, shows **cached ·
@@ -464,6 +469,9 @@ and what was reviewed recently, and **Runs with** what automatic reviews use: yo
 preferences of the wiki each review runs in (one line per wiki when your repositories' wikis differ). A repository
 without an agent wiki uses the wiki most of your repositories use (else the first open one). Every review, automatic
 or not, runs in a session of its own, so a one-off agent or model never carries over to the next review of the PR.
+
+#### Investigate issues and RFCs
+
 **Issues and RFCs** (below the pull requests; ⚙ → **Issues**): Reviews also lists open GitHub issues to look at,
 searched in the **issue repositories** (pytorch/pytorch and intel/torch-xpu-ops by default) in the background, at most
 every 10 minutes (↻ searches again when the last search is over a minute old), without slowing down the PR list:
@@ -496,7 +504,9 @@ analysis runs in (the repository's, else the one chosen in the tab): **Analysis 
 **Agent** beside **Analyze root cause** in the tab, change them for the next analysis only. The analysis and the Issues
 status line (*Runs with*, per wiki when they differ) say what it ran with. Under ⚙ → Issues you can also turn the list off, match keywords
 in titles only, and edit each list of repositories, labels and keywords (**Save and search again**).
-- each PR is a compact row: the CI dot and the title (up to two lines), then one line with the status (Draft /
+#### Filter and search GitHub pull requests
+
+- Each PR is a compact row: the CI dot and the title (up to two lines), then one line with the status (Draft /
   Merged / Closed), #number, author, last update and size (+/−), then — on a line of its own, never cut off —
   what waits for you: the agent's *🤖 N suggestions to confirm* (or *reviewing…*, *queued*, *review failed*),
   Copilot's *must-fix*, a deferral; then one line of the other badges (source, labels…). The right edge of the row
@@ -550,7 +560,10 @@ in titles only, and edit each list of repositories, labels and keywords (**Save 
   in a *Watched repositories* section), stop watching it, and **show again** a
   hidden repository. Hover a repository and click **×** to **hide** it (after a confirmation; stopping watching
   a repository is confirmed too). Kept on the server (`kv_settings`);
-- clicking a PR opens it as a **tab** next to your documents (remembered like them):
+
+#### Check the conversation, reviewers and CI status
+
+- Clicking a PR opens it as a **tab** next to your documents (remembered like them):
   - The header shows **Ready for review** or **Draft — not ready for review** next to the state, and acts on
     GitHub at once: **Ready for review** / **Convert to draft**, **Close PR** (confirmed), **Reopen**.
   - An **issue** link (`#123` that is not a PR) opens the issue: description, comments (add one), assignees, and
@@ -629,6 +642,9 @@ in titles only, and edit each list of repositories, labels and keywords (**Save 
     guessed affiliation (Intel, Meta, NVIDIA, … from company, emails and organizations). Click a person for
     details: commit emails, company, organizations, location, website, bio, joined; tick **details** to also load
     each public email (one GitHub request per person).
+
+#### Inspect changed files and comment on lines
+
   - **Files**: the diff of every changed file, **Unified** or **Side by side** (remembered); long files start
     folded. *n / N files viewed*, unresolved threads and **Jump to file…** at the top.
   - **All reviewers' threads** at their lines; comments on a whole file at the top of it; threads on code that
@@ -671,6 +687,9 @@ in titles only, and edit each list of repositories, labels and keywords (**Save 
     closes the list.
   - **Ask agent** on a file's header asks about all of that file's changes (its diff goes with the question);
     the same box can instead add a review comment on the whole file.
+
+#### Request an agent review and verify findings
+
   - **Agent review**: opens the review sheet. Its question is prefilled (edit it to focus the review) and its
     **Agent** button shows your *Pull request reviews* preferences of the PR's wiki: choose another agent, model,
     level or an agent system (a team, Agent Studio → Teams) and instructions for this review only, or keep the
@@ -728,6 +747,9 @@ in titles only, and edit each list of repositories, labels and keywords (**Save 
     evidence and what it did not verify. It is attached to the next commit you make from the app (the commit
     result says if the commit holds something else than the agent described) and the review of that commit gets
     it; the reviewer re-checks it at the reviewed commit rather than trusting it.
+
+#### Teach the agent your review criteria
+
   - **The agent learns from your reviews.** Each suggestion shows its severity (*blocker*, *major*, *minor*,
     *nit*) and kind. What you do with it is what the agent learns from: **Apply** it as written, edit it first
     (*edited ▸* shows what the agent wrote), or **Discard** it and click why — *Wrong*, *Nitpick*, *Not
@@ -794,6 +816,9 @@ in titles only, and edit each list of repositories, labels and keywords (**Save 
     saved text; the list shows what it will get (a name defined twice: the first wins). A skill of the local
     checkout is tracked by that repository's git: editing it makes the checkout dirty (the app then stops
     fast-forwarding it), so copy it into the wiki's `.claude/skills` under another name instead.
+
+#### Submit a review to GitHub
+
   - **Finish review (n)** (n = your pending comments plus applied suggestions): an optional summary and *Comment* / *Approve* / *Request changes*, then **Submit**
     publishes everything to GitHub as one review, as the server's `gh` account (shown in the box). If GitHub
     refuses (e.g. the PR changed and a line no longer exists), nothing is left half-published on GitHub and the
@@ -1392,25 +1417,20 @@ is kept for your account; at least one part stays ticked.
 
 ## Agent systems (teams of agents)
 
-Give agents separate responsibilities and decide who delegates work, reviews drafts or delivers the answer.
+Open **Agent Studio → Teams** to assign roles, delegate work and review drafts. No Studio project is required.
 
-> **Example: Review a release announcement.** In **Agent Studio → Teams**, select **Writer and critic** and choose **+ New**. Inspect the two roles. The writer produces a draft and the critic can return it for revision before you receive it.
+> **Example: Review a release announcement.** Select **Writer and critic** and choose **+ New**. Inspect the two roles, then [try a release claim with supporting evidence](#review-a-release-claim-with-a-writer-and-critic).
 
 ![The Writer and critic team with a review link between the two agents](guide/images/team.png)
 
-The separate **Agent systems** activity has retired. Choose **Agent Studio → Teams** to find saved teams
-such as WIKI READER. Their settings, skills and run history stay in place; no import or Studio project is
-required. The picker also opens **Workflows**, **Skill packages** and **Component library**. Studio
-remembers the last workspace in this browser.
-
-Open **Agent Studio → Teams** to design a team of agents, each with
-its own responsibility, and run it on a task. The sidebar lists your systems; pick a template and click **+ New**:
+The sidebar lists saved teams, including those from **Agent systems**. Their settings, skills and run history
+are available without importing anything. To create a team, pick a template and click **+ New**:
 
 - **Blank** — one agent to start from;
 - **Supervisor and workers** — a lead plans, delegates to a researcher and a coder (in parallel) and combines their
   answers; a reviewer checks the coder's work;
 - **Pipeline** — spec writer → implementer → tester, each handing the work on;
-- **Writer and critic** — a writer drafts, a critic sends the draft back with feedback until it approves it.
+- **Writer and critic** — the critic approves a draft or requests changes. The run can end at the review round limit with an unreviewed revision. Check the final wording yourself.
 
 To rename a system, hover over it in the list and click **✎** (or double-click its name), type the new name and press
 **Enter**; **Esc** or clicking elsewhere keeps the old one. The open system's title and breadcrumbs follow. You can also
@@ -1698,16 +1718,20 @@ use paid models. They leave proposed changes for you to review. Check History fo
 
 ### Workflows (versioned, durable agent workflows)
 
-> **Example: Trace a data dependency.** In **Workflows**, add the **Profile analysis (native, schema 4)** template. Open its design and follow the connection from the input profile to the analysis step. Select the step and inspect the input mapping before editing it.
+Use **Agent Studio → Workflows** for workflows shared across workspaces. Choose [Projects](#which-studio-section-should-i-open) when you need a separate component library for each project.
+
+> **Example: Trace a data dependency.** Select **Profile analysis (native, schema 4)** and click **+ Add**. Open its design and follow the connection from the input profile to the analysis step. Select the step and inspect the input mapping before editing it.
 
 ![Profile analysis in the Designer with connected inputs and processing steps](guide/images/workflow.png)
 
-Choose **Agent Studio → Workflows** to see your workflows: definitions made of agents, tasks, waits, bounded
-loops and an end node, run by a durable engine that survives server restarts. The format, the engine and the live
+Workflows combine agents, tasks, waits, bounded loops and an end node. Runs survive server restarts. The format, the engine and the live
 configuration are described in [WORKFLOWS.md](WORKFLOWS.md).
 
-- **Add one.** Pick a template (*Wiki evidence review* or *Kernel performance optimization*, both revision 4 on the
-  registry release `reference@4`) and click **+ Add**. **Import…** reads a `workflow.json` definition, or a project
+#### Add, import or export a shared workflow
+
+- **Add one.** Pick a template and click **+ Add**. Besides *Profile analysis (native, schema 4)*, examples include
+  *Wiki evidence review* and *Kernel performance optimization* (both revision 4 on the registry release `reference@4`).
+  **Import…** reads a `workflow.json` definition, or a project
   file exported with **Export**. A definition imported on its own gets the automatic layout. An older schema-1 file is
   converted once on import to schema 2 on the release `reference@1`, so it keeps the behaviour it was written for.
   A key given twice in the file is reported at its path.
@@ -1716,6 +1740,9 @@ configuration are described in [WORKFLOWS.md](WORKFLOWS.md).
   closed JSON Schemas of both formats are linked from the **JSON** tab.
 - The header shows the definition's **registry** release. The editor offers the handlers, roles and Skills of that
   release.
+
+#### Design and validate a shared workflow
+
 - **Design.** The canvas draws each loop as a container with its nodes inside:
   - solid arrows lead to the next node;
   - dashed **↻ outcome** arrows start the next iteration;
@@ -1771,6 +1798,9 @@ configuration are described in [WORKFLOWS.md](WORKFLOWS.md).
   left it (revision, tab, selection, unsaved edits). **Create draft** makes a separate Skill package draft from those
   bytes; saving it changes no workflow, release or run. An edited graph or a draft has no resolved binding, so the
   inspector says to save a revision first. See [SKILL_PACKAGES.md](SKILL_PACKAGES.md#bound-skills).
+
+#### Run a saved workflow revision
+
 - **Runs.** The **Runs** tab starts runs of the saved revision.
   - **▶ fixture** buttons run seeded fixtures on **synthetic data**: scripted models, synthetic sources, a fake
     GitHub and benchmark, and a clock you control. They need no credentials. With **autopilot** off, the run waits
@@ -1912,6 +1942,9 @@ profile (see **Runs** below). See
   profile's trace reference with its digest. The Analyst sees neither: it only ever gets its projected input. A
   field the observer may not see shows **🔒 restricted** and has nothing to add, edit or remove. Switching the
   observer reloads every value as the new observer sees it; nothing read or typed as the other one stays.
+
+#### Inspect and edit data values and types
+
 - Click a data node to open the **Data editor**:
   - **Structure** shows the type: fields, units, required and nullable flags, and restricted fields (🔒).
     **Draft a change…** checks a draft record type against the revision shown. It lists each change, whether it
@@ -2162,8 +2195,6 @@ and declared returns. See [WORKFLOWS.md](WORKFLOWS.md#composition) for the rules
 
 Build repeatable workflows, coordinate teams of agents and inspect what happened at each step.
 
-> **Example: Plan a release notes workflow.** In **Projects**, create `Release notes`. In the Designer, start with **Add input** for the change summary. Select **End** and inspect the result settings. Use **Validate** to identify anything still needed before the workflow can run.
-
 #### Which Studio section should I open?
 
 Use the three linked boxes in the activity bar to open Studio. Choose a section beside the title.
@@ -2176,7 +2207,17 @@ Use the three linked boxes in the activity bar to open Studio. Choose a section 
 | **Skill packages** | Write, check and share instructions and supporting files for a task agents perform often. |
 | **Component library** | Inspect shared revisions and see which workflows use them before making a change. |
 
-Only **Projects** has a separate library for each project. The other four sections are shared across workspaces.
+Only **Projects** has a separate library for each project. The other four sections are shared across workspaces. Studio remembers the last workspace in this browser.
+
+#### Try a case
+
+New to Studio? Start with [checkout timing](#check-a-checkout-latency-budget) in **Projects**. You can run it without a model and see why a request went from 242 to 277 ms. Each walkthrough stands on its own.
+
+| Decision | Studio feature | What you can try |
+| --- | --- | --- |
+| [Did checkout exceed 250 ms?](#check-a-checkout-latency-budget) | Projects → Designer | Import a working calculation and compare two traces. No model required. |
+| [Can we publish a speed claim?](#review-a-release-claim-with-a-writer-and-critic) | Teams | Give two agents different responsibilities and inspect the draft before review. Requires a configured agent. |
+| [Can QA sign off on a price change?](#coordinate-checkout-tests-before-qa-sign-off) | Projects → Task Forces | Run parallel checks with a human approval step. The local practice team uses simulated replies. |
 
 #### What does each project component do?
 
@@ -2195,15 +2236,7 @@ Start with a **Workflow**. Add other components as the task requires. For exampl
 | **Policy** | Limits permitted operations and how often an agent can run. | Allow the reviewer to read evidence and prevent writes. |
 | **Type** | Defines the shape of data passed between steps. | Require a title and a summary in every draft. |
 
-#### Try a case
-
-A checkout release is coming up. Pick the decision you need to make. Each walkthrough stands on its own.
-
-| Decision | Studio feature | What you can try |
-| --- | --- | --- |
-| [Did checkout exceed 250 ms?](#check-a-checkout-latency-budget) | Projects → Designer | Import a working calculation and compare two traces. No model required. |
-| [Can we publish a speed claim?](#review-a-release-claim-with-a-writer-and-critic) | Teams | Give two agents different responsibilities and inspect the draft before review. Requires a configured agent. |
-| [Can QA sign off on a price change?](#coordinate-checkout-tests-before-qa-sign-off) | Projects → Task Forces | Run parallel checks with a human approval step. The local practice team uses simulated replies. |
+> **Example: Plan a release notes workflow.** As a workspace admin, choose **Projects → New project**, enter `Release notes` and select **Create**. In Designer, use **Add input** for the change summary. Select **End** to inspect the result settings. Choose **Save draft**, then **Validate**. You now have a saved draft and a list of what to configure before running it.
 
 ![The Release notes project with the node palette, starter End node and inspector](guide/images/studio.png)
 
@@ -2255,6 +2288,9 @@ which close with Escape.
   and status (with **Open workflow** for a workflow), then titled sections: Properties, Provenance, and
   Fork and visibility. The project's **Library → Catalog** uses the same layout, and its component list is
   resizable too.
+
+#### Create and manage Studio workspaces and projects
+
 - **Projects** is the local designer and debugger for typed workflows. Project agents answer through deterministic
   local test providers. See [AGENT_STUDIO.md](AGENT_STUDIO.md).
 
@@ -2318,6 +2354,9 @@ which close with Escape.
   Expand **Technical details** to see or copy IDs and hashes, including the handler, role and Skill IDs for
   a selected Agent. Select the heading again to hide them. You can also focus
   the heading with Tab and press Enter to open or close it.
+
+#### Organize and configure project components
+
 - **Library → Components.** Pick a [component kind](#what-does-each-project-component-do), name it and **Create**.
   Projects without workflows open here. You can build reusable components before creating a workflow. Creating or
   opening a workflow takes you to **Designer**. **Library → Catalog** searches the project by kind and status,
@@ -2383,6 +2422,9 @@ which close with Escape.
     byte for byte; then you freeze it as usual. Any change after a check (a file, an asset, an executable flag) needs
     a new check before Adopt. If two tabs save the same package, one save wins. The other tab keeps its text and can
     **Reload** or **Save as separate draft**.
+
+#### Navigate the Designer canvas and inspector
+
 - **Workflows open in the Designer.** It is one workspace per workflow:
   - The **design bar** shows the workflow, revision and any unsaved changes, with New, Open,
     Undo, Redo, Save draft, Validate, Freeze, Run and Debug. It is the only bar: the canvas adds no draft banner,
@@ -2430,6 +2472,9 @@ which close with Escape.
     positions, selection, keyboard focus and draft.
   - Click a diagnostic to select the node it points at and show it in the Inspector. An incomplete draft can be saved and reopened, but it cannot
     be frozen or run until its diagnostics are gone.
+
+#### Design a workflow with an agent
+
   - **✦ Discuss: describe what you want, and let an agent design it.** On a new project's empty workflow, **✦ Discuss** in
     the design bar is highlighted: it opens the **Discussion** tab of the side panel (in every Designer, a child opened with
     **Edit child** included). It is a discussion like every other one of the app: the same messages, composer, agent
@@ -2519,6 +2564,9 @@ which close with Escape.
       one, and an answer that finishes after you switched shows only in its own discussion. An existing workspace made before discussions existed shows *needs an update*
       (*migration required* under **Settings → Advanced**) until **Settings → Update** (or
       `python -m backend.app.studio --server auto init`); that adds the discussion's tables and changes nothing else.
+
+#### Add and configure a reusable Agent
+
   - **＋ New Agent** (palette → **Agents**) creates a reusable Agent of this project and places it in one step.
     Click it, press **Enter** on it, or drag it onto the canvas or into a Loop (with a Loop selected it goes inside).
     The new Agent is frozen at r1 and listed under Definitions as `Agent` (then `Agent 2`, …). It has one Text output
@@ -2598,6 +2646,9 @@ which close with Escape.
     even if the Skill has a newer revision. If you have an open draft of the Skill that starts from another revision,
     the files shown are the pinned revision's and **Freeze** is off there; open the Skill from the definitions to
     work on your draft.
+
+#### Save layouts and recover workflow drafts
+
   - Moving nodes, folding and zooming change only the layout. On a frozen revision they are kept in this browser
     only, are not shared and make no new revision. In a draft, the layout is saved with it a moment after each
     change. Changes made while a save is still on its way, **Save draft** right after one, and leaving the
@@ -2618,6 +2669,9 @@ which close with Escape.
     on its way are not written into the draft it removes. They stay on the canvas of the frozen revision and are
     kept as its layout in this browser.
   - When you come back to a workflow, its selection, viewport and keyboard focus are as you left them.
+
+#### Connect control nodes and inspect data
+
   - **Control nodes.** Place a Decision, Branch, Merge or Loop from the palette (there is no Round stencil). Adding
     the first merged port to a Merge removes its plain `completion` output, since every branch must now give the
     merged value; removing the last merged port brings `completion` back. A Loop holds the rest of the graph: put
@@ -2651,6 +2705,9 @@ which close with Escape.
     exact revision and digest. If a pinned
     component's bytes are gone, the pin says **missing pin**: nothing newer is used instead, and launching that
     revision is refused until the same bytes are back.
+
+#### Inspect run history and debug a workflow
+
 - **Running from the Designer.** Open **Runs & history** and choose a run from **Run history**. Jump to
   **Current run** or **Event log**, or choose **Run again…** to open the launch dialog with that run's revision and
   exact inputs. Selecting a run swaps the design bar for the **run bar**: pinned revision,
@@ -2670,6 +2727,9 @@ which close with Escape.
   panes of one moment of the run. Click an event, a check or a value to pin that moment (a value also becomes the
   focus); **Prev** / **Next** move between moments. While the run goes on, a pinned view does not change: only
   *N newer events* appears. The pin survives side panel tab changes. **Live** follows the run again. **Producer** shows where the focused value came from.
+
+#### Check tool access and private Skills
+
 - **Agent tools.** Besides its pins and policy, an Agent stays within what the host currently grants. Tools an
   Agent cannot work without go in its required tools; if they are not granted, validation says `missing_grant`.
   - An Agent names the secrets it may use by reference (`"secrets": ["NAME"]`), never by value. The host keeps
@@ -2692,6 +2752,9 @@ which close with Escape.
 - **Optional inputs and null.** A run input marked `"required": false` may be left out; it is then absent, which is
   not the same as `null`. `null` is a value only for a type marked `"nullable": true`. The End
   `core.project@1` returns any values unchanged, with their own types and units.
+
+#### Compose workflows from reusable parts
+
 - **Composition** (the **Compose** section of the Designer's inspector, see
   [AGENT_STUDIO.md](AGENT_STUDIO.md#composition)):
   - **Convert an Agent to a child workflow.** Select an Agent node and press **Convert**
@@ -2760,6 +2823,9 @@ which close with Escape.
     creates a new project and opens it; if any part is invalid, nothing is imported and every problem names its
     place in the document and a repair.
 - **Interaction mode** appears beside the **Interact** composer. Only Run Time is available. Design Time is shown but disabled.
+
+#### Choose run inputs and a machine
+
 - **Launch dialog.** **Run** and **Debug** on the design bar, **Run…** and **Debug…** in **Runs & history → Launch**,
   **F5** (debug) and **Ctrl+F5** (normal run) all open one dialog before anything starts. F5 works in the Designer
   that has the focus while it shows the design (not a selected run); with the focus in another part of the page,
@@ -2827,6 +2893,9 @@ which close with Escape.
   is recorded at once and the run goes on in the background (`running`), so a long machine step (a baseline or
   profile run of minutes) does not hold the page; the command it runs shows under **On machine** while it runs. See
   [AGENT_STUDIO.md](AGENT_STUDIO.md#machines).
+
+#### Follow a run and check results and usage
+
 - **Following a run.** The run shows its status, events, values and usage. A held run offers **step**,
   **continue** and **stop**. A Wait offers **Approve** / **Refuse** or an answer field; when the Wait expects a
   structured record (for example a KernelBench handoff), the field takes the record as JSON. A reply the Wait does not
@@ -2884,6 +2953,9 @@ which close with Escape.
     work, changed mappings and the verdicts of each check.
   - Rules can be conditional (`"expr": "remaining == 7"`), limited to one call path (`"call": "Loop[2]/A"`), or set
     to hold every retry attempt (`"perAttempt": true`).
+
+#### Send messages and performance requests
+
 - **Messages instead of JSON.** A workflow whose input is a `UserMessage` or `MixedMessage` can be started with a message
   (`POST /api/v1/studio/stores/{store}/messages`, target `runtime`). Your text is kept exactly as written, sending
   the same request again (after a lost response) returns the same run, and Design Time messages are refused without
@@ -3182,7 +3254,7 @@ Open **Runs & history** and switch between the two runs. Check `outputs.value` i
 
 ### Review a release claim with a writer and critic
 
-> **Example: Catch a misleading announcement.** Someone drafted “Checkout is 30% faster.” The only recorded change is that the receipt page ships 20 KB less JavaScript. Use a second agent to challenge the claim before it reaches customers.
+> **Example: Challenge a claim about checkout speed.** Someone drafted “Checkout is 30% faster.” The only recorded change is that the receipt page ships 20 KB less JavaScript. Use a second agent to challenge the claim before it reaches customers.
 
 **What you need.** A configured agent CLI and model. A run can use provider credits. The screenshots use a test agent to illustrate the controls. The sample wording below is an editorial target, not a measured performance result.
 

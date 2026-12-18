@@ -8,7 +8,7 @@
 <header><a href="index.html">Wiki Agent Workspace / User guide</a></header>
 <main>
 <h1 id="reviews-github">Reviews (GitHub)</h1>
-<details><summary>On this page</summary><ul><li><a href="#topic-14">Reviews</a></li><li><a href="#topic-34">The review workspace</a></li><li><a href="#topic-37">Waiting for the author (Copilot)</a></li><li><a href="#topic-40">Priority levels</a></li><li><a href="#topic-60">⚙ → Priority</a></li><li><a href="#topic-95">Issues</a></li><li><a href="#topic-98">auto-refresh</a></li><li><a href="#topic-116">Root-cause analysis</a></li></ul></details>
+<details><summary>On this page</summary><ul><li><a href="#topic-14">Reviews</a></li><li><a href="#topic-34">The review workspace</a></li><li><a href="#topic-37">Waiting for the author (Copilot)</a></li><li><a href="#prioritize-and-defer-pull-requests">Prioritize and defer pull requests</a></li><li><a href="#topic-43">Priority levels</a></li><li><a href="#topic-63">⚙ → Priority</a></li><li><a href="#refresh-the-list-and-automate-reviews">Refresh the list and automate reviews</a></li><li><a href="#topic-101">Opening a PR quickly (⚙ → Cache)</a></li><li><a href="#topic-104">Issues</a></li><li><a href="#topic-107">auto-refresh</a></li><li><a href="#investigate-issues-and-rfcs">Investigate issues and RFCs</a></li><li><a href="#topic-113">Issues and RFCs</a></li><li><a href="#topic-131">Root-cause analysis</a></li><li><a href="#filter-and-search-github-pull-requests">Filter and search GitHub pull requests</a></li><li><a href="#check-the-conversation-reviewers-and-ci-status">Check the conversation, reviewers and CI status</a></li><li><a href="#inspect-changed-files-and-comment-on-lines">Inspect changed files and comment on lines</a></li><li><a href="#request-an-agent-review-and-verify-findings">Request an agent review and verify findings</a></li><li><a href="#teach-the-agent-your-review-criteria">Teach the agent your review criteria</a></li><li><a href="#submit-a-review-to-github">Submit a review to GitHub</a></li></ul></details>
 <p>Find pull requests that need your attention, inspect changes and submit feedback on GitHub.</p>
 <blockquote>
 <p><strong>Example: Resolve a question before reviewing a PR.</strong> Open a pull request from <strong>Review queue</strong>. On a thread about a missing test choose <strong>Ask agent…</strong> and ask “Which changed lines would the suggested test exercise?” Check the answer against the diff before replying on GitHub.</p>
@@ -61,7 +61,8 @@ counted in the badge. A thread counts until it is <strong>resolved</strong> (one
 counts). Once all are resolved the PR is back in its section by itself (at the next refresh, or at once when you open
 its tab). The PR's tab says <strong>Waiting for the author: n Copilot must-fix comments unresolved</strong>, with links to the
 threads. In watched repositories the rows keep the badge and stay listed.</p>
-<p id="topic-40"><strong>Priority levels.</strong> Every row ends with its level badge (<em>P0 Urgent</em>, <em>P1 High</em>, <em>P2 Normal</em>, <em>P3 Low</em> by default; a
+<h2 id="prioritize-and-defer-pull-requests">Prioritize and defer pull requests</h2>
+<p id="topic-43"><strong>Priority levels.</strong> Every row ends with its level badge (<em>P0 Urgent</em>, <em>P1 High</em>, <em>P2 Normal</em>, <em>P3 Low</em> by default; a
 pale badge is the default level, ✎ set by hand, 🤖 decided by the agent). Hover it for why; click it to <strong>set the
 level by hand</strong>, go <strong>back to rules / agent</strong>, or <strong>ask the agent again</strong>. A PR's level is:</p>
 <ol>
@@ -69,7 +70,7 @@ level by hand</strong>, go <strong>back to rules / agent</strong>, or <strong>as
 <li>the <strong>more urgent</strong> of the <strong>hard rules'</strong> level and the <strong>agent's</strong> level (hard rules <em>or</em> agent); otherwise</li>
 <li>the default level.</li>
 </ol>
-<p id="topic-60"><strong>⚙ → Priority</strong> edits it all (Save to apply; <strong>Reset to defaults</strong> undoes everything):</p>
+<p id="topic-63"><strong>⚙ → Priority</strong> edits it all (Save to apply; <strong>Reset to defaults</strong> undoes everything):</p>
 <ul>
 <li><strong>Levels</strong> — add, remove, rename, recolour, reorder (most urgent first), pick the default; each level has any
 number of <strong>descriptions in plain language</strong> (&quot;Fixes a crash or memory error in the XPU runtime&quot;, &quot;Docs-only
@@ -108,8 +109,10 @@ from the session pickers. <strong>Re-classify all</strong> asks it again for eve
 changes</strong> shows its reason and the summary of each file, with what decided (<em>Decided by</em>) and what summarized the
 files (<em>Files summarized by</em>, also when every summary came from the cache).</li>
 <li><strong>Categories</strong> — the order and names of the three sections.
-The level filter next to the sort (<em>only P0</em>, <em>P0–P1</em>…) shows only the more urgent PRs.
-<strong>Opening a PR quickly (⚙ → Cache).</strong> PR Review keeps a local copy of each pull request — details, files and diffs,
+The level filter next to the sort (<em>only P0</em>, <em>P0–P1</em>…) shows only the more urgent PRs.</li>
+</ul>
+<h2 id="refresh-the-list-and-automate-reviews">Refresh the list and automate reviews</h2>
+<p id="topic-101"><strong>Opening a PR quickly (⚙ → Cache).</strong> PR Review keeps a local copy of each pull request — details, files and diffs,
 viewed marks, checks, review threads, conversation, contributors, and the files you expand — in a folder
 (<code>&lt;state_dir&gt;/github-cache</code> by default; private: mode 0700/0600). A PR's tab opens at once from it, shows <strong>cached ·
 checking…</strong> next to ↻, and GitHub is checked right away: <strong>up to date</strong>, or the tab <strong>updates itself</strong> (<strong>updated</strong>).
@@ -119,13 +122,12 @@ come from GitHub / the app; your actions mark the cached copy stale. With <stron
 review list that are new or changed are fetched in the background after each refresh of the list (2 at a time,
 pausing when fewer than 1000 GitHub requests remain), so most open from the cache. ⚙ → Cache shows its size, moves it
 to another folder (<strong>Move here</strong>; not inside a wiki), sets the size limit (2048 MB by default: the PRs opened longest
-ago go first; closed and merged ones after a week), turns prefetch off and <strong>clears</strong> it.</li>
-</ul>
-<p id="topic-95"><strong>Issues</strong> (a <code>#123</code> link that is not a pull request) are cached the same way, in the same folder: an issue you opened
+ago go first; closed and merged ones after a week), turns prefetch off and <strong>clears</strong> it.</p>
+<p id="topic-104"><strong>Issues</strong> (a <code>#123</code> link that is not a pull request) are cached the same way, in the same folder: an issue you opened
 before shows at once from its local copy (<strong>from the local copy · checking GitHub…</strong>) and updates itself when GitHub has
 something newer; commenting, closing or reopening marks the copy stale, so the next open comes from GitHub. Closed issues
 are removed after a week like closed PRs; ⚙ → Cache counts them separately.</p>
-<p id="topic-98"><strong>auto-refresh</strong> (in the summary line above the list) sets how often the list and its badge refresh from GitHub on their
+<p id="topic-107"><strong>auto-refresh</strong> (in the summary line above the list) sets how often the list and its badge refresh from GitHub on their
 own: off (only ↻), 1, 2, 5 (default), 10, 15, 30 minutes, or 1, 2, 4, 8 hours; ↻ refreshes now at any time. An open pull request has its own <strong>auto-refresh</strong>
 next to ↻ in its toolbar (off by default) — the same setting refreshes PR Development's checks in its Pull request
 tab. Refreshes run only while the page is visible (coming back to the page after the interval refreshes at once);
@@ -165,8 +167,9 @@ the others at a later refresh). A line under them says what the last check did (
 and what was reviewed recently, and <strong>Runs with</strong> what automatic reviews use: your <em>Pull request reviews</em>
 preferences of the wiki each review runs in (one line per wiki when your repositories' wikis differ). A repository
 without an agent wiki uses the wiki most of your repositories use (else the first open one). Every review, automatic
-or not, runs in a session of its own, so a one-off agent or model never carries over to the next review of the PR.
-<strong>Issues and RFCs</strong> (below the pull requests; ⚙ → <strong>Issues</strong>): Reviews also lists open GitHub issues to look at,
+or not, runs in a session of its own, so a one-off agent or model never carries over to the next review of the PR.</p>
+<h2 id="investigate-issues-and-rfcs">Investigate issues and RFCs</h2>
+<p id="topic-113"><strong>Issues and RFCs</strong> (below the pull requests; ⚙ → <strong>Issues</strong>): Reviews also lists open GitHub issues to look at,
 searched in the <strong>issue repositories</strong> (pytorch/pytorch and intel/torch-xpu-ops by default) in the background, at most
 every 10 minutes (↻ searches again when the last search is over a minute old), without slowing down the PR list:</p>
 <ul>
@@ -186,7 +189,7 @@ or an issue of yours the default level, an RFC that is only related one level le
 use hard rules with the fields <strong>kind</strong> (pr, issue, rfc), <strong>an XPU issue / RFC</strong> and <strong>issue assigned to you</strong> (with
 label, repository, title…). ⊘ hides an issue (the &quot;hidden&quot; line under the list shows it again); the text filter and
 the level filter apply too. Click a row to open the issue in a tab.</p>
-<p id="topic-116"><strong>Root-cause analysis</strong>: 🤖 on a row, or <strong>Analyze root cause</strong> in the issue's tab, has the agent look into the issue
+<p id="topic-131"><strong>Root-cause analysis</strong>: 🤖 on a row, or <strong>Analyze root cause</strong> in the issue's tab, has the agent look into the issue
 and the code (for an RFC: assess it for XPU) in a read-only discussion of the issue's copy
 (<code>.waw-github/&lt;owner&gt;/&lt;repo&gt;/issue-&lt;n&gt;.md</code> in the repository's wiki, which you choose in the tab when it has none).
 Nothing is posted to GitHub; the answer is in the discussion panel, where you can reply to continue. With <strong>Analyse the
@@ -198,8 +201,9 @@ analysis runs in (the repository's, else the one chosen in the tab): <strong>Ana
 <strong>Agent</strong> beside <strong>Analyze root cause</strong> in the tab, change them for the next analysis only. The analysis and the Issues
 status line (<em>Runs with</em>, per wiki when they differ) say what it ran with. Under ⚙ → Issues you can also turn the list off, match keywords
 in titles only, and edit each list of repositories, labels and keywords (<strong>Save and search again</strong>).</p>
+<h2 id="filter-and-search-github-pull-requests">Filter and search GitHub pull requests</h2>
 <ul>
-<li>each PR is a compact row: the CI dot and the title (up to two lines), then one line with the status (Draft /
+<li>Each PR is a compact row: the CI dot and the title (up to two lines), then one line with the status (Draft /
 Merged / Closed), #number, author, last update and size (+/−), then — on a line of its own, never cut off —
 what waits for you: the agent's <em>🤖 N suggestions to confirm</em> (or <em>reviewing…</em>, <em>queued</em>, <em>review failed</em>),
 Copilot's <em>must-fix</em>, a deferral; then one line of the other badges (source, labels…). The right edge of the row
@@ -253,7 +257,10 @@ Esc closes the search. The same search is in the <a href="creating-one.html#crea
 in a <em>Watched repositories</em> section), stop watching it, and <strong>show again</strong> a
 hidden repository. Hover a repository and click <strong>×</strong> to <strong>hide</strong> it (after a confirmation; stopping watching
 a repository is confirmed too). Kept on the server (<code>kv_settings</code>);</li>
-<li>clicking a PR opens it as a <strong>tab</strong> next to your documents (remembered like them):
+</ul>
+<h2 id="check-the-conversation-reviewers-and-ci-status">Check the conversation, reviewers and CI status</h2>
+<ul>
+<li>Clicking a PR opens it as a <strong>tab</strong> next to your documents (remembered like them):
 <ul>
 <li>
 <p>The header shows <strong>Ready for review</strong> or <strong>Draft — not ready for review</strong> next to the state, and acts on
@@ -356,39 +363,31 @@ guessed affiliation (Intel, Meta, NVIDIA, … from company, emails and organizat
 details: commit emails, company, organizations, location, website, bio, joined; tick <strong>details</strong> to also load
 each public email (one GitHub request per person).</p>
 </li>
-<li>
-<p><strong>Files</strong>: the diff of every changed file, <strong>Unified</strong> or <strong>Side by side</strong> (remembered); long files start
-folded. <em>n / N files viewed</em>, unresolved threads and <strong>Jump to file…</strong> at the top.</p>
+</ul>
 </li>
-<li>
-<p><strong>All reviewers' threads</strong> at their lines; comments on a whole file at the top of it; threads on code that
+</ul>
+<h2 id="inspect-changed-files-and-comment-on-lines">Inspect changed files and comment on lines</h2>
+<ul>
+<li><strong>Files</strong>: the diff of every changed file, <strong>Unified</strong> or <strong>Side by side</strong> (remembered); long files start
+folded. <em>n / N files viewed</em>, unresolved threads and <strong>Jump to file…</strong> at the top.</li>
+<li><strong>All reviewers' threads</strong> at their lines; comments on a whole file at the top of it; threads on code that
 changed since (outdated) above the file. <strong>Reply…</strong> and <strong>Resolve conversation</strong> / <strong>Unresolve</strong> act on GitHub
 at once; resolved threads are folded. <strong>Ask agent…</strong> on a thread asks the agent about it (e.g. &quot;is the
-reviewer right?&quot;).</p>
-</li>
-<li>
-<p><strong>Viewed</strong> per file, the same as on github.com: ticking folds the file; <em>changed since viewed</em> when new
-commits touched it.</p>
-</li>
-<li>
-<p><strong>Comment on file</strong> writes a pending comment on the whole file.</p>
-</li>
-<li>
-<p><strong>Go to definition:</strong> Ctrl-click (⌘-click on a Mac) a name in the code (function, class, macro, type, variable,
+reviewer right?&quot;).</li>
+<li><strong>Viewed</strong> per file, the same as on github.com: ticking folds the file; <em>changed since viewed</em> when new
+commits touched it.</li>
+<li><strong>Comment on file</strong> writes a pending comment on the whole file.</li>
+<li><strong>Go to definition:</strong> Ctrl-click (⌘-click on a Mac) a name in the code (function, class, macro, type, variable,
 an operator of <code>native_functions.yaml</code> …). A panel opens on the right with the file where it is defined, at that
 line, or the list of places when there are several. Ctrl/⌘-click in that file goes further, <strong>←</strong> goes back,
 Esc closes. With the repository connected to a local checkout (⎇) the whole repository at the PR's head is
 searched (names the PR removed: at its base); without one, only the PR's changed files. It is a text search by
-definition patterns (Python, C/C++, JS/TS, Go, Rust), not a compiler: overloads and same-named things all show.</p>
-</li>
-<li>
-<p><strong>Click a line</strong> (drag or shift-click for several, either side) to open a box: <strong>Add review comment</strong> keeps
+definition patterns (Python, C/C++, JS/TS, Go, Rust), not a compiler: overloads and same-named things all show.</li>
+<li><strong>Click a line</strong> (drag or shift-click for several, either side) to open a box: <strong>Add review comment</strong> keeps
 it <em>pending</em> here (edit/delete it; it survives reloads), <strong>Ask agent</strong> asks the agent about exactly those
 lines (answer in the discussions panel). <strong>Suggest change</strong> inserts the selected new lines as a GitHub
-<em>suggested change</em> block to edit into the replacement.</p>
-</li>
-<li>
-<p><strong>⎇ Connect local repo</strong> (next to <em>Agent wiki</em>): connect the repository to a <strong>local git checkout</strong> on the
+<em>suggested change</em> block to edit into the replacement.</li>
+<li><strong>⎇ Connect local repo</strong> (next to <em>Agent wiki</em>): connect the repository to a <strong>local git checkout</strong> on the
 server (e.g. <code>pytorch/pytorch</code> → <code>/home/me/pytorch</code>; type the path or <strong>Browse…</strong> — only a Git checkout can be
 chosen). It becomes the agent's <strong>default reference</strong> for that
 repository's PRs: opening a PR fetches its head into the checkout as <code>refs/waw/pr/&lt;n&gt;</code> — never checked out, your
@@ -398,28 +397,23 @@ tests and history, without modifying the checkout. <strong>Update the local proj
 fetches the PR's base branch and fast-forwards it when the checkout is on that branch with no local changes;
 otherwise the base is only fetched (<code>refs/waw/base/&lt;branch&gt;</code>). The button shows the state (<em>fetching the PR…</em>,
 <em>PR at abc1234 · main updated</em>); <strong>Fetch again</strong>, <strong>Disconnect</strong> (confirmed; the checkout is untouched). The PR
-is fetched from the checkout's remote that points at the GitHub repository, else from <code>https://github.com/&lt;repo&gt;.git</code>.</p>
-</li>
-<li>
-<p><strong>Summarize key changes</strong> (in the same ⎇ box): a <strong>day</strong>, <strong>week</strong>, <strong>month</strong>, <strong>quarter</strong> or <strong>year</strong> (ending
+is fetched from the checkout's remote that points at the GitHub repository, else from <code>https://github.com/&lt;repo&gt;.git</code>.</li>
+<li><strong>Summarize key changes</strong> (in the same ⎇ box): a <strong>day</strong>, <strong>week</strong>, <strong>month</strong>, <strong>quarter</strong> or <strong>year</strong> (ending
 today or on a chosen date), with an optional focus (e.g. <em>XPU</em>). The server reads the checkout's git log of the
 default branch for that window (brought up to date first when <em>Update</em> is on) — commits, subjects, files
 changed per area — and starts a <strong>chat</strong> in the repository's agent wiki with it; the agent groups the key
 changes by area (features and APIs, behaviour changes, performance, deprecations, notable fixes, build/CI),
-cites PRs/commits and can read any commit in the checkout. Continue the chat, or <strong>Distill</strong> it into a wiki page.</p>
-</li>
-<li>
-<p><strong>@-mentions</strong>: in every box that posts to GitHub (review comments, replies, file comments, the conversation,
+cites PRs/commits and can read any commit in the checkout. Continue the chat, or <strong>Distill</strong> it into a wiki page.</li>
+<li><strong>@-mentions</strong>: in every box that posts to GitHub (review comments, replies, file comments, the conversation,
 the review summary) typing <code>@</code> lists people — the PR's author, reviewers, requested reviewers, contributors and
 commenters first, then the repository's users matching what you type; ↑/↓ choose, Enter or Tab inserts, Esc
-closes the list.</p>
-</li>
-<li>
-<p><strong>Ask agent</strong> on a file's header asks about all of that file's changes (its diff goes with the question);
-the same box can instead add a review comment on the whole file.</p>
-</li>
-<li>
-<p><strong>Agent review</strong>: opens the review sheet. Its question is prefilled (edit it to focus the review) and its
+closes the list.</li>
+<li><strong>Ask agent</strong> on a file's header asks about all of that file's changes (its diff goes with the question);
+the same box can instead add a review comment on the whole file.</li>
+</ul>
+<h2 id="request-an-agent-review-and-verify-findings">Request an agent review and verify findings</h2>
+<ul>
+<li><strong>Agent review</strong>: opens the review sheet. Its question is prefilled (edit it to focus the review) and its
 <strong>Agent</strong> button shows your <em>Pull request reviews</em> preferences of the PR's wiki: choose another agent, model,
 level or an agent system (a team, Agent Studio → Teams) and instructions for this review only, or keep the
 change as a default. <strong>Start review</strong> has the agent review the whole PR in a session of its own; the banner
@@ -434,10 +428,8 @@ did not apply, discard or edit), except a comment on a finding that is still ope
 <strong>Delete agent comments</strong> (in Files, and on the banner after a review) removes this PR's agent comments in
 the app: the undecided ones, or all of them (applied and edited too). To do it for several PRs, select them in
 the review queue and click <strong>Delete agent comments</strong> in the bar. Nothing on GitHub changes, and deleted
-comments do not count as rejected suggestions in review learning.</p>
-</li>
-<li>
-<p><strong>Agent findings (evidence-linked).</strong> Besides line comments, an agent review reports <em>findings</em> for the
+comments do not count as rejected suggestions in review learning.</li>
+<li><strong>Agent findings (evidence-linked).</strong> Besides line comments, an agent review reports <em>findings</em> for the
 reviewed commit. Each agent comment reports one finding and reads like a reviewer's note; the action and how
 certain the agent is are shown beside it (not posted). <strong>Comment style</strong> in the PR tab's header switches how all
 agent comments read and are published — Default, Conversational, Concise, Friendly, Detailed or Structured
@@ -466,25 +458,22 @@ outside to close. A finding about an external API shows its contract path — <e
 clause's conclusion</em> — as <strong>Violation</strong> only when a cited clause of a named spec version explicitly
 prohibits it; when a value at the boundary is unknown it says <strong>Mapping needs verification</strong>, when the clause
 or version is unclear <strong>Clause needs confirmation</strong>. <strong>Ask about this finding…</strong> starts a discussion that
-names the PR, the reviewed commit, the finding and the step you last opened.</p>
-</li>
-<li>
-<p><strong>Review rounds.</strong> Each agent review with findings is a round (R1, R2, …) pinned to the commit it reviewed.
+names the PR, the reviewed commit, the finding and the step you last opened.</li>
+<li><strong>Review rounds.</strong> Each agent review with findings is a round (R1, R2, …) pinned to the commit it reviewed.
 After the PR changes, the next round shows which findings are <em>new</em>, <em>resolved</em> (only with evidence or an
 argument for that commit) and <em>changed</em> (with what they were); open findings it did not mention stay under
 <em>Outstanding from earlier rounds</em>, still pointing at their revision. When the PR head moved past the round
 shown, a banner says so. A revision that no longer exists (force push) gives an error in the panel; the
-finding stays readable.</p>
-</li>
-<li>
-<p><strong>Implementation handoff.</strong> A PR Development turn that changes code (and <strong>Write handoff</strong>, kind <code>handoff</code>)
+finding stays readable.</li>
+<li><strong>Implementation handoff.</strong> A PR Development turn that changes code (and <strong>Write handoff</strong>, kind <code>handoff</code>)
 asks the agent for a handoff: what changed, the key dependencies and their contracts, what it proved with
 evidence and what it did not verify. It is attached to the next commit you make from the app (the commit
 result says if the commit holds something else than the agent described) and the review of that commit gets
-it; the reviewer re-checks it at the reviewed commit rather than trusting it.</p>
-</li>
-<li>
-<p><strong>The agent learns from your reviews.</strong> Each suggestion shows its severity (<em>blocker</em>, <em>major</em>, <em>minor</em>,
+it; the reviewer re-checks it at the reviewed commit rather than trusting it.</li>
+</ul>
+<h2 id="teach-the-agent-your-review-criteria">Teach the agent your review criteria</h2>
+<ul>
+<li><strong>The agent learns from your reviews.</strong> Each suggestion shows its severity (<em>blocker</em>, <em>major</em>, <em>minor</em>,
 <em>nit</em>) and kind. What you do with it is what the agent learns from: <strong>Apply</strong> it as written, edit it first
 (<em>edited ▸</em> shows what the agent wrote), or <strong>Discard</strong> it and click why — <em>Wrong</em>, <em>Nitpick</em>, <em>Not
 important</em>, <em>Already discussed</em>, <em>Out of scope</em>, <em>Other</em>. Comments you write yourself on a PR the agent
@@ -507,10 +496,8 @@ review or only with <em>Learn now</em>, learn from other reviewers, and the mode
 <em>Review learning</em> preferences) or the Repo Insights model endpoint (your comments are then sent there). <strong>Agent</strong>
 next to <em>Learn now</em> and <em>Draft it for me</em> changes the agent for that one run; a different agent drops the
 settings' model and level. The learning state and the draft say what they ran with (&quot;the Repo Insights model
-endpoint&quot; for the endpoint).</p>
-</li>
-<li>
-<p><strong>Enforcing a lesson.</strong> Some lessons are better checked by a tool than reminded in every review. Each
+endpoint&quot; for the endpoint).</li>
+<li><strong>Enforcing a lesson.</strong> Some lessons are better checked by a tool than reminded in every review. Each
 lesson has a kind: <strong>Contextual</strong> (a review prompt — needs judgement), <strong>Deterministic</strong> (a lint rule),
 <strong>Behavioural</strong> (a test) or <strong>Structural</strong> (a CI check). Learning <em>suggests</em> the kind (&quot;Suggested
 enforcement:&quot;); you decide. Change it before you accept, or accept as suggested — accepting decides it.
@@ -541,10 +528,8 @@ recorded: the app does not run, watch or verify the check, so the lesson's real 
 repository's linter, tests or CI do. An edit, a kind or status change or an enforcement step made on an
 outdated view (another tab changed the lesson) is refused, and the lesson is shown as it is now; an open
 evidence or false-positives form closes then, so you record again on what the lesson is now. <strong>Delete</strong> is
-not checked that way: it removes the lesson as it is (unless a verified check enforces it).</p>
-</li>
-<li>
-<p><strong>Review skills.</strong> Every agent review also gets the skills (<code>&lt;skill&gt;/SKILL.md</code>) of the repository's connected
+not checked that way: it removes the lesson as it is (unless a verified check enforces it).</li>
+<li><strong>Review skills.</strong> Every agent review also gets the skills (<code>&lt;skill&gt;/SKILL.md</code>) of the repository's connected
 local checkout, its wiki and the repository's reference folders (or those ticked in the PR tab's skills chip,
 see <a href="skills.html#skills-of-a-chat">Skills of a chat</a>): its prompt lists each name and description,
 and the agent reads the SKILL.md that matches. <strong>⚙ → Skills</strong> lists them for a repository — those about reviews
@@ -553,38 +538,26 @@ disk since it was read (<strong>Reload from disk</strong> reads it again), and k
 <code>description:</code>, by which the agent chooses. Skills are read anew for every review, so the next one uses the
 saved text; the list shows what it will get (a name defined twice: the first wins). A skill of the local
 checkout is tracked by that repository's git: editing it makes the checkout dirty (the app then stops
-fast-forwarding it), so copy it into the wiki's <code>.claude/skills</code> under another name instead.</p>
-</li>
-<li>
-<p><strong>Finish review (n)</strong> (n = your pending comments plus applied suggestions): an optional summary and <em>Comment</em> / <em>Approve</em> / <em>Request changes</em>, then <strong>Submit</strong>
+fast-forwarding it), so copy it into the wiki's <code>.claude/skills</code> under another name instead.</li>
+</ul>
+<h2 id="submit-a-review-to-github">Submit a review to GitHub</h2>
+<ul>
+<li><strong>Finish review (n)</strong> (n = your pending comments plus applied suggestions): an optional summary and <em>Comment</em> / <em>Approve</em> / <em>Request changes</em>, then <strong>Submit</strong>
 publishes everything to GitHub as one review, as the server's <code>gh</code> account (shown in the box). If GitHub
 refuses (e.g. the PR changed and a line no longer exists), nothing is left half-published on GitHub and the
-pending comments are kept. A pending review you started on github.com is submitted together with yours.</p>
-</li>
-<li>
-<p>The agent also reads what reviewers said (conversation and threads) when you ask about the PR.</p>
-</li>
-<li>
-<p>Line numbers are those of the old / new file, like on GitHub (also in the wiki diff), in fixed columns that
-never wrap; code lines are 20 px like on GitHub. Side by side, a comment sits under its own half.</p>
-</li>
-<li>
-<p><strong>Waiting for the author: n Copilot must-fix comments unresolved</strong> (under the title) when Copilot's must-fix
-comments are not resolved yet (see <em>Waiting for the author (Copilot)</em> above), with a link to each thread.</p>
-</li>
-<li>
-<p><strong>Ask about this PR</strong> asks about the whole pull request. Answers and follow-ups are in the discussions
-panel, like for documents, and the PR appears in <em>Recent</em>.</p>
-</li>
-<li>
-<p>The agent works in a <strong>wiki of your choice per repository</strong> (asked the first time you open one of its PRs;
+pending comments are kept. A pending review you started on github.com is submitted together with yours.</li>
+<li>The agent also reads what reviewers said (conversation and threads) when you ask about the PR.</li>
+<li>Line numbers are those of the old / new file, like on GitHub (also in the wiki diff), in fixed columns that
+never wrap; code lines are 20 px like on GitHub. Side by side, a comment sits under its own half.</li>
+<li><strong>Waiting for the author: n Copilot must-fix comments unresolved</strong> (under the title) when Copilot's must-fix
+comments are not resolved yet (see <em>Waiting for the author (Copilot)</em> above), with a link to each thread.</li>
+<li><strong>Ask about this PR</strong> asks about the whole pull request. Answers and follow-ups are in the discussions
+panel, like for documents, and the PR appears in <em>Recent</em>.</li>
+<li>The agent works in a <strong>wiki of your choice per repository</strong> (asked the first time you open one of its PRs;
 change it with <em>Agent wiki</em> in the PR tab), so it can use your notes; it gets the PR's description and diff
 and is told never to comment on, approve or push to the PR. <strong>+ folders</strong> next to it adds <strong>reference
 folders</strong> for that repository's PRs (e.g. a checkout of the repository): absolute server paths the agent is
-told to read. A wiki folder has its own (<strong>⧉</strong> on the folder in the file tree), used for its documents.</p>
-</li>
-</ul>
-</li>
+told to read. A wiki folder has its own (<strong>⧉</strong> on the folder in the file tree), used for its documents.</li>
 <li><strong>↻</strong> reloads from GitHub. The list is kept for 2 minutes and refreshed in the background, so it opens at once;
 a full fetch of ~80 PRs takes about 30 s. The last list is also saved on the server: after a restart it shows at
 once (<em>refreshing…</em>) while a new one loads.</li>

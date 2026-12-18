@@ -4,17 +4,26 @@ input.parentElement.hidden = false;
 function filterTopics() {
   const query = input.value.trim().toLowerCase();
   let count = 0;
-  for (const section of document.querySelectorAll('section')) {
-    const heading = section.querySelector('h2').textContent;
-    let found = false;
-    for (const item of section.querySelectorAll('[data-labels]')) {
-      const summary = item.tagName === 'H2' ? section.querySelector('p').textContent : '';
-      const match = `${heading} ${item.textContent} ${summary} ${item.dataset.labels}`.toLowerCase().includes(query);
-      if (match) count++;
-      if (item.tagName === 'LI') item.hidden = !match;
-      found ||= match;
+  for (const card of document.querySelectorAll('article')) {
+    const heading = card.querySelector('h3');
+    const matches = item => `${heading.textContent} ${item.dataset.labels} ${item.textContent}`.toLowerCase().includes(query);
+    const main = matches(heading) || card.querySelector('p').textContent.toLowerCase().includes(query);
+    let children = 0;
+    for (const item of card.querySelectorAll('li')) {
+      item.hidden = !matches(item);
+      if (!item.hidden) children++;
     }
-    section.hidden = !found;
+    const details = card.querySelector('details');
+    if (details) {
+      details.hidden = !children;
+      details.open = Boolean(query && children);
+      details.querySelector('summary').textContent = `Related guides (${children})`;
+    }
+    count += Number(main) + children;
+    card.hidden = !main && !children;
+  }
+  for (const section of document.querySelectorAll('section')) {
+    section.hidden = !section.querySelector('article:not([hidden])');
   }
   const noun = count === 1 ? 'guide' : 'guides';
   statusLine.textContent = count ? `${count} ${query ? 'matching ' : ''}${noun}` : 'No matches. Try a shorter name.';
