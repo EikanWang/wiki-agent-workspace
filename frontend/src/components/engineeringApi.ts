@@ -14,6 +14,8 @@ export interface Repo {
   mode: Mode; paused: boolean; concurrency: number; max_attempts: number; labels: string[]; auto_sync: boolean; error: string;
 }
 export interface Item {
+  launching: boolean; publication_pending: boolean;
+  abandoned_prs: { attempt: number; pr_number: number; pr_url: string; pr_state: string; head_sha: string; pr_base: string; detail: string }[];
   merge_queued?: boolean; pr_base?: string; run_key?: string;
   source: "github" | "manual"; held_from: Status | ""; intent: "publish" | "ready" | "merge" | "";
   published_sha: string; created_at: string; updated_at: string;
@@ -60,29 +62,35 @@ export const ACTION_LABEL: Record<Action, string> = {
 };
 
 /** Whether the action applies to the item in its current state (the server decides in the end). */
-export const releases = (i: Item) => i.status === "held" && (i.held_from === "verified" || i.held_from === "review");
+export const releases = (i: Item) => i.status === "held" && ["verified", "review", "merged"].includes(i.held_from);
+// A later sync may clear the private issue_closed flag without updating the hold reason.
+export const issueBlocked = (i: Item, r?: Repo) => i.status === "closed" || (i.source === "github"
+  && /(^Issue (closed|is closed, locked|location changed)|Its issue was closed on GitHub)/.test(i.detail)
+  && !(r?.synced_at && !r.error && i.updated_at && Date.parse(r.synced_at) > Date.parse(i.updated_at)));
 export const baseMismatch = (i: Item, r?: Repo) => !!(i.pr_number && !done(i.status) && (i.pr_base
   ? r && i.pr_base !== r.base : i.detail.startsWith("PR targets an unknown base;")));
 export const unlanded = (i: Item) => !done(i.status) && !!(["running", "verified", "review"].includes(i.status)
-  || i.branch || i.pr_number || i.commit || i.intent);
+  || i.publication_pending || i.branch || i.pr_number || i.commit || i.intent);
 export const missingLaunch = (i: Item) => i.status === "running" && !i.mission_id;
 export const verifiedHead = (i: Item) => !!i.commit && i.commit === i.published_sha && i.commit === i.head_sha;
 export function can(item: Item, action: Action, repo?: Repo): boolean {
-  if (action === "refresh") return missingLaunch(item) ? !!item.run_key : item.status !== "merged" && (item.pr_number != null
-    || item.intent === "publish" || item.status === "running" || item.detail.startsWith("Publication incomplete:"));
+  if (item.launching) return false;
+  if (item.publication_pending) return action === "refresh" || action === "abandon";
+  if (action === "refresh") return missingLaunch(item) ? !!item.run_key : item.status !== "merged" && (item.pr_number != null || item.status === "running");
   if (item.intent) return false;
-  if (action === "release-launch") return missingLaunch(item) && !!item.run_key;
+  if (action === "release-launch") return missingLaunch(item);
+  if (item.merge_queued) return false;
+  if (item.status === "held" && item.held_from === "merged") return action === "queue";
   if (action === "abandon") return item.status !== "running" && unlanded(item)
     && (!item.pr_number || (item.status === "held" && ["closed", "merged"].includes(item.pr_state)));
-  if (item.merge_queued) return false;
   if (action === "edit") return true;
   if (["closed", "merged"].includes(item.pr_state) || baseMismatch(item, repo)) return false;
   const budget = !repo || item.attempt < repo.max_attempts;
   const review = item.status === "review" && item.pr_number != null && verifiedHead(item);
   switch (action) {
-    case "queue": return releases(item) || (budget && ["backlog", "held", "failed", "closed"].includes(item.status));
+    case "queue": return releases(item) || (budget && !issueBlocked(item, repo) && ["backlog", "held", "failed"].includes(item.status));
     case "hold": return !done(item.status) && item.status !== "running" && item.status !== "held";
-    case "retry": return budget && (item.status === "failed" || (item.status === "held" && item.held_from === "failed"));
+    case "retry": return budget && !issueBlocked(item, repo) && (item.status === "failed" || (item.status === "held" && item.held_from === "failed"));
     case "publish": return item.status === "verified" && !!item.branch;
     case "ready": return review && item.pr_state === "draft";
     case "merge": return review && item.pr_state === "open" && item.ci === "passed" && !item.feedback && (repo?.mode !== "automatic" || item.approved);

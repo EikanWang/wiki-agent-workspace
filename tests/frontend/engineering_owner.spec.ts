@@ -64,7 +64,15 @@ test("Engineering owner connects a checkout, edits, queues and holds a local tas
     await id("task-text").fill(`Check ${slug}\nOnly in this checkout.`);
     const added = page.waitForResponse(`**${api}/repos/${rid}/tasks`);
     await id("task-submit").click();
-    const { id: iid } = await (await added).json();
+    const task = await (await added).json();
+    expect(task).toMatchObject({ launching: false, publication_pending: false, abandoned_prs: [] });
+    const iid = task.id;
+    const invalidChoice = await page.request.post(`${api}/items/${iid}/refresh`, {
+      headers: { "X-CSRF-Token": csrf_token, Origin: new URL(page.url()).origin }, data: { pr_number: 1 },
+    });
+    expect(invalidChoice.status()).toBe(409);
+    expect((await invalidChoice.json()).error).toMatchObject({ code: "BAD_STATUS", message: "Choose a positive PR number only when refreshing an unidentified publication" });
+    await expect(id(`pr-number-${iid}`)).toHaveCount(0);
     const row = id(`item-${iid}`);
     await row.locator(".eng-title").click();
     await id("triage-priority").selectOption("high");
