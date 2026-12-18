@@ -882,6 +882,13 @@ rule, **×** deletes it, **↻** refreshes every rule.
 Open **Engineering** as the local owner. Start with a trusted checkout and a single issue. The
 [Engineering design](ENGINEERING.md) describes the full lifecycle and automation policies.
 
+**Before you start.** Engineering opens only when you are [signed in with GitHub](#signing-in) as the
+server's owner; an access token alone is refused. The server's `gh` CLI must be logged in, and the
+checkout needs a Git remote for the repository you connect. Teams live in Agent Studio's default
+workspace: open [Agent Studio](#agent-studio-design-run-and-debug-typed-agent-workflows) once and create
+a project there. A team that calls a model also needs **Live model calls** switched on under
+**Runs & history → Launch** in Studio.
+
 > **Example: Fix one issue.** Select a bug with clear reproduction steps. Ask the team to add a failing
 > regression test, implement the fix and independently verify the commit. Inspect the evidence before
 > publishing a draft pull request.
@@ -905,8 +912,11 @@ Task Forces that implement and then verify with separate engineer and QA pools a
 ([requirements](ENGINEERING_TEAMS.md)); **Open in Studio** changes roles, models or workflows. If you
 have none, **Create a ready-made team**: select the **Studio project**, an optional **Team name**
 and the **Team type**, then **Create and use team**. A **Rehearsal (simulated)** team produces canned
-replies and changes no code. Use it to learn the flow. A **Live** team needs a **Provider** and, optionally,
-a **Model**; it calls that provider and may incur charges.
+replies and changes no code, so its runs cannot reach a verified commit or a pull request. Use it to see
+how work is queued and dispatched. A **Live** team needs a **Provider** and, optionally, a **Model**; it
+calls that provider and may incur charges. Each team is listed with its project and either its provider
+or **Rehearsal (simulated)**. Changing a repository's team, checkout, base branch or setup affects queued
+and future missions; running missions keep what they started with.
 
 **Run work.** In **Backlog**, **Queue** one item, or tick several and use **Queue N**, **Hold N** or
 **Priority**. Queued items start by priority within the repository's **At once** limit. An item waits
@@ -922,22 +932,35 @@ value shown as unknown was not measured; it is never counted as zero.
 
 **Publish and merge.** A verified change waits in **Pull Requests** under **Ready to publish**.
 **Publish** pushes the verified commit to its own branch and opens a draft pull request linking the
-issue. **Mark ready for review** takes it out of draft. **Refresh** reads CI, approval and review
-feedback from GitHub. **Request revision** sends your feedback, or the reviewer's, into a new attempt;
-after fresh verification, **Publish** updates the same pull request. **Merge** is offered when the pull
-request is open, its head is the verified commit, CI passed and no feedback is unresolved. A repository
-without CI checks cannot be merged from here. If GitHub queues the merge, the item stays in review until
-GitHub confirms it.
+issue. The confirmation shows the title, description and verification evidence that go into the pull
+request; for a local task this is the first time its text reaches GitHub. **Mark ready for review** takes
+the pull request out of draft. **Refresh** reads CI, approval and review feedback from GitHub.
+**Request revision** sends your feedback, or the reviewer's, into a new attempt; the item then shows
+**Verified revision awaiting publication**, and **Publish** updates the same pull request. Updating can
+replace an edited title and body and returns the pull request to draft. **Merge** is offered when the
+pull request is open, its head is the verified commit, CI passed and no feedback is unresolved. The
+confirmation names the branch the pull request targets on GitHub. A repository without CI checks cannot
+be merged from here. If GitHub queues the merge, the item shows **Merge pending**; use **Refresh** to see
+whether GitHub has merged it.
 
 > **Example: A reviewer asks for a change.** Refresh the pull request, open **Request revision**, keep or
 > edit the feedback and **Send revision**. When the item is verified again, **Publish** updates the pull
 > request. The earlier approval no longer counts, because the commit changed.
 
-**When something stops.** Engineering holds an item instead of guessing. If a GitHub action was
-interrupted, check the pull request on GitHub, then **Release** the item and **Publish** again; an
-existing pull request is reused. If the pull request's head is not the published commit, someone else
-pushed to the branch: inspect it before continuing. A pull request closed without merging holds the item
-and does not satisfy items that depend on it.
+**When something stops.** Engineering holds an item instead of guessing, and the item says why.
+
+| What you see | What to do |
+| --- | --- |
+| A publish, mark-ready or merge whose outcome is unknown (a timeout, a restart) | Look at the pull request on GitHub, then **Refresh**. Engineering reads what GitHub has and continues from there; it sends nothing again until then. |
+| The pull request's head is not the published commit | Someone else pushed to the branch. Inspect it on GitHub before continuing. |
+| The pull request targets another branch than the work was verified for | Restore its base on GitHub, then **Refresh**. |
+| The pull request was closed without merging | Reopen it on GitHub and **Refresh**, or choose **Abandon**. Abandoning checks GitHub once more, then forgets the branch and pull request here and keeps the attempt history; the next **Queue** starts over with a new branch. Until then the item keeps its conflict keys, and it does not satisfy items that depend on it. |
+| The remote base branch cannot be fetched, or the team is unavailable | Fix the cause and queue the item again. No attempt was used. |
+| A launch could not be confirmed in Agent Studio | The item stays running and keeps its slot. Inspect the mission in Studio, then **Refresh**. |
+| The issue was closed or lost its label on GitHub | Automatic work on it stops. Queue it yourself if it should still run. |
+
+While a repository has running or unlanded work, its checkout and base branch are locked: land or
+abandon that work first. The setup command can always be changed and applies to later missions.
 
 **Automation.** Each repository has a **Policy**. Every policy includes the previous ones:
 
@@ -949,14 +972,16 @@ and does not satisfy items that depend on it.
 | **Autonomous maintenance** | Also queues eligible backlog issues, retries failed runs and revises for CI or review feedback, within the attempt limit. |
 | **Fully automated** | Also merges with a current approval and passing checks, under GitHub's protection rules. |
 
-**Eligible labels** limits which issues the last two policies queue (empty: every open issue); local
-tasks are never queued automatically. **Token limit per issue** stops new attempts once an issue has
-used that many tokens across all attempts (0: no limit). With a limit, an issue whose usage cannot be
-measured is held. Dollar costs are not recorded yet: cost shows as unknown once work has run, and it
-cannot be limited.
+**Eligible labels** limits which issues the last two policies take from the backlog (empty: every open
+issue). A local task is never started from the backlog automatically, but once you have queued it, those
+policies retry and revise it like an issue. **Token limit per issue** stops new attempts once an issue
+has used that many tokens across all attempts (0: no limit). With a limit, an issue whose usage cannot
+be measured is held, for example after an interrupted model call; clear the limit to continue. Dollar
+costs are not recorded yet: cost shows as unknown once work has run, and it cannot be limited.
 **Pause** stops new dispatches while running work continues. **Sync issues on a schedule** only reads
-issues. Start with **Manual** or **Assisted**, one repository and one item, and widen the policy after
-you have reviewed a result.
+issues. Engineering asks you to confirm any change that lets more run or be spent without you: a wider
+policy, more or no labels, more attempts, a higher or removed token limit. Start with **Manual** or
+**Assisted**, one repository and one item, and widen the policy after you have reviewed a result.
 
 **Analytics** counts items by status and repository, how many reach merge, attempts per merge, and the
 measured tokens and cost.
