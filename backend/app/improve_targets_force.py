@@ -251,8 +251,7 @@ def import_run(ctx: Any, ref: dict[str, Any], token: str | None, run_id: str) ->
     m = h.session.read(get)
     if ((m.get("snapshot") or {}).get("force") or {}).get("id") != ref["forceId"]:
         raise ApiError(404, "run_not_found", "no mission of this task force has that id", location="fromRun")
-    plan = [{k: t.get(k) for k in ("id", "title", "pool", "worker", "dependsOn", "criteria", "status")}
-            for t in m.get("tasks") or []]
+    plan = _plan(m, observed=True)
     observed = {"status": m.get("status"), "error": m.get("error"), "tasks": plan,
                 "result": (m.get("result") or "")[:4000] or None,
                 "label": f"version {m['snapshot']['force'].get('version')}"}
@@ -263,7 +262,8 @@ def import_run(ctx: Any, ref: dict[str, Any], token: str | None, run_id: str) ->
     launch = launched_with(m)
     if launch["handMade"]:  # the user's plan: the case checks the mission's latest task graph against the force
         case["tasks"] = [{k: v for k, v in {"id": t.get("id"), "title": t.get("title"), "pool": t.get("pool"),
-                                            "worker": t.get("worker"), "dependsOn": t.get("dependsOn") or [],
+                                            "worker": t.get("worker"), "target": t.get("target"),
+                                            "dependsOn": t.get("dependsOn") or [],
                                             "criteria": t.get("criteria") or ""}.items() if v is not None}
                          for t in m["tasks"]]
         activity = plan_activity(m, launch["tasks"])
@@ -339,8 +339,10 @@ def check_case_input(case_input: Any) -> None:
         raise ApiError(400, "invalid_case_input", "tasks is a list of task objects", location="input.tasks")
 
 
-def _plan(m: dict[str, Any]) -> list[dict[str, Any]]:
-    return [{k: t.get(k) for k in ("id", "title", "pool", "worker", "dependsOn", "criteria")} for t in m["tasks"]]
+def _plan(m: dict[str, Any], *, observed: bool = False) -> list[dict[str, Any]]:
+    keys = ("id", "title", "pool", "worker", "dependsOn", "criteria") + (("status",) if observed else ())
+    return [{**{k: t.get(k) for k in keys}, **({"target": t["target"]} if t.get("target") else {})}
+            for t in m.get("tasks") or []]
 
 
 def _mission(sh: Any, actor: str, ref: dict[str, Any], definition: Any, case: dict[str, Any]) -> dict[str, Any]:

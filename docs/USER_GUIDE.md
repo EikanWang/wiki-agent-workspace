@@ -2739,6 +2739,9 @@ engineer can take either task. A pool with one target selects it automatically. 
 task or let the manager select from the saved IDs. To work on two revisions of the same checkout, give each
 revision its own target ID.
 
+When you import a manual mission into **Validate & Improve**, its plan keeps each task's target ID.
+Validation checks those IDs against the team being evaluated.
+
 At launch, Studio records the commit for every target, even for tasks added later. Each task starts in its own
 Git worktree at that commit, overriding the template's working folder. Retries and revisions keep the worktree
 even if another slot in that pool takes over. To change repositories, add a new task. Keep machine-based testing
