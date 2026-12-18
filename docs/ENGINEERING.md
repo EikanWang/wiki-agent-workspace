@@ -6,6 +6,11 @@ with evidence. The longer-term goal is to keep several repositories moving under
 policies. This document describes the target behavior. See the [user guide](USER_GUIDE.md#engineering)
 for the available controls.
 
+The contracts of the implementation are in [ENGINEERING_QUEUE.md](ENGINEERING_QUEUE.md) (routes, item
+lifecycle, scheduler and recovery), [ENGINEERING_TEAMS.md](ENGINEERING_TEAMS.md) (missions on a Task
+Force), [ENGINEERING_GITHUB.md](ENGINEERING_GITHUB.md) (issues, publication, checks and merge) and
+[ENGINEERING_USAGE.md](ENGINEERING_USAGE.md) (token and cost accounting).
+
 ## Where work lives
 
 | View | Decision the owner makes |

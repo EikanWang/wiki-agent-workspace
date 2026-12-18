@@ -299,7 +299,11 @@ backend/app/
                    your own tasks, run by Agent Force teams up to a merged pull request. engineering_queue.py keeps
                    the queue (engineering_repos / engineering_items), the scheduler pass (sync, mission inspection,
                    PR checks, mode-gated automation, dependency / conflict-aware dispatch) and restart recovery;
-                   engineering_force.py and engineering_github.py are its adapters. See ENGINEERING_QUEUE.md
+                   engineering_force.py (missions on a Task Force, ENGINEERING_TEAMS.md) and engineering_github.py
+                   (issues, publication, checks and merge through gh, ENGINEERING_GITHUB.md) are its adapters;
+                   engineering_triage.py suggests priority, duplicates and dependencies for selected items, and
+                   engineering_usage.py measures a mission's tokens (ENGINEERING_USAGE.md). The design is
+                   ENGINEERING.md. See ENGINEERING_QUEUE.md
   agent_systems.py Agent systems: teams of agents designed in the UI (roles, instructions, provider / model, skills,
                    machine, web search / read only / approval) linked by delegate / handoff / review; a node can be a
                    module (type "module", system_id of another saved system, optional max_turns) that works as one
