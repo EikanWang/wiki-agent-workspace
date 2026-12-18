@@ -762,7 +762,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
     const agent = i.kind === "agent" && last && st.reg.handlers.some((h) => h.name === `agent.${last.revision}`) ? `agent.${last.revision}` : undefined;
     const stencil = agent ?? (call ? `call:${call.id}@${call.revision}` : undefined);
     const usage = here ? "open here" : stencil ? (i.kind === "agent" ? "a node" : "a call node") : (i.kind === "agent" || i.kind === "workflow") ? (last ? "open" : "freeze to place") : USAGE[i.kind] ?? "open";
-    return { key: i.definition, name: i.name, kind: i.kind, revision: last ? `r${last.number}` : "draft", usage, stencil, active: here || opened === i.definition,
+    return { key: i.definition, name: i.name, kind: i.kind, revision: last ? `r${last.number}` : "draft", usage, stencil, active: here || opened === i.definition, category: i.category ?? null,
       hint: i.kind === "workflow" ? "open this workflow" : "edit in the side panel", open: () => { if (i.kind === "workflow") { if (!here) open(i.definition); } else { setOpened(i.definition); openDock("component"); } } };
   });
   const flows = items.filter((i) => i.kind === "workflow");

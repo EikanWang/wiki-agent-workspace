@@ -2539,6 +2539,8 @@ which close with Escape.
   **Uncategorized** definitions (the built-in group is shown as *— Uncategorized —*, apart from any category you name
   that way). When a shown category has no definitions left, the list shows all categories again. Categories belong to the project and are kept when you export and import it.
   Filing a definition does not change its drafts or revisions. Existing projects start uncategorized.
+  The Designer's palette groups its **Definitions** by the same categories, *— Uncategorized —* last. Searching the
+  palette for a category name lists that category's definitions.
 - **Each kind has its own form.** You never write a component as JSON.
   - **Model**: pick the adapter, then its model identifier (a separate field), and fill in the settings it
     declares. A new Model shows all its fields at once, greyed out until you choose an adapter. Choosing one fills
@@ -2606,7 +2608,8 @@ which close with Escape.
     again).
   - The canvas (the same one as in Workflows) stays in the centre, with its inspector on the right. Its palette is
     searchable by node or definition. Stencils are grouped by purpose (Data, Actions, Control flow, Waits and
-    Results). Each project definition shows its kind, revision (or
+    Results). Project definitions are grouped by category once you file any of them (see **Categories** above).
+    Each project definition shows its kind, revision (or
     *draft*) and what it can be used for (a node, bound by an Agent, granted to an Agent, a port and data type);
     click its name to open it (a workflow in the Designer, anything else in the side panel), and place a frozen Agent or
     another frozen workflow with **＋ place**.

@@ -2683,11 +2683,12 @@ export interface CanvasProps {
   /** Drawn at the top of the canvas column, above the canvas tools (the host's workflow tabs and notices). */
   head?: React.ReactNode;
 }
-/** A reusable definition in the palette: its kind, revision and what it may be used for. `stencil` places it as a
-    node (that stencil is shown once, in this row); `open` edits it where the host keeps it. */
 /** An Agent of the Component library (`/library?kind=agent`): one a workflow places (its spec), or one of a release. */
 interface LibAgent { id: string; title: string; description?: string; placed?: boolean; workflow?: string; revision?: number; agent?: string; release?: string; handler?: string; spec?: AgentSpec; types?: string[] }
-export interface PaletteDef { key: string; name: string; kind: string; revision: string; usage: string; stencil?: string; open?: () => void; active?: boolean; hint?: string }
+/** A reusable definition in the palette: its kind, revision and what it may be used for. `stencil` places it as a
+    node (that stencil is shown once, in this row); `open` edits it where the host keeps it. `category`: the host's
+    category it is filed under (null or absent: none); once any definition has one, the list is grouped by category. */
+export interface PaletteDef { key: string; name: string; kind: string; revision: string; usage: string; stencil?: string; open?: () => void; active?: boolean; hint?: string; category?: string | null }
 const clamp = (z: number) => Math.round(Math.min(2, Math.max(0.3, z)) * 100) / 100;
 export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, runs, run, setRun, dataEditor, opDetails, overview, onCommitted, replay, onReplay, followed, pointer, defs, tools, shown: visible = true, panes, side, head, selectionPerContext }: CanvasProps) {
   const capi = useContext(CanvasApiContext);
@@ -2949,7 +2950,13 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
   const needle = query.trim().toLowerCase();
   const hit = (...t: string[]) => !needle || t.join(" ").toLowerCase().includes(needle);
   const shownStencils = stencils.filter((s) => !claimed.has(s.id) && hit(s.id, s.label, s.hint));
-  const shownDefs = (defs ?? []).filter((d) => hit(d.name, d.kind, d.revision, d.usage));
+  const shownDefs = (defs ?? []).filter((d) => hit(d.name, d.kind, d.revision, d.usage, d.category ?? ""));
+  // grouped by category (alphabetically, the uncategorized ones last) once any definition of the host has one
+  const filed = (defs ?? []).some((d) => d.category);
+  const defCats = [...new Set(shownDefs.flatMap((d) => (d.category ? [d.category] : [])))].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+  const defGroups = !filed ? [{ key: "all", label: "", list: shownDefs, unfiled: false }]
+    : [...defCats.map((c) => ({ key: `c:${c}`, label: c, list: shownDefs.filter((d) => d.category === c), unfiled: false })),
+      { key: "none", label: "Uncategorized", list: shownDefs.filter((d) => !d.category), unfiled: true }].filter((g) => g.list.length);
   // the Agents category: always shown, even when the release registers no Agent
   const own = !!capi.newAgent;
   const inlineOk = (own || (ed.def.schemaVersion === 4 && capi.library)) && !making;
@@ -3276,16 +3283,25 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
           </label>}
           {defs && <>
             <div className="small muted ncv-pal-head">Definitions</div>
-            <ul className="ncv-defs" data-testid="ncv-defs">
-              {shownDefs.map((d) => (
-                <li key={d.key} className={`ncv-def${d.active ? " active" : ""}`} data-testid="ncv-def" data-kind={d.kind} data-name={d.name} data-stencil={d.stencil ?? ""}>
-                  {d.open ? <button className="link-btn ncv-def-name" onClick={d.open} title={d.hint} data-testid="ncv-def-open">{d.name}</button> : <span className="ncv-def-name" title={d.hint}>{d.name}</span>}
-                  <span className="small muted" data-testid="ncv-def-meta">{d.kind} · {d.revision} · {d.usage}</span>
-                  {d.stencil && !ro && stencilButton(d.stencil, "＋ place", `Place ${d.name} ${d.revision} as a node`)}
-                </li>
+            <div data-testid="ncv-defs" data-grouped={filed ? "true" : "false"}>
+              {defGroups.map((g) => (
+                <div key={g.key} role={filed ? "group" : undefined} aria-label={filed ? g.unfiled ? "Uncategorized definitions" : `Category ${g.label}` : undefined}
+                  className="ncv-def-group" data-testid="ncv-def-group" data-category={g.unfiled ? "" : g.label} data-unfiled={g.unfiled ? "true" : undefined}>
+                  {filed && (g.unfiled ? <div className="small muted ncv-def-cat ncv-def-unfiled" title="Definitions without a category">— {g.label} —</div>
+                    : <div className="small ncv-def-cat" title="Category">{g.label}</div>)}
+                  <ul className="ncv-defs">
+                    {g.list.map((d) => (
+                      <li key={d.key} className={`ncv-def${d.active ? " active" : ""}`} data-testid="ncv-def" data-kind={d.kind} data-name={d.name} data-stencil={d.stencil ?? ""} data-category={d.category ?? ""}>
+                        {d.open ? <button className="link-btn ncv-def-name" onClick={d.open} title={d.hint} data-testid="ncv-def-open">{d.name}</button> : <span className="ncv-def-name" title={d.hint}>{d.name}</span>}
+                        <span className="small muted" data-testid="ncv-def-meta">{d.kind} · {d.revision} · {d.usage}</span>
+                        {d.stencil && !ro && stencilButton(d.stencil, "＋ place", `Place ${d.name} ${d.revision} as a node`)}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
               ))}
-              {!shownDefs.length && <li className="small muted">{query.trim() ? "No definition matches." : "No definition yet."}</li>}
-            </ul>
+              {!shownDefs.length && <div className="small muted">{query.trim() ? "No definition matches." : "No definition yet."}</div>}
+            </div>
           </>}
           {!ro && !defs && agentsGroup()}
           {!ro && (defs ? ["Data", "Agents", "Actions", "Control flow", "Waits", "Results"].map((name) => name === "Agents" ? agentsGroup(name) : groups.has(name) && (

@@ -317,6 +317,10 @@ write is pending, a form of it reopened meanwhile (also after folding the compon
 disabled, cannot send a second write and closes when the first one ends; other definitions stay editable. A write answered
 after the project was left and opened again reloads the catalog of the project as it is open now (`useCategoryWrites`),
 not of the view that sent it.
+The Designer's palette (`NativeCanvas`, `PaletteDef.category` filled by `StudioDesigner`) lists its **Definitions**
+the same way: once any definition of the project has a category, they are grouped under their categories
+(alphabetically, case-insensitive), then *— Uncategorized —* in italics; a project without categories keeps one flat
+list. The palette search also matches the category name, and a group with no match is hidden.
 `PUT /stores/{s}/definitions/{id}/category` takes `{category}` and returns `{definition, category}`. An explicit `null`
 or blank value clears the category; a body without `category` (or no body) is refused (400 `invalid_category`), never
 read as a clear. Names are trimmed,

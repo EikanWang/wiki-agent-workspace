@@ -18,6 +18,9 @@
 .ncv-def.active { background: var(--hover, rgba(127, 127, 127, 0.15)); }
 .ncv-def-name { text-align: left; overflow: hidden; text-overflow: ellipsis; }
 .ncv-def .ncv-stencil { margin-left: auto; }
+.ncv-def-group + .ncv-def-group { margin-top: 6px; }
+.ncv-def-cat { font-weight: 600; padding: 0 4px 2px; overflow-wrap: anywhere; }
+.ncv-def-unfiled { font-weight: normal; font-style: italic; }
 /* the Agents category of the palette and the inspector of an Agent placed in the workflow */
 .ncv-agents { display: flex; flex-direction: column; gap: 4px; flex: none; }
 .ncv-agents > .btn { flex: none; text-align: left; }
