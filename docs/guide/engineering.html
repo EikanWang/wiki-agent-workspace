@@ -8,7 +8,7 @@
 <header><a href="index.html">Wiki Agent Workspace / User guide</a></header>
 <main>
 <h1 id="engineering">Engineering</h1>
-<details><summary>On this page</summary><ul><li><a href="#topic-6">Before you start</a></li><li><a href="#topic-14">Connect and plan</a></li><li><a href="#topic-17">Suggest triage</a></li><li><a href="#topic-20">Choose a team</a></li><li><a href="#topic-23">Run work</a></li><li><a href="#topic-26">Follow a mission</a></li><li><a href="#topic-29">Publish and merge</a></li><li><a href="#topic-37">When something stops</a></li><li><a href="#topic-217">Automation</a></li><li><a href="#topic-274">Eligible labels</a></li><li><a href="#topic-277">Analytics</a></li></ul></details>
+<details><summary>On this page</summary><ul><li><a href="#topic-6">Before you start</a></li><li><a href="#topic-14">Connect and plan</a></li><li><a href="#topic-17">Suggest triage</a></li><li><a href="#topic-20">Choose a team</a></li><li><a href="#topic-23">Run work</a></li><li><a href="#topic-26">Follow a mission</a></li><li><a href="#topic-29">Publish and merge</a></li><li><a href="#topic-37">When something stops</a></li><li><a href="#topic-225">Automation</a></li><li><a href="#topic-282">Eligible labels</a></li><li><a href="#topic-285">Analytics</a></li></ul></details>
 <p>Open <strong>Engineering</strong> as the local owner. Start with a trusted checkout and a single issue. The
 <a href="../ENGINEERING.md">Engineering design</a> describes the full lifecycle and automation policies.</p>
 <p id="topic-6"><strong>Before you start.</strong> Engineering opens only when you are <a href="signing-in.html#signing-in">signed in with GitHub</a> as the
@@ -45,7 +45,9 @@ calls that provider and may incur charges. Each team is listed with its project 
 or <strong>Rehearsal (simulated)</strong>. Changing a repository's team, checkout, base branch or setup affects queued
 and future missions; running missions keep what they started with.</p>
 <p id="topic-23"><strong>Run work.</strong> In <strong>Backlog</strong>, <strong>Queue</strong> one item, or tick several and use <strong>Queue N</strong>, <strong>Hold N</strong> or
-<strong>Priority</strong>. Queued items start by priority within the repository's <strong>At once</strong> limit. An item waits
+<strong>Priority</strong>. After a bulk action Engineering says how many items were queued, released from a hold and
+accepted as merged, and lists each item it skipped with the reason. Queued items start by priority within
+the repository's <strong>At once</strong> limit. An item waits
 while a prerequisite has not merged or another unlanded item shares one of its conflict keys; the reason
 is shown on the item. Each attempt works in its own worktree, so your checkout stays untouched. <strong>Hold</strong>
 keeps an item out of the queue. Removing a repository deletes its Engineering settings, backlog and
@@ -55,15 +57,20 @@ history only; the checkout, issues and pull requests stay.</p>
 it ran on that commit; Engineering checks the report's form and that the QA checkout still matches the
 commit, not that the commands ran. The commit shown is always the last verified one; <strong>Attempt history</strong>
 says who authorized each attempt (you or an automation policy) and lists a failed revision's
-<strong>Unverified candidate</strong> separately. A failed item gives its reason; <strong>Retry</strong> starts the next
-attempt until <strong>Attempts per item</strong> is used up. <strong>Refresh usage</strong> reads the tokens measured so far. A
+<strong>Unverified candidate</strong> separately. A failed item gives its reason and <strong>Attempts remaining</strong>; <strong>Retry</strong> starts the next attempt until
+<strong>Attempts per item</strong> is used up. Only the actions that would do something for the item's current state
+are shown: a queued item has no <strong>Queue</strong>, a held one no <strong>Hold</strong>, and <strong>Refresh</strong> appears only when there
+is a pull request, a launch or a publication to read. <strong>Refresh usage</strong> reads the tokens measured so far. A
 value shown as unknown was not measured; it is never counted as zero.</p>
 <p id="topic-29"><strong>Publish and merge.</strong> A verified change waits in <strong>Pull Requests</strong> under <strong>Ready to publish</strong>.
 <strong>Publish</strong> pushes the verified commit to its own branch and opens a draft pull request linking the
 issue. The confirmation shows the title, description and verification evidence that go into the pull
 request; for a local task this is the first time its text reaches GitHub. <strong>Mark ready for review</strong> takes
 the pull request out of draft. <strong>Refresh</strong> reads CI, approval and review feedback from GitHub.
-<strong>Request revision</strong> sends your feedback, or the reviewer's, into a new attempt; the item then shows
+<strong>Request revision</strong> sends your instructions into a new attempt. The form starts empty: the reviewer's
+feedback is shown under <strong>Latest feedback</strong>, and you copy what you want sent. Until the attempt starts, the item shows your
+text under <strong>Pending revision instructions</strong>, kept apart from GitHub's feedback and kept through a
+<strong>Refresh</strong>, a hold or a failed read; the item then shows
 <strong>Verified revision awaiting publication</strong>, and <strong>Publish</strong> updates the same pull request. Updating can
 replace an edited title and body and returns the pull request to draft. <strong>Merge</strong> is offered when the
 pull request is open, its head is the verified commit, CI passed and no feedback is unresolved; under
@@ -72,12 +79,17 @@ confirmation names the branch the pull request targets on GitHub. A repository w
 be merged from here. If GitHub queues the merge, the item shows <strong>Merge pending</strong>; use <strong>Refresh</strong> to see
 whether GitHub has merged it.</p>
 <blockquote>
-<p><strong>Example: A reviewer asks for a change.</strong> Refresh the pull request, open <strong>Request revision</strong>, keep or
-edit the feedback and <strong>Send revision</strong>. When the item is verified again, <strong>Publish</strong> updates the pull
+<p><strong>Example: A reviewer asks for a change.</strong> Refresh the pull request, open <strong>Request revision</strong>, write or
+paste the change you want and <strong>Send revision</strong>. When the item is verified again, <strong>Publish</strong> updates the pull
 request. The earlier approval no longer counts, because the commit changed.</p>
 </blockquote>
 <p id="topic-37"><strong>When something stops.</strong> Engineering holds an item instead of guessing, and the item says why. A hold is
-lifted only by you: whatever a <strong>Refresh</strong> or <strong>Abandon</strong> finds, the item stays held until you release it.</p>
+lifted only by you: whatever a <strong>Refresh</strong> or <strong>Abandon</strong> finds, the item stays held until you release it.
+A confirmation shows the GitHub evidence it is based on: the pull request with its state, head, base and
+link, or <strong>No PR found.</strong>, and the branch on GitHub as <strong>branch head</strong> with its commit, <strong>branch absent</strong> or
+<strong>branch not checked</strong>. If GitHub changed after the item was last read, nothing is done and the item says
+<strong>Nothing changed yet.</strong> with its current status; look again and confirm the new evidence. A held merge
+offers <strong>Release to accept merge</strong>.</p>
 <table>
 <thead>
 <tr>
@@ -100,7 +112,7 @@ lifted only by you: whatever a <strong>Refresh</strong> or <strong>Abandon</stro
 </tr>
 <tr>
 <td>After an interrupted publication, <strong>Refresh</strong> found neither the branch nor a pull request</td>
-<td>Nothing reached GitHub. <strong>Release</strong> returns the item to verified and <strong>Publish</strong> sends it again. <strong>Abandon</strong> checks GitHub once more first.</td>
+<td>Nothing reached GitHub. <strong>Release</strong> returns the item to verified and <strong>Publish</strong> sends it again, or <strong>Request revision</strong> changes the work first. <strong>Abandon</strong> checks GitHub once more first.</td>
 </tr>
 <tr>
 <td>After an interrupted publication, <strong>Refresh</strong> found the pull request, and it differs from what was sent</td>
@@ -163,6 +175,10 @@ lifted only by you: whatever a <strong>Refresh</strong> or <strong>Abandon</stro
 <td>Automatic work on it stops. Queue it yourself if it should still run.</td>
 </tr>
 <tr>
+<td><strong>Engineering recovery failed. Scheduling and changes are disabled until restart.</strong></td>
+<td>At startup Engineering could not finish restoring interrupted work. Everything stays readable, but nothing runs and every button that changes something is disabled, here and in the rest of Engineering; the rest of the app keeps working. Check the server log, fix the cause and restart the server.</td>
+</tr>
+<tr>
 <td>The checkout was moved or deleted while work is outstanding</td>
 <td>In <strong>Repositories</strong>, choose <strong>Replace checkout</strong> and enter the path of another checkout of the same GitHub repository. Engineering switches only if that checkout contains every commit the outstanding work needs, with their history; deepen a shallow clone first. Running missions must finish first, and a launch that could not be confirmed must be recovered or released; then <strong>Validate and replace</strong> is enabled.</td>
 </tr>
@@ -171,7 +187,7 @@ lifted only by you: whatever a <strong>Refresh</strong> or <strong>Abandon</stro
 <p>While a repository has running or unlanded work, its checkout and base branch are locked: land or
 abandon that work first, or use <strong>Replace checkout</strong> to point at another checkout of the same
 repository. The setup command can always be changed and applies to later missions.</p>
-<p id="topic-217"><strong>Automation.</strong> Each repository has a <strong>Policy</strong>. Every policy includes the previous ones:</p>
+<p id="topic-225"><strong>Automation.</strong> Each repository has a <strong>Policy</strong>. Every policy includes the previous ones:</p>
 <table>
 <thead>
 <tr>
@@ -202,7 +218,7 @@ repository. The setup command can always be changed and applies to later mission
 </tr>
 </tbody>
 </table>
-<p id="topic-274"><strong>Eligible labels</strong> limits which issues the last two policies take from the backlog (empty: every open
+<p id="topic-282"><strong>Eligible labels</strong> limits which issues the last two policies take from the backlog (empty: every open
 issue). A local task is never started from the backlog automatically, but once you have queued it, those
 policies retry and revise it like an issue. <strong>Token limit per issue</strong> stops new attempts once an issue
 has used that many tokens across all attempts (0: no limit). With a limit, an issue whose usage cannot
@@ -212,7 +228,7 @@ costs are not recorded yet: cost shows as unknown once work has run, and it cann
 issues. Engineering asks you to confirm any change that lets more run or be spent without you: a wider
 policy, more or no labels, more attempts, a higher or removed token limit. Start with <strong>Manual</strong> or
 <strong>Assisted</strong>, one repository and one item, and widen the policy after you have reviewed a result.</p>
-<p id="topic-277"><strong>Analytics</strong> counts items by status and repository, how many reach merge, attempts per merge, and the
+<p id="topic-285"><strong>Analytics</strong> counts items by status and repository, how many reach merge, attempts per merge, and the
 measured tokens and cost.</p>
 <nav><span>← <a href="monitors-saved-github-searches.html">Monitors (saved GitHub searches)</a></span><span><a href="pr-development.html">PR Development</a> →</span></nav>
 </main>

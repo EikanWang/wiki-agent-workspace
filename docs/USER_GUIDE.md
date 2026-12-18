@@ -919,7 +919,9 @@ or **Rehearsal (simulated)**. Changing a repository's team, checkout, base branc
 and future missions; running missions keep what they started with.
 
 **Run work.** In **Backlog**, **Queue** one item, or tick several and use **Queue N**, **Hold N** or
-**Priority**. Queued items start by priority within the repository's **At once** limit. An item waits
+**Priority**. After a bulk action Engineering says how many items were queued, released from a hold and
+accepted as merged, and lists each item it skipped with the reason. Queued items start by priority within
+the repository's **At once** limit. An item waits
 while a prerequisite has not merged or another unlanded item shares one of its conflict keys; the reason
 is shown on the item. Each attempt works in its own worktree, so your checkout stays untouched. **Hold**
 keeps an item out of the queue. Removing a repository deletes its Engineering settings, backlog and
@@ -930,8 +932,10 @@ history only; the checkout, issues and pull requests stay.
 it ran on that commit; Engineering checks the report's form and that the QA checkout still matches the
 commit, not that the commands ran. The commit shown is always the last verified one; **Attempt history**
 says who authorized each attempt (you or an automation policy) and lists a failed revision's
-**Unverified candidate** separately. A failed item gives its reason; **Retry** starts the next
-attempt until **Attempts per item** is used up. **Refresh usage** reads the tokens measured so far. A
+**Unverified candidate** separately. A failed item gives its reason and **Attempts remaining**; **Retry** starts the next attempt until
+**Attempts per item** is used up. Only the actions that would do something for the item's current state
+are shown: a queued item has no **Queue**, a held one no **Hold**, and **Refresh** appears only when there
+is a pull request, a launch or a publication to read. **Refresh usage** reads the tokens measured so far. A
 value shown as unknown was not measured; it is never counted as zero.
 
 **Publish and merge.** A verified change waits in **Pull Requests** under **Ready to publish**.
@@ -939,7 +943,10 @@ value shown as unknown was not measured; it is never counted as zero.
 issue. The confirmation shows the title, description and verification evidence that go into the pull
 request; for a local task this is the first time its text reaches GitHub. **Mark ready for review** takes
 the pull request out of draft. **Refresh** reads CI, approval and review feedback from GitHub.
-**Request revision** sends your feedback, or the reviewer's, into a new attempt; the item then shows
+**Request revision** sends your instructions into a new attempt. The form starts empty: the reviewer's
+feedback is shown under **Latest feedback**, and you copy what you want sent. Until the attempt starts, the item shows your
+text under **Pending revision instructions**, kept apart from GitHub's feedback and kept through a
+**Refresh**, a hold or a failed read; the item then shows
 **Verified revision awaiting publication**, and **Publish** updates the same pull request. Updating can
 replace an edited title and body and returns the pull request to draft. **Merge** is offered when the
 pull request is open, its head is the verified commit, CI passed and no feedback is unresolved; under
@@ -948,19 +955,24 @@ confirmation names the branch the pull request targets on GitHub. A repository w
 be merged from here. If GitHub queues the merge, the item shows **Merge pending**; use **Refresh** to see
 whether GitHub has merged it.
 
-> **Example: A reviewer asks for a change.** Refresh the pull request, open **Request revision**, keep or
-> edit the feedback and **Send revision**. When the item is verified again, **Publish** updates the pull
+> **Example: A reviewer asks for a change.** Refresh the pull request, open **Request revision**, write or
+> paste the change you want and **Send revision**. When the item is verified again, **Publish** updates the pull
 > request. The earlier approval no longer counts, because the commit changed.
 
 **When something stops.** Engineering holds an item instead of guessing, and the item says why. A hold is
 lifted only by you: whatever a **Refresh** or **Abandon** finds, the item stays held until you release it.
+A confirmation shows the GitHub evidence it is based on: the pull request with its state, head, base and
+link, or **No PR found.**, and the branch on GitHub as **branch head** with its commit, **branch absent** or
+**branch not checked**. If GitHub changed after the item was last read, nothing is done and the item says
+**Nothing changed yet.** with its current status; look again and confirm the new evidence. A held merge
+offers **Release to accept merge**.
 
 | What you see | What to do |
 | --- | --- |
 | A publish, mark-ready or merge whose outcome is unknown (a timeout, a restart) | Look at the pull request on GitHub, then **Refresh**. Engineering reads what GitHub has and continues from there; it sends nothing again until then. |
 | A first publication may have reached GitHub and its pull request is not identified | The item accepts only **Refresh** and **Abandon** until the pull request is found or known to be absent. If several pull requests match the branch, or the one that matches no longer carries the item's marker, the item lists them with the marker it expects. Inspect them on GitHub, then either choose **Use #… for Refresh** on the one that is yours (restore the marker in its description first if it was removed), or choose **Abandon** twice to detach them all: the first shows what was found, the second confirms if nothing changed. Detaching changes nothing on GitHub and records the pull requests in the attempt history. |
 | After an interrupted publication, **Refresh** found the branch on GitHub but no pull request | The push arrived and the pull request was not created. Inspect the branch on GitHub. **Release** and **Publish** are not offered while the branch is there alone: delete it on GitHub and **Refresh** to publish again, or choose **Abandon** twice to give the work up; the second confirms if the branch has not changed. |
-| After an interrupted publication, **Refresh** found neither the branch nor a pull request | Nothing reached GitHub. **Release** returns the item to verified and **Publish** sends it again. **Abandon** checks GitHub once more first. |
+| After an interrupted publication, **Refresh** found neither the branch nor a pull request | Nothing reached GitHub. **Release** returns the item to verified and **Publish** sends it again, or **Request revision** changes the work first. **Abandon** checks GitHub once more first. |
 | After an interrupted publication, **Refresh** found the pull request, and it differs from what was sent | The item says the publication is incomplete and what differs. Inspect the pull request on GitHub. **Release** returns the item to verified and **Publish** completes it; or close the pull request on GitHub, **Refresh** and **Abandon**. |
 | A publish was refused before anything was sent | The item is held with the reason. Correct the problem, then **Release** and **Publish** again. If the branch name is taken by an older pull request, **Queue** starts a fresh attempt on a new branch. |
 | A verified merge was found while the item was on hold | **Release** checks GitHub again and accepts the merge if nothing changed; otherwise the item stays held and shows what is different. Items that depend on it wait until the merge is accepted. If the item says the description was changed on GitHub, the merged commit is still the verified one: look at the edited title and body, then **Release**. |
@@ -976,6 +988,7 @@ lifted only by you: whatever a **Refresh** or **Abandon** finds, the item stays 
 | Review feedback is too long to send to the team | Open **Request revision** and send your own shorter instructions, or have the feedback shortened on GitHub, then **Refresh** and **Release**. When some feedback was left out, the item says how many observations and links to the pull request. GitHub feedback chosen for an attempt that Agent Studio never received is chosen again for the next automatic revision. Instructions you type into **Request revision** are sent as they are and do not mark GitHub feedback as handled. |
 | The issue was closed, locked or moved on GitHub | Reopen, unlock or restore it on GitHub, then **Sync issues** in **Repositories**. Queueing it yourself does not override this. |
 | The issue lost its eligible label | Automatic work on it stops. Queue it yourself if it should still run. |
+| **Engineering recovery failed. Scheduling and changes are disabled until restart.** | At startup Engineering could not finish restoring interrupted work. Everything stays readable, but nothing runs and every button that changes something is disabled, here and in the rest of Engineering; the rest of the app keeps working. Check the server log, fix the cause and restart the server. |
 | The checkout was moved or deleted while work is outstanding | In **Repositories**, choose **Replace checkout** and enter the path of another checkout of the same GitHub repository. Engineering switches only if that checkout contains every commit the outstanding work needs, with their history; deepen a shallow clone first. Running missions must finish first, and a launch that could not be confirmed must be recovered or released; then **Validate and replace** is enabled. |
 
 While a repository has running or unlanded work, its checkout and base branch are locked: land or
