@@ -148,6 +148,17 @@ The **▣ name ▾** menu in the top bar lists them:
 
 > **Example: Get oriented in a project.** Click the chat icon beside the project folder. Ask “Which documents explain checkout? Give me a reading order with file paths.” Follow a suggested link and check the section it points to.
 
+**Send several inputs together.** In a chat, wiki discussion, Development task, diff or PR question, you can
+combine notes, pictures and documents in one message. For example, add a screenshot of the old checkout page,
+write a note explaining a change, then add a second screenshot and two CSV snapshots. Ask “Which totals changed?”
+You can repeat any supported type, send a single item, or leave out the question if an item already explains the task.
+
+1. Choose **Add files…**, drop files or paste a screenshot. Use **Write input…** to type a separate note or paste
+   structured data such as JSON or XML. Give each item a name you can refer to in your question.
+2. Use **↑** and **↓** to put the items in reading order. Edit a text item with **✎** or remove an item with **×**.
+3. Check the list before sending. The agent receives the contents of the documents, so remove private data first.
+   For pictures, choose a model that can read images.
+
 **Chats** (top bar, next to Terminal; or the **chat** icon on a project's row in the file tree) opens a page of its
 own: a bar with the **Project** (any folder of the window) and the **Chat** menu (*＋ New chat* or one of the
 project's earlier chats), and the conversation below. To start, pick the project and just type — the first
@@ -791,8 +802,8 @@ in titles only, and edit each list of repositories, labels and keywords (**Save 
     blocking by the agent — goes into its message box as a new task for the whole workspace (no thread to
     continue, no editor files attached, kind *Implement*). This stays so (through folding the panel,
     reopening the workspace or a reload) until you send it or pick another task or files yourself. If the box
-    already holds text or pasted pictures you have not sent, you are asked first: add the task below the text
-    (keeping or dropping the pictures), keep the pictures with it, replace it all, or cancel (nothing changes).
+    already holds text or inputs you have not sent, you are asked first: add the task below the text
+    (keeping or dropping the inputs), keep the inputs with it, replace it all, or cancel (nothing changes).
     Nothing is sent until you press Send.
     After the check runs in the repository, **Verified as warning…** records it with evidence — say how you
     verified it: a PR or CI run link, or a note (required). Record **False positives…** (the total so far; 0
@@ -3411,6 +3422,9 @@ a terminal or another tool — and tells you when one needs you.
   runs, and a box to **continue it** — the message runs the provider's CLI on that session in its folder
   (`opencode run --session`, `codex exec resume`, `claude -p --resume`). **Open in terminal** opens the provider's own
   interactive UI on the session in a terminal tab — the place to answer permission prompts.
+- **Send inputs to a session.** Use **Add files…** and **Write input…** to combine pictures, notes and documents.
+  Put the items in order with **↑** and **↓**. Check the session and machine before sending: for a remote session,
+  the inputs go to the agent on that machine.
 - **Rename** (✎ on a row, or **Rename** on stage): for an OpenCode session it changes OpenCode's own title (through
   `opencode api PATCH /api/session/<id>`, OpenCode v2 with its background server), so OpenCode and every other client
   show the new name too. For Codex, Claude Code and OpenCode v1 (no rename command) it sets the name shown in this

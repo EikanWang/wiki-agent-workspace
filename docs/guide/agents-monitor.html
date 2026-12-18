@@ -36,6 +36,9 @@ in the sidebar list; starred app sessions also come first in the session pickers
 runs, and a box to <strong>continue it</strong> — the message runs the provider's CLI on that session in its folder
 (<code>opencode run --session</code>, <code>codex exec resume</code>, <code>claude -p --resume</code>). <strong>Open in terminal</strong> opens the provider's own
 interactive UI on the session in a terminal tab — the place to answer permission prompts.</li>
+<li><strong>Send inputs to a session.</strong> Use <strong>Add files…</strong> and <strong>Write input…</strong> to combine pictures, notes and documents.
+Put the items in order with <strong>↑</strong> and <strong>↓</strong>. Check the session and machine before sending: for a remote session,
+the inputs go to the agent on that machine.</li>
 <li><strong>Rename</strong> (✎ on a row, or <strong>Rename</strong> on stage): for an OpenCode session it changes OpenCode's own title (through
 <code>opencode api PATCH /api/session/&lt;id&gt;</code>, OpenCode v2 with its background server), so OpenCode and every other client
 show the new name too. For Codex, Claude Code and OpenCode v1 (no rename command) it sets the name shown in this
