@@ -886,6 +886,18 @@ Open **Engineering** as the local owner. Start with a trusted checkout and a sin
 > regression test, implement the fix and independently verify the commit. Inspect the evidence before
 > publishing a draft pull request.
 
+**Connect and plan.** In **Repositories**, enter the GitHub name (`owner/repository`), absolute path to
+an existing local checkout and base branch. Sync issues, then open **Backlog**. You can also create a
+local task with a title and description. Include reproduction steps, the expected outcome and any
+required test commands. Avoid putting secrets in the task or repository settings.
+
+**Suggest triage.** Select up to 40 related items in one repository. Review the confirmation before
+sending issue content to the configured agent. A live turn may incur charges. Descriptions can be
+shortened. Inspect each suggestion, especially dependencies and shared conflict keys, before applying
+it. For example, make a UI change depend on its API change if the API must land first. Give two schema
+changes the same conflict key if either can go first but they must not run together. A possible duplicate
+is a hint for you to investigate; applying a suggestion never closes the issue.
+
 ## PR Development
 
 Work on a branch in an isolated workspace, test changes and prepare a pull request.
