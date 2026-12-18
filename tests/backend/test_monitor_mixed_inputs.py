@@ -298,6 +298,71 @@ async def test_remote_message_too_long_even_with_files_is_refused(monkeypatch, t
     assert not (tmp_path / ".cache").exists()  # nothing written
 
 
+QUOTES = "'abc'" * (42 * 1024 // 5)  # 42 KB, over 300 KB once quoted twice for ssh
+CJK = "漢" * 50_000  # 50 000 characters, 150 KB of UTF-8
+
+
+@pytest.mark.parametrize("provider", ["opencode", "claude"])
+@pytest.mark.parametrize("remote,text", [(True, QUOTES), (False, CJK)], ids=["remote-quotes", "local-cjk"])
+async def test_too_long_text_is_refused_whatever_the_inputs(monkeypatch, tmp_path, provider, remote, text):
+    """No documents to move out (pictures only, or none) does not skip the check, nor do documents as files; the
+    older `images` neither. Refused before anything is written; Codex (stdin) takes it all."""
+    from backend.app import monitor, monitor_items
+    from backend.app.errors import ApiError
+
+    monkeypatch.setattr(monitor.remote, "target", lambda ctx, machine: FakeMachine(tmp_path))
+    machine = "box" if remote else None
+    pic = {"name": "p.png", "mediaType": "image/png", "data_url": url_of(png())}
+    doc = {"name": "d.txt", "mediaType": "text/plain", "text": "small"}
+    cases = {"picture": ([pic], []), "pictures": ([pic, pic], []), "document and picture": ([doc, pic], []),
+             "large document and picture": ([{**doc, "text": "y" * 90_000}, pic], []), "text only": ([], []),
+             "older images": ([], [(png(), "png")])}
+    for name, (raw, pictures) in cases.items():
+        items = monitor_items.parse(raw)
+        assert not monitor_items.fits(text, items, provider, remote, monitor_items.fits_inline(text, items, provider, remote),
+                                      len(pictures)), name
+        with pytest.raises(ApiError) as exc:
+            await monitor._message_files(None, provider, machine, text, items, pictures)
+        assert exc.value.status == 400 and exc.value.code == "MESSAGE_TOO_LONG", name
+        assert not (tmp_path / ".cache").exists(), name  # nothing written (remote; locally ctx=None would fail to write)
+        assert monitor_items.fits(text, items, "codex", remote, True, len(pictures)), name
+    # Codex: the same text with a picture goes, the message on stdin, the picture attached
+    msg, files = await monitor._message_files(None, "codex", "box", text, monitor_items.parse([pic]), [])
+    argv, stdin = monitor._send_argv(None, "codex", "cx", msg, "/w", None, "codex", **files)
+    assert stdin == msg.encode() and text in msg and [Path(a.split("=", 1)[1]).name for a in argv if a.startswith("--image=")] == ["01-p.png"]
+
+
+@pytest.mark.parametrize("remote", [True, False])
+async def test_long_text_within_the_limit_still_goes(monkeypatch, tmp_path, remote):
+    """Just under the limits: a long plain text with a picture is sent, as are 100 000 ASCII characters alone."""
+    from backend.app import monitor, monitor_items
+
+    monkeypatch.setattr(monitor.remote, "target", lambda ctx, machine: FakeMachine(tmp_path))
+    pic = monitor_items.parse([{"name": "p.png", "mediaType": "image/png", "data_url": url_of(png())}])
+    for provider in ("opencode", "claude"):
+        assert monitor_items.fits("z" * 100_000, [], provider, remote)
+        assert monitor_items.fits("z" * 100_000, pic, provider, remote, True)
+        assert monitor_items.fits("漢" * 30_000, pic, provider, remote, True)
+    if remote:
+        msg, files = await monitor._message_files(None, "claude", "box", "z" * 100_000, pic, [])
+        assert monitor_items.remote_size(msg) <= monitor_items.SEND_BYTES_REMOTE and len(files["files"]) == 1
+
+
+async def test_local_send_too_long_with_a_picture_is_refused(running_app, settings, fake_env, workspace):
+    """Over HTTP, a local OpenCode session: 50 000 CJK characters and a picture are a 400, nothing is written; the
+    session is not run."""
+    h = await running_app(settings)
+    sid = opencode_session(workspace, fake_env)
+    (fake_env / "opencode_last_prompt").unlink(missing_ok=True)
+    before = (await h.api.get(f"/api/v1/monitor/session/opencode/{sid}")).json()["send"]
+    for body in ({"text": CJK, "items": [{"name": "p.png", "mediaType": "image/png", "data_url": url_of(png())}]},
+                 {"text": CJK, "images": [url_of(png())]}):
+        r = await h.api.post(f"/api/v1/monitor/session/opencode/{sid}/send", json=body)
+        assert r.status_code == 400 and r.json()["error"]["code"] == "MESSAGE_TOO_LONG", r.text
+    assert attachments(settings) == [] and not (fake_env / "opencode_last_prompt").exists()
+    assert (await h.api.get(f"/api/v1/monitor/session/opencode/{sid}")).json()["send"] == before  # no turn started
+
+
 async def test_remote_send_runs_within_the_argument_limit(running_app, settings, fake_env, tmp_path, monkeypatch):
     """Over the fake ssh: a document that would be too long once quoted goes as a file and the turn runs."""
     from backend.app import monitor_remote

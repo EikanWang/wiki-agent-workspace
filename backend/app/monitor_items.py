@@ -11,6 +11,8 @@ written. The session's CLI then gets one message that lists every input in its p
   small enough to be one command-line argument (`INLINE_BYTES`; for a remote session, as it is after the two layers
   of shell quoting that carry it over ssh, `INLINE_BYTES_REMOTE`; Codex reads the message on stdin, so always). A
   larger message gives every document as a file instead (OpenCode `--file`, the others read the path it names).
+  Whatever the inputs (pictures only too), a message still too long to be that argument (`SEND_BYTES`,
+  `SEND_BYTES_REMOTE`, measured the same way) is refused before anything is written (`fits`).
 
 The text of the message may be empty when it has inputs: it then says so.
 """
@@ -27,6 +29,12 @@ from typing import Any
 # script, then the script), with room left for the rest of that command
 INLINE_BYTES = 96 * 1024
 INLINE_BYTES_REMOTE = 96 * 1024
+# the most a message can take at all: one argv entry (MAX_ARG_STRLEN, with its NUL); remotely, with room for the
+# rest of the ssh command (PATH, cd, env, the CLI's options and the files' paths)
+SEND_BYTES = 128 * 1024 - 1
+SEND_BYTES_REMOTE = 120 * 1024
+# a generous path for a file not written yet
+_PROBE_PATH = "/" + "x" * 200
 
 
 def remote_size(message: str) -> int:
@@ -102,21 +110,30 @@ def compose(text: str, items: list[dict[str, Any]], paths: dict[str, str] | None
     return "\n".join(parts)
 
 
-def _fits(text: str, items: list[dict[str, Any]], provider: str, remote: bool, inline: bool) -> bool:
-    if provider == "codex":
-        return True
-    # the files' paths are not known yet: give each a generous one
-    probe = compose(text, items, {f: "/" + "x" * 200 for f, _ in files_of(items, inline)} if items else None)
-    if remote:
-        return remote_size(probe) <= INLINE_BYTES_REMOTE
-    return len(probe.encode("utf-8")) <= INLINE_BYTES
+def size(message: str, remote: bool) -> int:
+    """The bytes `message` takes in the command line of a local or remote session."""
+    return remote_size(message) if remote else len(message.encode("utf-8"))
+
+
+def _probe(text: str, items: list[dict[str, Any]], inline: bool, pictures: int, provider: str) -> str:
+    """The message as it will be, the files' paths not known yet (each given a generous one)."""
+    if items:
+        return compose(text, items, {f: _PROBE_PATH for f, _ in files_of(items, inline)})
+    if pictures and provider == "claude":  # the older pictures: Claude Code gets their paths appended (monitor._send_argv)
+        return text + "\n\n" + "\n".join(f"[Attached image: {_PROBE_PATH}]" for _ in range(pictures))
+    return text
 
 
 def fits_inline(text: str, items: list[dict[str, Any]], provider: str, remote: bool) -> bool:
     """Whether the documents can be given in the message itself (Codex: always, it reads the message on stdin)."""
-    return not any("data" not in it for it in items) or _fits(text, items, provider, remote, True)
+    if provider == "codex" or not any("data" not in it for it in items):
+        return True
+    return size(_probe(text, items, True, 0, provider), remote) <= (INLINE_BYTES_REMOTE if remote else INLINE_BYTES)
 
 
-def fits(text: str, items: list[dict[str, Any]], provider: str, remote: bool) -> bool:
-    """Whether the message, its documents given as files, is small enough to be sent at all."""
-    return _fits(text, items, provider, remote, False)
+def fits(text: str, items: list[dict[str, Any]], provider: str, remote: bool, inline: bool = False, pictures: int = 0) -> bool:
+    """Whether the message can be sent at all: with its inputs (documents inline or as files, per `inline`), or the
+    older `pictures` (their count), it is small enough to be one command-line argument (Codex: always, stdin)."""
+    if provider == "codex":
+        return True
+    return size(_probe(text, items, inline, pictures, provider), remote) <= (SEND_BYTES_REMOTE if remote else SEND_BYTES)

@@ -1245,12 +1245,14 @@ async def _message_files(ctx: AppContext, provider: str, machine: str | None, te
                          pictures: list[tuple[bytes, str]]) -> tuple[str, dict[str, Any]]:
     """The message the CLI gets and its files (`images`, `files`, `listed` for `_send_argv`), written where the
     session runs: the mixed inputs in their order (monitor_items), or the older pasted pictures."""
+    inline = mitems.fits_inline(text, items, provider, bool(machine))
+    # every message, whatever its inputs (pictures only, none, documents inline or as files), before anything is written
+    if not mitems.fits(text, items, provider, bool(machine), inline, len(pictures)):
+        raise bad_request("the message is too long to be sent" + (" with its inputs" if items or pictures else "") + ": shorten its text",
+                          "MESSAGE_TOO_LONG")
     if not items:
         images = await _remote_images(ctx, machine, pictures) if machine else _local_images(ctx, pictures)
         return text, {"images": images}
-    inline = mitems.fits_inline(text, items, provider, bool(machine))
-    if not inline and not mitems.fits(text, items, provider, bool(machine)):  # (before anything is written)
-        raise bad_request("the message is too long to be sent with its inputs: shorten its text", "MESSAGE_TOO_LONG")
     files = mitems.files_of(items, inline)
     written = await _remote_files(ctx, machine, files) if machine else _local_files(ctx, files)
     paths = {name: p for (name, _), p in zip(files, written)}
