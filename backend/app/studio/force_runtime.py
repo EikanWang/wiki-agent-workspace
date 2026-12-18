@@ -150,6 +150,9 @@ def _finish(db, project, mid, aid, outcome):
         return
     if attempt['status'] == outcome['status'] and outcome['status'] in ACTIVE:
         return
+    if 'worktree' in outcome:
+        outcome = dict(outcome)
+        attempt['worktree'] = outcome.pop('worktree')
     force_schedule.finish(m, aid, **outcome)
     force_schedule.advance(m)
     _store(db, m)
@@ -219,6 +222,10 @@ async def _drive(ctx, h, project, mid, aid):
         if state == 'running':
             await runs.drive(h, rid)
         outcome = await asyncio.to_thread(force_runner.outcome, h, rid)
+        if outcome['status'] == 'completed' and task is not None:
+            result = await asyncio.to_thread(force_runner.worktree_result, m, task, attempt)
+            if result is not None:
+                outcome = {**outcome, 'worktree': result}
     except Exception as exc:
         if not isinstance(exc, ApiError):
             log.exception('Studio mission %s: attempt %s failed', mid, aid)

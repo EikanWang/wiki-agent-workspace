@@ -103,10 +103,6 @@ def _common(path: Path) -> Path:
     return Path(_git(["rev-parse", "--path-format=absolute", "--git-common-dir"], path)).resolve()
 
 
-def _branch(m: dict[str, Any], task: dict[str, Any]) -> str:
-    return f"waw-force/{_seg(m['id'])}/{_seg(task['id'])}"
-
-
 def _check_base(path: Path, commit: str | None, ref: str = "HEAD") -> None:
     # No commits reachable from the frozen base may be missing from the task branch.
     if commit and _git(["rev-list", "--max-count=1", commit, "--not", ref], path):
@@ -167,6 +163,50 @@ def _workspace_spec(m: dict, task: dict | None, attempt: dict) -> tuple[str, str
     return template.get("workspace", "scratch"), template.get("repo"), None
 
 
+def worktree_result(m: dict, task: dict | None, attempt: dict) -> dict | None:
+    """Snapshot the worker's own Git result before submission. Never infer a commit from response text."""
+    if _workspace_spec(m, task, attempt)[0] != "worktree":
+        return None
+    path = attempt["workspace"]
+    commit = _git(["rev-parse", "--verify", "HEAD^{commit}"], path)
+    validate_reserved(m, task, attempt)
+    dirty = _git(["--no-optional-locks", "status", "--porcelain", "--untracked-files=normal",
+                  "--ignore-submodules=none"], path)
+    if _git(["rev-parse", "--verify", "HEAD"], path) != commit:
+        raise rejected("The task branch moved during submission. Retry the task.", "workspace_failed",
+                       location="workspace")
+    return {"commit": commit, "dirty": bool(dirty)}
+
+
+def _handoff_base(m: dict, task: dict, repo: Path, base: str | None) -> str | None:
+    """Only direct, accepted dependencies of the same checkout and launch revision supply code."""
+    commits = set()
+    for dep in m.get("tasks", []):
+        if dep["id"] not in task.get("dependsOn", ()) or dep["status"] != "accepted":
+            continue
+        previous = dep["attempts"][-1]
+        mode, checkout, revision = _workspace_spec(m, dep, previous)
+        if mode != "worktree" or revision != base or Path(checkout).resolve() != repo:
+            continue
+        result = previous.get("worktree")
+        if not result or result["dirty"]:
+            reason = "had uncommitted changes" if result else "has no recorded commit"
+            raise rejected(f"Dependency {dep['id']} {reason} at submission. Supply a committed result before "
+                           "running this task.", "workspace_failed", location="workspace")
+        commits.add(result["commit"])
+    if not commits:
+        return None
+    if len(commits) == 1:
+        return next(iter(commits))
+    # A tip containing every dependency must come first in topological order, regardless of commit dates.
+    tips = sorted(commits)
+    head = _git(["rev-list", "--topo-order", "--max-count=1", *tips, "--"], repo)
+    if _git(["rev-list", "--max-count=1", *tips, "--not", head, "--"], repo):
+        raise rejected("The dependency branches have diverged. Integrate their commits before running this task.",
+                       "workspace_failed", location="workspace")
+    return head
+
+
 def workspace(ctx: Any, h: Any, m: dict[str, Any], task: dict[str, Any] | None, attempt: dict[str, Any],
               remote: bool = False) -> str:
     """The attempt's workspace folder, created (idempotent); '' for a run on a machine (its own folder there)."""
@@ -186,15 +226,19 @@ def workspace(ctx: Any, h: Any, m: dict[str, Any], task: dict[str, Any] | None, 
         path = root / "shared"
     else:
         repo = _checkout(checkout)
-        path = root / "worktrees" / _wt_name(task, repo)
-        _worktree(repo, path, _branch(m, task), commit)
+        name, branch, start = _worktree_target(m, task, repo, commit)
+        path = root / "worktrees" / name
+        _worktree(repo, path, branch, start)
         return str(path)
     path.mkdir(parents=True, exist_ok=True)
     return str(path)
 
 
-def _wt_name(task: dict[str, Any], repo: Path) -> str:
-    return f"{_seg(task['id'])}-{_key(str(repo))[:8]}"
+def _worktree_target(m: dict, task: dict, repo: Path, commit: str | None) -> tuple[str, str, str | None]:
+    # Rework can deliver a new commit. Preserve the previous checkout and reuse it only for the same input.
+    handoff = _handoff_base(m, task, repo, commit)
+    key = _seg(task["id"]) + ("." + _seg(handoff) if handoff else "")
+    return f"{key}-{_key(str(repo))[:8]}", f"waw-force/{_seg(m['id'])}/{key}", handoff or commit
 
 
 def validate_reserved(m: dict[str, Any], task: dict[str, Any] | None, attempt: dict[str, Any]) -> None:
@@ -211,10 +255,11 @@ def validate_reserved(m: dict[str, Any], task: dict[str, Any] | None, attempt: d
     if mode != "worktree":
         return
     repo = _checkout(checkout)
-    if path.name != _wt_name(task, repo):
+    name, branch, start = _worktree_target(m, task, repo, commit)
+    if path.name != name:
         raise rejected(f"{ws} is not the worktree of task {task['id']} in {repo}", "workspace_failed",
                        location="workspace")
-    _verify(repo, path, _branch(m, task), commit)
+    _verify(repo, path, branch, start)
 
 
 # ---------------------------------------------------------------------------------------------------- dispatch

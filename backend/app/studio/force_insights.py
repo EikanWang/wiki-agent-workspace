@@ -228,7 +228,7 @@ def _analyse(missions: list[dict[str, Any]]) -> dict[str, Any]:
                 if last is not None:
                     t = tstat(_str(last.get("template")) or "(unknown)")
                     t["accepted"] += 1
-                    if len(work) == 1:
+                    if len(work) == 1 and not last.get("reviewRequired"):
                         t["firstPass"] += 1
                         f["firstPass"] += 1
             elif tstatus == "failed":

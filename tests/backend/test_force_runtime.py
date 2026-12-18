@@ -6,6 +6,7 @@ import sqlite3
 import subprocess
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -194,6 +195,115 @@ async def test_same_engineers_work_in_task_repositories_at_launch_commits(api, t
     last = later['tasks'][-1]['attempts'][0]['workspace']
     assert last != original['workspace'] and git(last, 'log', '-1', '--format=%s') == 'core'
     await post(api, path, action='cancel')
+
+
+@pytest.mark.parametrize('case', ['target', 'template', 'other_repo', 'other_revision', 'dirty', 'diverged'])
+async def test_worktree_handoff_to_qa(api, tmp_path, monkeypatch, case):
+    def git(folder, *args):
+        return subprocess.check_output(['git', *args], cwd=folder, text=True).strip()
+
+    repo = tmp_path / 'repo'
+    make_workspace(repo)
+    launch_commit = git(repo, 'rev-parse', 'HEAD')
+    base, catalog = await setup(api)
+    force = catalog['forces'][0]
+    force.update(review=True, failFast=True)
+    engineers, qa = force['pools']
+    qa_repo = repo
+    if case == 'other_repo':
+        qa_repo = tmp_path / 'other'
+        make_workspace(qa_repo)
+    if case == 'other_revision':
+        git(repo, 'commit', '--allow-empty', '-qm', 'separate revision')
+    qa_base = git(qa_repo, 'rev-parse', 'HEAD')
+    if case == 'template':
+        for template in catalog['templates']:
+            if template['id'] in (engineers['template'], qa['template']):
+                template.update(workspace='worktree', repo=str(repo))
+    else:
+        engineers['targets'] = [dict(id='core', repo=str(repo), revision=launch_commit)]
+        qa['targets'] = [dict(id='test', repo=str(qa_repo))]
+    catalog = await post(api, base, **{k: catalog[k] for k in ('templates', 'forces', 'generation')})
+
+    # Simulate local engineering work, keeping the real scheduling, dispatch and completion transactions.
+    launch = force_runtime.force_runner.launch
+
+    def work(ctx, h, m, t, a):
+        reservation = launch(ctx, h, m, t, a)
+        if t and t['id'] != 'check':
+            folder = Path(reservation['workspace'])
+            (folder / 'change').write_text(t['id'])
+            if case != 'dirty':
+                git(folder, 'add', 'change')
+                git(folder, 'commit', '-qm', t['id'])
+        return reservation
+
+    monkeypatch.setattr(force_runtime.force_runner, 'launch', work)
+    deps = ['a', 'b'] if case == 'diverged' else ['a']
+    tasks = [task(engineers, tid) for tid in deps] + [task(qa, 'check', dependsOn=deps)]
+    m = await post(api, base + '/missions', **launch_body(catalog), tasks=tasks)
+    path = base + '/missions/' + m['id']
+    submitted = await until(api, path, lambda x: all(t['status'] == 'submitted' for t in x['tasks'][:-1]))
+    source = Path(submitted['tasks'][0]['attempts'][0]['workspace'])
+    delivered = git(source, 'rev-parse', 'HEAD')
+    # Never substitute the producer's moving branch for its submitted result.
+    git(source, 'commit', '--allow-empty', '-qm', 'after submission')
+    for t in submitted['tasks'][:-1]:
+        await post(api, path, action='accept', task=t['id'], expectedAttempt=t['attempts'][0]['id'])
+    result = await until(api, path, lambda x: x['tasks'][-1]['status'] in ('submitted', 'failed'))
+    check = result['tasks'][-1]
+    a = check['attempts'][0]
+    assert git(qa_repo, 'rev-parse', 'HEAD') == qa_base and not (qa_repo / 'change').exists()
+    if case in ('dirty', 'diverged'):
+        assert check['status'] == 'failed' and 'run' not in a
+        assert ('uncommitted' if case == 'dirty' else 'diverged') in a['error']
+        assert (source / 'change').read_text() == 'a'
+        return
+    assert check['status'] == 'submitted'
+    folder = Path(a['workspace'])
+    if case in ('other_repo', 'other_revision'):
+        assert git(folder, 'rev-parse', 'HEAD') == qa_base and not (folder / 'change').exists()
+    else:
+        assert git(folder, 'rev-parse', 'HEAD') == delivered
+        assert (folder / 'change').read_text() == 'a' and folder != source
+        git(folder, 'commit', '--allow-empty', '-qm', 'QA notes')
+        head = git(folder, 'rev-parse', 'HEAD')
+        await post(api, path, action='revise', task='check', expectedAttempt=a['id'], note='Check again')
+        updated = await until(api, path, lambda x: x['tasks'][-1]['status'] == 'submitted')
+        retry = updated['tasks'][-1]['attempts'][-1]
+        assert retry['workspace'] == str(folder) and git(folder, 'rev-parse', 'HEAD') == head
+        git(folder, 'reset', '--soft', launch_commit)
+        with pytest.raises(ApiError, match='commit'):
+            force_runtime.force_runner.validate_reserved(updated, updated['tasks'][-1], retry)
+    await post(api, path, action='cancel')
+
+
+def test_changed_handoff_preserves_the_previous_qa_worktree(tmp_path):
+    runner = force_runtime.force_runner
+    repo = tmp_path / 'repo'
+    make_workspace(repo)
+    ctx = SimpleNamespace(settings=SimpleNamespace(state_dir=tmp_path))
+    host = SimpleNamespace(path=tmp_path / 'project')
+    template = dict(id='local', workspace='worktree', repo=str(repo))
+    dev = dict(id='dev', status='accepted', attempts=[])
+    qa = dict(id='qa', dependsOn=['dev'])
+    mission = dict(id='rework', snapshot=dict(templates=[template]), tasks=[dev, qa])
+
+    def deliver():
+        commit = runner._git(['rev-parse', 'HEAD'], repo)
+        dev['attempts'].append(dict(template='local', worktree=dict(commit=commit, dirty=False)))
+        attempt = dict(template='local')
+        path = runner.workspace(ctx, host, mission, qa, attempt)
+        runner.validate_reserved(mission, qa, dict(attempt, workspace=path))
+        assert runner._git(['rev-parse', 'HEAD'], path) == commit
+        return Path(path)
+
+    first = deliver()
+    (first / 'notes').write_text('keep this')
+    runner._git(['commit', '--allow-empty', '-qm', 'reworked'], repo)
+    second = deliver()
+    assert second != first and not (second / 'notes').exists()
+    assert (first / 'notes').read_text() == 'keep this'
 
 
 async def test_restart_between_reservation_and_board_link_reuses_original_run(running_app, settings, monkeypatch):

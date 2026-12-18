@@ -169,7 +169,7 @@ export type FlowAttempt = Attempt & {
   reworkedBy?: string;
 };
 export const latestAttempt = (t: Task): FlowAttempt | undefined => t.attempts[t.attempts.length - 1];
-/** Whether a submission of `t` needs the user's acceptance: the force reviews everything or its stage asks for approval. */
+/** Whether the force or stage requires approval of every submission. */
 export const needsApproval = (m: Pick<Mission, "snapshot">, t: Pick<Task, "stage">) =>
   !!m.snapshot.force.review || !!(t.stage && flowOf(m.snapshot.force).byId.get(t.stage)?.approval);
 
@@ -234,9 +234,9 @@ export function managerTurns(m: Pick<Mission, "manager" | "snapshot">) {
 /** The internal keys of the scheduler the board reads. */
 const flags = (m: Mission) => m as Mission & { needsUpdate?: boolean; halted?: string; pendingManager?: string };
 
-/** The tasks that wait on the user: failed ones, and submissions when the force or the task's stage requires acceptance. */
+/** A report can require review even when the force and stage normally accept submissions automatically. */
 export function attentionOf(m: Mission): Task[] {
-  return m.tasks.filter((t) => t.status === "failed" || (t.status === "submitted" && needsApproval(m, t)));
+  return m.tasks.filter((t) => t.status === "failed" || t.status === "submitted");
 }
 
 /* ---------- the board ---------- */
@@ -415,7 +415,7 @@ function MissionView(props: ForceProps & { mission: Mission }) {
           <strong>{plural(attention.length, "task")} need{attention.length === 1 ? "s" : ""} you:</strong>
           {attention.map((t) => (
             <button key={t.id} type="button" className="link-btn" onClick={() => pick(t.id)} data-testid="fb-attention-task">
-              {t.id} ({t.status === "failed" ? "failed" : !m.snapshot.force.review ? "stage approval" : "review"})
+              {t.id} ({t.status === "failed" ? "failed" : !m.snapshot.force.review && t.stage && flow.byId.get(t.stage)?.approval ? "stage approval" : "review"})
             </button>
           ))}
         </div>
@@ -824,7 +824,8 @@ function TaskDetail({ task: t, ctx, onSelect, onClose, onStage, draft, setDraft 
             <div className="as-row">
               <button type="button" className="btn small primary" disabled={ctx.locked || stale} onClick={() => run("accept", { action: "accept", task: t.id, note: note.trim() || undefined, expectedAttempt: latestId })} data-testid="fb-accept">{label("accept", "Accept")}</button>
               {review ? <span className="muted small">This force needs your acceptance of each submission.</span>
-                : approval ? <span className="muted small" data-testid="fb-approval-needed">This stage needs your approval before the next stages start.</span> : null}
+                : approval ? <span className="muted small" data-testid="fb-approval-needed">This stage needs your approval before the next stages start.</span>
+                : <span className="muted small">Review this report against the acceptance criteria before accepting it.</span>}
             </div>
           ) : null}
           {can.revise || can.retry ? (
@@ -947,8 +948,8 @@ function StageGate({ stage, task: t, ctx }: { stage: Stage; task: Task; ctx: Ctx
       </dl>
       {latest ? (
         <ul className="fb-checks small" data-testid="fb-gate-checks" data-gate={gate?.status ?? "none"}>
-          {gate?.status === "passed" ? <li data-ok="true" data-testid="fb-gate-passed">The latest result passed the gate{t.status === "submitted" && needsApproval(m, t) ? "; it awaits your approval" : t.status === "accepted" ? " and was accepted" : ""}.</li> : null}
-          {gate?.status === "passed" && gate.evidence ? <li data-ok="true" data-testid="fb-gate-evidence">Evidence: <q className="fb-pre">{gate.evidence}</q>{t.status === "submitted" && needsApproval(m, t) ? " — check what it proves before you approve." : ""}</li> : null}
+          {gate?.status === "passed" ? <li data-ok="true" data-testid="fb-gate-passed">The latest result passed the gate{t.status === "submitted" ? " and awaits your approval" : t.status === "accepted" ? " and was accepted" : ""}.</li> : null}
+          {gate?.status === "passed" && gate.evidence ? <li data-ok="true" data-testid="fb-gate-evidence">Evidence: <q className="fb-pre">{gate.evidence}</q>{t.status === "submitted" ? " — check what it proves before you approve." : ""}</li> : null}
           {gate?.status === "failed" ? <li data-ok="false" data-testid="fb-gate-failed">The latest result did not pass: {gate.message}</li> : null}
           {gate?.status === "rework" ? <li data-ok="false" data-testid="fb-gate-rework">Sent the work back to <code>{gate.stage}</code>: {gate.reason}{gate.tasks?.length ? ` (${gate.tasks.join(" → ")} run again)` : ""}</li> : null}
           {latest.reworkedBy ? <li data-ok="false" data-testid="fb-gate-reworked">The latest result was replaced by a rework{by ? ` that ${by.task.id} (attempt #${by.n}) asked for` : ""}; the task runs again.</li> : null}
@@ -969,7 +970,7 @@ function StageFacts({ stage, ctx }: { stage: Stage; ctx: Ctx }) {
       {stage.input ? <><dt>Input</dt><dd className="fb-pre" data-testid="fb-stage-input">{stage.input}</dd></> : null}
       {stage.output ? <><dt>Output</dt><dd className="fb-pre" data-testid="fb-stage-output">{stage.output}</dd></> : null}
       {stage.evidence ? <><dt>Evidence</dt><dd className="fb-pre" data-testid="fb-stage-evidence">{stage.evidence}</dd></> : null}
-      <dt>Approval</dt><dd data-testid="fb-stage-approval">{stage.approval ? "You approve each result" : ctx.mission.snapshot.force.review ? "You accept each result (force review)" : "Accepted when it completes"}</dd>
+      <dt>Approval</dt><dd data-testid="fb-stage-approval">{stage.approval ? "You approve each result" : ctx.mission.snapshot.force.review ? "You accept each result (force review)" : "Accepted automatically after the gate passes unless the report needs review"}</dd>
       <dt>Retries</dt><dd data-testid="fb-stage-retries">{stage.retries ? `${stage.retries} automatic ${stage.retries === 1 ? "retry" : "retries"} of a failed attempt` : "none"}</dd>
       {stage.rework ? <><dt>Rework to</dt><dd data-testid="fb-stage-rework"><code>{stage.rework}</code></dd></> : null}
     </dl>
@@ -1052,7 +1053,7 @@ function StageDetail({ row, ctx, onSelect, onTask }: { row: StageRow; ctx: Ctx; 
                     <span className="fb-dot" data-status={t.status} aria-hidden="true" /><code>{t.id}</code> {t.title.length > 80 ? `${t.title.slice(0, 79)}…` : t.title}
                   </button>
                   <span className="muted small"> {TASK_LABEL[t.status]} · {t.attempts.length} of {m.snapshot.force.maxAttempts} attempts
-                    {g ? ` · gate ${g.status}${g.status === "passed" && g.evidence ? " with evidence" : ""}` : ""}{needsApproval(m, t) && t.status === "submitted" ? " · awaiting your approval" : ""}</span>
+                    {g ? ` · gate ${g.status}${g.status === "passed" && g.evidence ? " with evidence" : ""}` : ""}{t.status === "submitted" ? " · awaiting your approval" : ""}</span>
                 </li>
               );
             })}

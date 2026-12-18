@@ -519,6 +519,8 @@ def _board(m: dict, results_first: bool = False) -> list[tuple[str, str, str]]:
                   + f": {_task_detail(t)}")
         body = []
         last = attempts[-1] if attempts else {}
+        if t.get("status") == "submitted" and last.get("reviewRequired"):
+            body.append("Only the user may accept this submission.")
         if t.get("status") in ("failed", "cancelled") and last.get("error"):
             body.append(f"error: {clip(last['error'], 600)}")
         if t.get("feedback"):
@@ -712,6 +714,8 @@ def work_prompt(m: dict, task: dict, attempt: dict) -> str:
             if selected := task_target(m, d):
                 key += f" pool `{d['pool']}` target `{selected['id']}`"
                 detail = f"{_target_details(selected).strip()}: {detail}"
+            if r and (result := r.get("worktree")):
+                detail += f" (submitted commit {result['commit']}" + (", uncommitted edits)" if result["dirty"] else ")")
             deps.append((key, detail, (r.get("output") if r else "") or "(no output)"))
     history = [a for a in task.get("attempts") or [] if a.get("id") != attempt.get("id")]
     lines = []
@@ -730,6 +734,9 @@ def work_prompt(m: dict, task: dict, attempt: dict) -> str:
               "keep your changes inside it")
     else:
         ws = WORKSPACES.get(template.get("workspace") or "scratch", WORKSPACES["scratch"])
+    if target or template.get("workspace") == "worktree":
+        ws += (". Only committed changes can reach dependent worktrees. Check your actual HEAD before testing"
+               " and report any uncommitted changes")
     stage = _stage_of(m, task)
     return (_inert_compose if structured(m) else _compose)([
         {"text": f"You are a {_role(m, template)}, worker `{attempt.get('worker') or ''}` of the task force "
@@ -752,7 +759,9 @@ def work_prompt(m: dict, task: dict, attempt: dict) -> str:
         {"head": "WORKSPACE", "text": f"Your working directory is {ws}."
                                       + (f" Path: {attempt['workspace']}" if attempt.get("workspace") else "")},
         {"text": "Reply with your complete result for this task as text; it is what your manager and the tasks "
-                 "that depend on yours will see. State clearly if you could not meet a criterion."
+                 "that depend on yours will see. Start with one line: Task verdict: PASS, Task verdict: FAIL, "
+                 "or Task verdict: BLOCKED. Use PASS only if all criteria were met. Explain the evidence or "
+                 "what prevented completion."
                  + (" Include the `Evidence:` line your stage requires." if stage.get("evidence") else "")},
     ])
 
@@ -1216,6 +1225,8 @@ def actions(m: dict, raw: Any, what: str) -> list[dict]:
         elif kind == "accept":
             if f.get("review"):
                 problems.append((loc, "the user reviews every submission of this force; leave it for the user"))
+            elif task.get("attempts") and task["attempts"][-1].get("reviewRequired"):
+                problems.append((loc, "only the user can accept a report flagged for review"))
             elif status != "submitted":
                 problems.append((loc, f"only a submitted task can be accepted (it is {status})"))
         elif kind == "cancelTask" and status not in OPEN:
