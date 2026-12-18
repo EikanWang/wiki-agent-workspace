@@ -4878,7 +4878,11 @@ test("PR Development: resize the bottom panel; choose a model for a discussion a
   await expect(page.getByTestId("webide")).toBeVisible({ timeout: 20000 });
   expect(Math.abs((await page.locator(".dev-bottom").boundingBox())!.height - h1)).toBeLessThan(3); // kept
   await page.getByTestId("dev-bottom-splitter").dblclick({ position: { x: 30, y: 4 } });
-  expect(Math.abs((await page.locator(".dev-bottom").boundingBox())!.height - h0)).toBeLessThan(3); // default
+  // The default is 34% of the current editor height. A banner can change that height across reloads.
+  await expect.poll(() => bottom.evaluate((el) => {
+    const expected = Math.max(160, el.parentElement!.clientHeight * 0.34);
+    return Math.abs(el.getBoundingClientRect().height - expected);
+  })).toBeLessThan(3);
   // another model for a new discussion about a file
   await page.getByTestId("dev-view-file").click();
   await page.locator('[data-testid="webide-tree-item"][data-path="lib.py"] .webide-name').click();
