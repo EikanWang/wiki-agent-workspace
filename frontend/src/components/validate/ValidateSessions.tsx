@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import { usePersistentState } from "../../persist";
 import { confirmAction } from "../Confirm";
 import MarkdownView from "../MarkdownView";
+import { AgentReceipt } from "../AgentPreferences";
 import { errText } from "../studio/common";
 import {
   ACTIVE_SESSION, type Candidate, type CandidateSummary, type ImproveMode, MAX_ITERATIONS, MODES, MODE_LABEL, STATUS_LABEL,
@@ -57,7 +58,7 @@ function SessionPicker({ list, value, onChange, test }: { list: SessionSummary[]
 }
 
 function SessionView({ s, error }: { s: Session | null; error: string | null }) {
-  const { c, act, busy, readOnly, caseTitle, go, test, target, agentReady } = useVi();
+  const { c, act, busy, readOnly, caseTitle, go, test, target } = useVi();
   const [guidance, setGuidance] = useState("");
   if (error) return <div className="small error-text" role="alert">The session could not be read — {error}</div>;
   if (!s) return null;
@@ -77,15 +78,17 @@ function SessionView({ s, error }: { s: Session | null; error: string | null }) 
       <span className="spacer" />
       {live && <button className="btn small danger" disabled={!!readOnly || !!busy} onClick={() => void stop()} data-testid={`${test}-session-stop`}>Stop</button>}
     </div>
+    {s.agent && <div className="small muted" data-testid={`${test}-session-agent`}>Agent: {s.agent.provider || s.agent.system_id ? <AgentReceipt config={s.agent} /> : "default agent"}
+      <span> · fixed when the session started{s.mode !== "evaluate" ? ", also for every round you continue" : ""}</span></div>}
     {live && s.progress.total > 0 && <progress max={s.progress.total} value={s.progress.done} aria-label="Progress" className="vi-progress" />}
     {s.outcome && <div className="small" data-testid={`${test}-session-outcome`} data-verdict={s.outcome.verdict}><b>{s.outcome.verdict}</b> · {s.outcome.summary}</div>}
     {s.error && <div className="small error-text">{s.error}</div>}
     {s.status === "awaiting_user" && <form className="vi-form" data-testid={`${test}-session-continue-form`} onSubmit={(e) => {
       e.preventDefault();
-      void agentReady().then((ok) => ok ? act("Continue", (rid) => c.continueSession(s.id, guidance, rid), ["session"], { continue: s.id, round: s.iteration, guidance }) : undefined)
+      void act("Continue", (rid) => c.continueSession(s.id, guidance, rid), ["session"], { continue: s.id, round: s.iteration, guidance })
         .then((r) => { if (r) setGuidance(""); });
     }}>
-      <div className="small">Round {s.iteration} is done. Steer the next round, or stop here.</div>
+      <div className="small">Round {s.iteration} is done. Steer the next round, or stop here. The next round uses this session&apos;s agent.</div>
       <textarea rows={2} value={guidance} onChange={(e) => setGuidance(e.target.value)} placeholder="Optional guidance for the next round" aria-label="Guidance" data-testid={`${test}-session-guidance`} />
       <div className="as-row">
         <button className="btn small primary" disabled={!!readOnly || !!busy || s.iteration >= s.maxIterations} data-testid={`${test}-session-continue`}
@@ -133,7 +136,7 @@ function CandidateResults({ id, title, done }: { id: string; title: string; done
 }
 
 export function ValidateEvaluate({ active }: { active: boolean }) {
-  const { c, target, cases, act, busy, readOnly, test, focus, sessions: list, agentReady } = useVi();
+  const { c, target, cases, act, busy, readOnly, test, focus, sessions: list, agentAction } = useVi();
   const evals = (list ?? []).filter((x) => x.mode === "evaluate");
   const [chosen, setChosen] = useState<string | null>(null);
   const [holdouts, setHoldouts] = useState(false);
@@ -143,8 +146,7 @@ export function ValidateEvaluate({ active }: { active: boolean }) {
   const enabled = cases.filter((x) => x.enabled && (holdouts || !x.holdout)).length;
   const blocked = readOnly ?? (!target.execution.available ? `Cases cannot be run here${target.execution.reason ? `: ${target.execution.reason}` : "."}` : !enabled ? "Add or enable a case first." : null);
   const run = async () => {
-    if (!(await agentReady())) return;
-    const r = await act("Evaluate", (rid) => c.evaluate(target.id, { includeHoldouts: holdouts }, rid), ["session"], { evaluate: target.id, holdouts });
+    const r = await agentAction((agent) => act("Evaluate", (rid) => c.evaluate(target.id, { includeHoldouts: holdouts }, rid, agent), ["session"], { evaluate: target.id, holdouts, agent }));
     if (r) setChosen(r.id);
   };
   return <div className="vi-evaluate">
@@ -161,7 +163,7 @@ export function ValidateEvaluate({ active }: { active: boolean }) {
 }
 
 export function ValidateImprove({ active }: { active: boolean }) {
-  const { c, target, cases, candidates, act, busy, readOnly, test, focus, key, sessions: list, agentReady } = useVi();
+  const { c, target, cases, candidates, act, busy, readOnly, test, focus, key, sessions: list, agentAction } = useVi();
   const improving = (list ?? []).filter((x) => x.mode !== "evaluate");
   const [mode, setMode] = usePersistentState<ImproveMode>(`validate.mode.${key}`, "assisted");
   const [rounds, setRounds] = usePersistentState<number>(`validate.iterations.${key}`, 3);
@@ -180,8 +182,7 @@ export function ValidateImprove({ active }: { active: boolean }) {
     : !training ? "Add or enable a training case (not a holdout) first." : null);
   const start = async () => {
     const body = { mode, maxIterations: mode === "discuss" ? 1 : limit, caseIds: null, goal: goal.trim() };
-    if (!(await agentReady())) return;
-    const r = await act("Start", (rid) => c.startSession(target.id, body, rid), ["session", "message"], { ...body });
+    const r = await agentAction((agent) => act("Start", (rid) => c.startSession(target.id, body, rid, agent), ["session", "message"], { ...body, agent }));
     if (r) { setChosen(r.id); setGoal(""); }
   };
   return <div className="vi-improve">
@@ -225,7 +226,7 @@ function Candidates({ list, open, onOpen }: { list: CandidateSummary[]; open: st
 
 const CAN_EVALUATE = new Set(["proposed", "evaluated", "recommended", "regressed"]);
 function CandidateView({ id, summary }: { id: string; summary: CandidateSummary }) {
-  const { c, target, act, busy, readOnly, apply, caseTitle, ticks, test, go, agentReady } = useVi();
+  const { c, target, act, busy, readOnly, apply, caseTitle, ticks, test, go, agentAction } = useVi();
   const [k, setK] = useState<Candidate | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -239,8 +240,7 @@ function CandidateView({ id, summary }: { id: string; summary: CandidateSummary 
   // while it is applied, nothing else may change it: no evaluation, second apply or discard
   const applying = x.state === "applying";
   const evaluate = async () => {
-    if (!(await agentReady())) return;
-    const r = await act("Evaluate candidate", (rid) => c.evaluateCandidate(x.id, rid), ["session", "candidate"], { candidate: x.id });
+    const r = await agentAction((agent) => act("Evaluate candidate", (rid) => c.evaluateCandidate(x.id, rid, agent), ["session", "candidate"], { candidate: x.id, agent }));
     if (r) go("evaluate", { session: r.id });
   };
   const discard = async () => {

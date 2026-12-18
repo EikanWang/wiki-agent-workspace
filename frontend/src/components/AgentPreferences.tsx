@@ -380,10 +380,11 @@ function agentSessionOf(p: AgentPreferences): AgentConfig | null {
 }
 
 /** `action` over the server's effective configuration: the strongest step, merged like the server does. */
-export function resolveAction(p: AgentPreferences | null, feature: string, action: AgentConfig, singleOnly = false): Resolved {
-  const r = fromServer(p, singleOnly);
+export function resolveAction(p: AgentPreferences | null, feature: string, action: AgentConfig, singleOnly = false, over?: ActionBase): Resolved {
+  const r = over ? copyResolved(over.below) : fromServer(p, singleOnly);
   if (isEmpty(action)) return r;
   const rules = rulesOf(p, feature, {}, singleOnly);
+  if (over) rules.configured = over.configured || undefined;
   const cfg = usableLayer(action, rules);
   applyModel(r.value as TeamVals, r.source as TeamVals, "action", cfg, { fallback: rules.configured });
   const bound = r.value.provider;
@@ -402,6 +403,26 @@ export function resolveAction(p: AgentPreferences | null, feature: string, actio
   if (r.value.system_id && !isStudio(r.value.system_id)) { teamStep(r, "action", cfg, bound); teamDone(r); }
   if (isStudio(r.value.system_id)) { r.team = {}; r.teamSource = {}; }
   return r;
+}
+
+/** What an action is chosen over when the work has settings of its own (instead of the preferences alone): `below`,
+ * its effective configuration, and `configured`, what a cleared agent falls back to there. */
+export interface ActionBase { below: Resolved; configured?: string }
+function copyResolved(r: Resolved): Resolved {
+  return { value: { ...r.value }, source: { ...r.source }, team: { ...r.team }, teamSource: { ...r.teamSource } };
+}
+/** A single agent's effective configuration, each field from `source` (one for all, or per field: a field given a
+ * source of its own keeps it even when empty, an explicitly cleared one). */
+export function resolvedOf(cfg: AgentConfig, source: string | Partial<Record<Field, string>>): Resolved {
+  const out = empty();
+  for (const f of FIELDS) {
+    if (f === "system_id") continue;
+    const v = cfg[f];
+    const src = typeof source === "string" ? source : source[f];
+    if (typeof v === "string" && v) { out.value[f] = v; if (src) out.source[f] = src; }
+    else if (typeof source !== "string" && src) out.source[f] = src;
+  }
+  return out;
 }
 
 /** `action` written over a saved layer: an agent that changes drops the layer's model and level, a model that changes
@@ -431,6 +452,8 @@ function sourceLabel(src: string | undefined, feature?: string, features: AgentF
     case "project": return "this project";
     case "session": return "this session";
     case "action": return "this action";
+    case "target": return "this target";
+    case "preferences": return "your preferences";
     case "agents": return "the system's agents";
     case "workflow": return "the workflow";
     case "agent_session": return "the session's own";
@@ -826,7 +849,7 @@ function useKnownChoices(on: boolean): KnownChoices {
  * (`onChange`), or can be saved as the default of the session, the feature or the project; the session's own layer
  * can be edited and reset. Preferences are read only once the picker is on screen (hidden copies in repeated lists
  * cost nothing). `singleOnly`: the action always runs one agent (no agent system, not even an inherited one). */
-export function AgentPicker({ feature, project, sessionId, value, onChange, disabled, singleOnly = false }: {
+export function AgentPicker({ feature, project, sessionId, value, onChange, disabled, singleOnly = false, base }: {
   feature: string;
   project?: string;
   sessionId?: string | null;
@@ -834,6 +857,14 @@ export function AgentPicker({ feature, project, sessionId, value, onChange, disa
   onChange: (v: AgentConfig) => void;
   disabled?: boolean;
   singleOnly?: boolean;
+  /** the work has settings of its own over the preferences (a single agent): what the action is chosen over —
+   *  `config`, its effective agent, `source` (where it comes from: one for all fields or per field), `configured`
+   *  (what a cleared agent runs with), `label` ("Uses …" when nothing is changed), and `overrides`: the fields its
+   *  own settings set, which win over any preference layer — a choice of them saved as a default is kept for the
+   *  next action (saving it changes the preference, not what this work runs with), named with `owner`. Without it:
+   *  the preferences. */
+  base?: { config: AgentConfig; source?: string | Partial<Record<Field, string>>; configured?: string; label?: string;
+    overrides?: Field[]; owner?: string };
 }) {
   const btn = useRef<HTMLButtonElement>(null);
   const pop = useRef<HTMLDivElement>(null);
@@ -843,6 +874,8 @@ export function AgentPicker({ feature, project, sessionId, value, onChange, disa
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState<AgentScope | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  // the choice the note "kept for the next action" is about: once it is reset or used (another value), the note goes
+  const [keptFor, setKeptFor] = useState<AgentConfig | undefined | null>(null);
   const [sessDraft, setSessDraft] = useState<AgentConfig | null>(null);
   const [pos, setPos] = useState<{ top: number; left: number; maxHeight: number } | null>(null);
   const gen = useGeneration();
@@ -917,8 +950,9 @@ export function AgentPicker({ feature, project, sessionId, value, onChange, disa
   const action = value ?? {};
   const overridden = !isEmpty(action);
   const featureInfo = (prefs?.features ?? AGENT_FEATURES).find((f) => f.id === feature);
-  const r = resolveAction(prefs, feature, action, singleOnly);
-  const below = fromServer(prefs, singleOnly);
+  const baseBelow = base ? resolvedOf(base.config, base.source ?? "target") : null;
+  const r = resolveAction(prefs, feature, action, singleOnly, baseBelow ? { below: baseBelow, configured: base?.configured } : undefined);
+  const below = baseBelow ?? fromServer(prefs, singleOnly);
   const known = useKnownChoices(open && sessDraft !== null);
   const { name: teamName, studio: pinned } = useSystemName(r.value.system_id);
   const scopes: AgentScope[] = [...(sessionId ? ["session" as const] : []), "feature", ...((prefs?.project || proj) ? ["project" as const] : [])];
@@ -932,6 +966,7 @@ export function AgentPicker({ feature, project, sessionId, value, onChange, disa
     setBusy(scope);
     setErr(null);
     setNote(null);
+    setKeptFor(null);
     try {
       const p = await saveAgentPreferences(scope, config, feature, proj ?? (prefs.project || undefined), sessionId, ws);
       if (!still()) return false;
@@ -945,19 +980,30 @@ export function AgentPicker({ feature, project, sessionId, value, onChange, disa
       setBusy(null);
     }
   };
+  const wins = (base?.overrides ?? []).filter((f) => (r.value[f] || "") !== (base?.config[f] || ""));
   const saveAs = async (scope: AgentScope) => {
     if (!prefs) return;
     const name = scope === "feature" ? featureInfo?.label ?? feature : `this ${scope}`;
-    if (await writeLayer(scope, overlayLayer(prefs.layers[scope], action), `Saved as the default for ${name}.`)) onChange({});
+    // a field the work's own settings set still wins over the saved default: a choice that differs from them there
+    // stays for the next action (one that matches them changes nothing this work runs with: it is done)
+    const done = wins.length
+      ? `Saved as the default for ${name}. ${base?.owner ?? "This work"}'s own ${wins.map((f) => FIELD_LABEL[f].toLowerCase()).join(", ")} still ${wins.length === 1 ? "wins" : "win"} over it, so your choice is kept for the next action.`
+      : `Saved as the default for ${name}.`;
+    const sent = value;
+    if (!(await writeLayer(scope, overlayLayer(prefs.layers[scope], action), done))) return;
+    if (wins.length) setKeptFor(sent); else onChange({});
   };
   const sessLayer = prefs?.layers.session ?? {};
+  useEffect(() => {
+    if (keptFor !== null && (value !== keptFor || !wins.length)) { setKeptFor(null); setNote(null); }
+  }, [value, keptFor, wins.length]);
 
   const label = r.value.system_id ? [`${pinned ? "◇" : "▣"} ${teamName}`, r.team.provider, r.team.model && shortModel(r.team.model), r.team.variant].filter(Boolean).join(" · ") : [r.value.provider ?? (prefs ? "default agent" : "agent"), r.value.model && shortModel(r.value.model), r.value.variant].filter(Boolean).join(" · ");
   return (
     <span className="agp-picker" data-testid="agent-picker" data-feature={feature} data-single={singleOnly ? "1" : undefined}>
       <button ref={btn} type="button" className={`agp-picker-btn ${overridden ? "overridden" : ""} ${open ? "open" : ""}`} disabled={disabled}
         onClick={() => { setSeen(true); setOpen((o) => !o); }} aria-expanded={open} aria-haspopup="dialog" data-testid="agent-picker-button"
-        title={overridden ? "Agent for this action (changed here)" : "Agent for this action (from your preferences)"}>
+        title={overridden ? "Agent for this action (changed here)" : `Agent for this action (from ${base?.label ?? "your preferences"})`}>
         <span className="agp-picker-label">{label}</span>
         {!r.value.system_id && r.value.instructions && <span className="agp-dot" title="With extra instructions">✎</span>}
         {overridden && <span className="agp-dot changed" title="Changed for this action">•</span>}
@@ -970,7 +1016,7 @@ export function AgentPicker({ feature, project, sessionId, value, onChange, disa
             <b>Agent for this action</b>
             <span className="muted small">{featureInfo?.label ?? feature}</span>
             <span className="spacer" />
-            {overridden && <button type="button" className="link-btn small" disabled={busy !== null} onClick={() => onChange({})} data-testid="agent-picker-reset" title="Use your preferences">use preferences</button>}
+            {overridden && <button type="button" className="link-btn small" disabled={busy !== null} onClick={() => onChange({})} data-testid="agent-picker-reset" title={`Use ${base?.label ?? "your preferences"}`}>use {base ? "settings" : "preferences"}</button>}
           </div>
           {err && <div className="error-text small" role="alert" data-testid="agent-picker-error">{err}</div>}
           {!prefs && !err && <div className="muted small" data-testid="agent-picker-loading">Loading…</div>}
@@ -978,7 +1024,7 @@ export function AgentPicker({ feature, project, sessionId, value, onChange, disa
           <LayerEditor config={action} onChange={(c) => { setNote(null); onChange(c); }} inherited={below} systems={featureInfo?.systems ?? false}
             studio={STUDIO_FEATURES.includes(feature)} singleOnly={singleOnly} disabled={disabled || !prefs || busy !== null} scope="action" testid="agent-picker-edit" />
           <div className="agp-pop-foot">
-            <span className="muted small">{overridden ? "Only this action. Keep it as the default for:" : "Uses your preferences."}</span>
+            <span className="muted small">{overridden ? "Only this action. Keep it as the default for:" : `Uses ${base?.label ?? "your preferences"}.`}</span>
             {overridden && scopes.map((s) => (
               <button key={s} type="button" className="btn small" disabled={!prefs || busy !== null || (s === "session" && sessDraft !== null)} onClick={() => void saveAs(s)} data-testid={`agent-picker-save-${s}`}
                 title={s === "session" && sessDraft !== null ? "Save or cancel the session's own settings below first" : `Save these choices in the ${s} layer: later actions use them too`}>

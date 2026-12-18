@@ -2,6 +2,7 @@
    unknown are never shown as a fail, fixture results carry a FIXTURE badge), gaps, and the panel's shared context. */
 import { createContext, useContext } from "react";
 import type { ApiError } from "../../api";
+import { type AgentConfig, AgentReceipt } from "../AgentPreferences";
 import type { Case, CandidateState, CandidateSummary, CaseResult, Client, Criterion, Gap, Score, SessionSummary, Target, Verdict } from "./validateApi";
 import { STATE_LABEL, tally } from "./validateApi";
 
@@ -11,8 +12,14 @@ export interface Ctx {
   c: Client; target: Target; cases: Case[]; candidates: CandidateSummary[];
   /** the target's sessions, newest first (null: not read yet); read once here for every view */
   sessions: SessionSummary[] | null;
-  /** resolves once the agent chosen in the header is saved (false: it could not be, the action is not sent) */
-  agentReady: () => Promise<boolean>;
+  /** an agent action (send, retry, evaluate, start, evaluate a candidate): a pending change of the target's saved CLI is
+      saved first (it could not be: nothing is sent, undefined); `fn` gets the one-off agent choice of the header
+      (undefined: none, the target's settings apply), which is cleared once the action was accepted */
+  agentAction: <T>(fn: (agent: AgentConfig | undefined) => Promise<T | undefined>) => Promise<T | undefined>;
+  /** what an action runs with because of the header's one-off choice (over the target's settings); null: none made */
+  agentOnce: AgentConfig | null;
+  /** what an action without a one-off choice runs with now (the target's settings) */
+  agentNow: AgentConfig;
   /** shows a session where it belongs (an evaluation on Evaluate, the others on Improve), read by its ID when it is
       older than the listed ones */
   openSession: (sid: string) => Promise<void>;
@@ -81,6 +88,7 @@ export function ResultRow({ r, caseTitle }: { r: CaseResult; caseTitle: (id: str
     <ul className="vi-criteria-results">{r.criteria.map((c) => <li key={c.id} data-criterion={c.id} data-verdict={c.verdict}>
       <VerdictBadge v={c.verdict} /> <code>{c.id}</code> <span className="small muted">{c.basis === "agent" ? "judged by the agent" : "checked"}</span> {c.detail && <span className="small">{c.detail}</span>}
     </li>)}</ul>
+    {r.agent && r.criteria.some((c) => c.basis === "agent") && <div className="small muted" data-testid="vi-result-judge">Judged with <AgentReceipt config={r.agent} /></div>}
     {r.output !== undefined && r.output !== null && <details className="small"><summary>Output</summary><pre className="as-pre vi-json">{JSON.stringify(r.output, null, 2)}</pre></details>}
     <div className="small muted">{r.execution.kind ?? ""}{r.execution.runId ? <> · run <code>{r.execution.runId}</code></> : ""} · version <code>{r.version}</code></div>
   </details>;

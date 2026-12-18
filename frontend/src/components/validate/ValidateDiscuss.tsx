@@ -7,7 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePersistentState } from "../../persist";
 import MarkdownView from "../MarkdownView";
 import { COMPOSER_HINT, composerKeyDown } from "../keys";
-import { answeringWith } from "../studio/AgentCliChoice";
+import { AgentReceipt } from "../AgentPreferences";
 import type { Message } from "./validateApi";
 import { Gaps, criterionText, useVi } from "./ValidateParts";
 
@@ -15,7 +15,7 @@ const POLL_MS = 1500;
 const FIND_GAPS = "Find the gaps in the latest results and suggest cases that would catch them.";
 
 export function ValidateDiscuss({ active }: { active: boolean }) {
-  const { c, target, readOnly, act, ticks, reload, focus, caseTitle, test, busy, key, agentReady, openSession } = useVi();
+  const { c, target, readOnly, act, ticks, reload, focus, caseTitle, test, busy, key, agentAction, agentOnce, agentNow, openSession } = useVi();
   // every message read so far, by ID: a read of the latest 500 updates those it has and adds the new ones, and the
   // ones it no longer reaches (pushed out by new arrivals) or an older page read stay
   const [known, setKnown] = useState<Map<string, Message> | null>(null);
@@ -36,15 +36,32 @@ export function ValidateDiscuss({ active }: { active: boolean }) {
   const [mode, setMode] = useState<"discuss" | "find-gaps">("discuss");
   const [poll, setPoll] = useState(0);
   const log = useRef<HTMLDivElement>(null);
+  // retried replies (id → seq), read on their own until they are done: one older than the latest 500 is not in them
+  const retried = useRef<Map<string, number>>(new Map());
+  const [watching, setWatching] = useState(0);
+  const watch = useCallback((m: Message) => {
+    if (m.status === "pending") retried.current.set(m.id, m.seq); else retried.current.delete(m.id);
+    setWatching(retried.current.size);
+  }, []);
+  useEffect(() => { retried.current.clear(); setWatching(0); }, [target.id]);
 
   useEffect(() => {
     let on = true;
-    c.messages(target.id).then((r) => {
+    const watched = [...retried.current.entries()];
+    const own = Promise.all(watched.map(([id, seq]) => c.messages(target.id, undefined, { after: seq - 1, limit: 1 })
+      .then((r) => r.messages.filter((x) => x.id === id)).catch(() => [] as Message[])));
+    Promise.all([c.messages(target.id), own]).then(([r, extra]) => {
       if (!on) return;
       const first = r.messages[0]?.seq ?? Infinity;
       // older than everything read before: its `more` tells whether still older ones exist
       if (first <= earliest.current) { earliest.current = first; setMore(!!r.more); }
-      merge(r.messages);
+      const read = [...extra.flat(), ...r.messages];
+      merge(read);
+      for (const [id] of watched) {
+        const now = read.find((x) => x.id === id);
+        if (now && now.status !== "pending") retried.current.delete(id);
+      }
+      setWatching(retried.current.size);
       setPending(r.pending);
       setFailed(null);
     })
@@ -53,10 +70,14 @@ export function ValidateDiscuss({ active }: { active: boolean }) {
   }, [c, target.id, ticks.message, poll, merge]);
   // a reply under way: read again until it is done (the event bus announces it too)
   useEffect(() => {
-    if (!active || !pending) return;
+    if (!active || (!pending && !watching)) return;
     const t = window.setTimeout(() => setPoll((n) => n + 1), POLL_MS);
     return () => window.clearTimeout(t);
-  }, [active, pending, messages]);
+  }, [active, pending, watching, messages]);
+  const retry = (m: Message) => void agentAction((agent) => act("Retry", (rid) => c.retry(m.id, rid, agent), ["message"], { retry: m.id, agent }))
+    .then((r) => { if (!r) return; merge([r]); watch(r); setPending(true); });
+  // the agent a retry runs with: a one-off choice (over the settings now), else the one the reply was sent with
+  const retryAgent = (m: Message) => agentOnce ?? m.agent ?? agentNow;
   const loadOlder = useCallback(async () => {
     const first = earliest.current;
     if (first === Infinity) return;
@@ -95,8 +116,7 @@ export function ValidateDiscuss({ active }: { active: boolean }) {
   const send = async () => {
     const body = text.trim() || (mode === "find-gaps" ? FIND_GAPS : "");
     if (!body || !canTalk || busy) return;
-    if (!(await agentReady())) return;
-    const r = await act("Send", (rid) => c.send(target.id, body, mode, rid), ["message"], { text: body, mode });
+    const r = await agentAction((agent) => act("Send", (rid) => c.send(target.id, body, mode, rid, agent), ["message"], { text: body, mode, agent }));
     if (!r) return;
     setText("");
     merge([r.user, r.reply]);
@@ -117,15 +137,19 @@ export function ValidateDiscuss({ active }: { active: boolean }) {
       {messages?.map((m) => <div key={m.id} className={`vi-msg vi-msg-${m.role}`} data-testid={`${test}-message`} data-message={m.id} data-role={m.role} data-status={m.status} data-mode={m.mode}>
         <div className="small vi-msg-who">
           <b>{m.role === "user" ? "You" : m.role === "system" || m.mode === "session" ? "Session" : "Agent"}</b>
-          {m.agent && m.role === "agent" && <span className="muted"> · {answeringWith(m.agent) || "default agent"}</span>}
+          {m.agent && m.role === "agent" && <span className="muted" data-testid={`${test}-message-agent`}> · {m.agent.provider || m.agent.system_id ? <AgentReceipt config={m.agent} /> : "default agent"}</span>}
           {m.mode === "find-gaps" && <span className="muted"> · find gaps</span>}
           {m.sessionId && <button className="link-btn small" onClick={() => void openSession(m.sessionId!)} data-testid={`${test}-message-session`}>open session</button>}
         </div>
         {m.status === "pending" ? <div className="small muted" role="status">Thinking…</div>
           : m.text ? <MarkdownView text={m.text} /> : null}
         {m.status === "failed" && <div className="small error-text" role="alert">{m.error ?? "The agent did not answer."}{" "}
-          {m.role === "agent" && m.mode !== "session" && <button className="btn small" disabled={!!readOnly || !!busy} data-testid={`${test}-retry`}
-            onClick={() => void agentReady().then((ok) => ok ? act("Retry", (rid) => c.retry(m.id, rid), ["message"], { retry: m.id }) : undefined).then((r) => { if (r) setPending(true); })}>Retry</button>}</div>}
+          {m.role === "agent" && m.mode !== "session" && <>
+            <button className="btn small" disabled={!!readOnly || !!busy} data-testid={`${test}-retry`} onClick={() => retry(m)}>Retry</button>
+            <span className="small muted" data-testid={`${test}-retry-agent`} data-source={agentOnce ? "action" : m.agent ? "message" : "settings"}
+              data-provider={retryAgent(m).provider ?? ""} data-model={retryAgent(m).model ?? ""}>{" "}with {retryAgent(m).provider || retryAgent(m).system_id
+                ? <AgentReceipt config={retryAgent(m)} /> : "the default agent"}{agentOnce ? " (your choice for the next action)" : m.agent ? " (as it was sent)" : ""}</span>
+          </>}</div>}
         <Gaps gaps={m.gaps} caseTitle={caseTitle} />
         {m.suggestedCases.length > 0 && <div className="vi-suggested" data-testid={`${test}-suggested`}>
           <div className="small"><b>Suggested cases</b></div>

@@ -2,8 +2,9 @@
    (newest first), and the schedule itself. A scheduled check never applies anything: it only evaluates or proposes,
    and is skipped when a session is under way, nothing can run, or nothing changed since the last one. */
 import { useEffect, useState } from "react";
+import { AgentReceipt } from "../AgentPreferences";
 import { errText } from "../studio/common";
-import { type HistoryEntry, MAX_ITERATIONS, type Schedule, when } from "./validateApi";
+import { type HistoryEntry, MAX_ITERATIONS, type Schedule, agentSources, sourcesText, when } from "./validateApi";
 import { useVi } from "./ValidateParts";
 
 const KIND_LABEL: Record<HistoryEntry["kind"], string> = { session: "Session", applied: "Applied", case: "Case", schedule: "Schedule", stale: "Out of date" };
@@ -52,8 +53,10 @@ function ScheduleForm() {
       <button className="btn small" disabled={!!readOnly} aria-expanded={open} onClick={() => setOpen(!open)} data-testid={`${test}-schedule-edit`}>{cur ? "Change" : "Schedule…"}</button>
       {cur && <button className="btn small" disabled={!!readOnly || !!busy} onClick={() => void act("Remove schedule", () => c.clearSchedule(target.id), ["target"])} data-testid={`${test}-schedule-remove`}>Remove</button>}
     </div>
+    {cur && !open && <ScheduleAgent />}
     {open && <form className="vi-form" onSubmit={(e) => { e.preventDefault(); save(); }}>
       <div className="small muted">A scheduled check never applies anything: it only evaluates or proposes a candidate for you to review.</div>
+      <ScheduleAgent />
       <div className="as-row small">
         <label><input type="checkbox" checked={d.enabled} onChange={(e) => setD({ ...d, enabled: e.target.checked })} data-testid={`${test}-schedule-enabled`} /> On</label>
         <label>Every <input type="number" min={1} max={720} value={d.everyHours} size={4} onChange={(e) => setD({ ...d, everyHours: Math.min(720, Math.max(1, Math.round(Number(e.target.value) || 1))) })} data-testid={`${test}-schedule-hours`} aria-label="Hours between checks" /> hours</label>
@@ -72,4 +75,17 @@ function ScheduleForm() {
       </div>
     </form>}
   </div>;
+}
+
+/** A scheduled check uses the target's agent settings as they are when it runs (never a one-off choice made here): the
+    preferences of the schedule's own workspace, under the target's saved agent (`scheduleSettings`). */
+function ScheduleAgent() {
+  const { target, test } = useVi();
+  const own = target.agent.scheduleSettings;
+  const a = own ?? target.agent.settings;
+  const src = agentSources(target.agent);
+  return <div className="small muted" data-testid={`${test}-schedule-agent`} data-provider={a.provider} data-model={a.model} data-variant={a.variant}
+    data-instructions={a.instructions ? "true" : "false"} data-source={own ? "schedule" : "target"} data-cli-source={src.cli} data-instructions-source={src.instructions}>
+    Each check runs with the agent settings current at the time
+    {a.provider ? <> (now <AgentReceipt config={a} />)</> : " (none chosen yet)"}, {sourcesText(src, own ? "the agent preferences of the schedule's workspace" : "your agent preferences")}.</div>;
 }

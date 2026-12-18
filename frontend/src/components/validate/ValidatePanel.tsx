@@ -8,11 +8,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, subscribeGlobal } from "../../api";
 import { usePersistentState } from "../../persist";
 import { chooseAction, confirmAction } from "../Confirm";
-import AgentCliChoice, { type CliChoice } from "../studio/AgentCliChoice";
+import { type AgentConfig, AgentPicker, AgentReceipt, resolveAction, resolvedOf, useGeneration } from "../AgentPreferences";
+import ValidateCli, { type CliChoice } from "./ValidateCli";
 import { errText } from "../studio/common";
 import {
   ACTIVE_SESSION, type AgentSettings, type Applied, type CandidateSummary, type Case, type SessionSummary, type Target, type ValidateTarget,
-  client, refOf, requestIds, targetKey, targetKindLabel,
+  agentSources, client, refOf, requestIds, sourcesText, targetKey, targetKindLabel,
 } from "./validateApi";
 import { type Ctx, StateBadge, ViContext, type View, type What, codeOf } from "./ValidateParts";
 import { ValidateDiscuss } from "./ValidateDiscuss";
@@ -192,10 +193,30 @@ export default function ValidatePanel({ target: subject, shown, test = "vi", bef
     } finally { if (live.current) setBusy(null); }
   }, [reload, ids]);
 
-  // the agent that answers: the server's choice, changed here. Saves go one after another (a typed model ID after a
-  // pause); only the answer to the newest choice replaces what is shown, and an agent action first waits for it.
+  // the agent that answers: the target's settings (the Studio agent preferences: all features, Agent Studio, this
+  // project) — or the target's own saved CLI, kept from before (changed here or reset to the preferences) — and over
+  // them a one-off choice for the next agent action only. Saves of the saved CLI go one after another (a typed model
+  // ID after a pause); only the answer to the newest choice replaces what is shown, and an agent action first waits for
+  // it.
+  const [agent, setAgentShown] = useState<AgentConfig>({});
+  const agentNow = useRef(agent);
+  agentNow.current = agent;
+  const setAgent = useCallback((a: AgentConfig) => { agentNow.current = a; setAgentShown(a); }, []);
+  // a one-off choice is for this target only
+  useEffect(() => { setAgent({}); }, [key, setAgent]);
+  // the preferences changed (saved from the picker or anywhere): the target's settings follow them
+  const gen = useGeneration();
+  const firstGen = useRef(gen);
+  useEffect(() => { if (gen !== firstGen.current) reload("target"); }, [gen, reload]);
   const [cli, setCliShown] = useState<CliChoice | null>(null);
-  const shownCli: CliChoice = cli ?? target?.agent.settings ?? { provider: "", model: "", variant: "" };
+  // (by presence: a saved provider "" is the configured default, a saved instructions "" clears the preferences' ones)
+  const own = target ? agentSources(target.agent) : null;
+  const savedCli = own?.saved ?? null;
+  const shownCli: CliChoice = cli ?? (own?.hasCli ? { provider: savedCli?.provider ?? "", model: savedCli?.model ?? "", variant: savedCli?.variant ?? "" } : null)
+    ?? target?.agent.settings ?? { provider: "", model: "", variant: "" };
+  // (a saved CLI is replaced whole: the instructions saved with it stay)
+  const savedInstructions = useRef<string | undefined>(undefined);
+  savedInstructions.current = savedCli?.instructions;
   const tidNow = useRef(tid);
   tidNow.current = tid;
   const choice = useRef<{ seq: number; body: AgentSettings } | null>(null);
@@ -227,10 +248,12 @@ export default function ValidatePanel({ target: subject, shown, test = "vi", bef
     return saving.current;
   }, [c, ids]);
   const setCli = (v: CliChoice) => {
-    setCliShown(v);
-    choice.current = { seq: ++choiceSeq.current, body: { provider: v.provider, model: v.model.trim(), variant: v.variant } };
+    // (provider "": the configured default agent CLI, saved with its default model and level)
+    const body = v.provider ? { provider: v.provider, model: v.model.trim(), variant: v.variant } : { provider: "", model: "", variant: "" };
+    setCliShown(body);
+    choice.current = { seq: ++choiceSeq.current, body: { ...body,
+      ...(savedInstructions.current !== undefined ? { instructions: savedInstructions.current } : {}) } };
     failedSeq.current = -1;
-    if (!v.provider) { choice.current = null; return; }
     if (cliTimer.current !== null) window.clearTimeout(cliTimer.current);
     cliTimer.current = window.setTimeout(() => void saveCli(), 600);
   };
@@ -246,6 +269,23 @@ export default function ValidatePanel({ target: subject, shown, test = "vi", bef
   }, [saveCli]);
   // a choice not saved yet when the panel closes is still saved
   useEffect(() => () => { void saveCli(); }, [saveCli]);
+  const agentAction = useCallback(async <T,>(fn: (a: AgentConfig | undefined) => Promise<T | undefined>): Promise<T | undefined> => {
+    if (!(await agentReady())) return undefined;
+    const sent = agentNow.current;
+    const r = await fn(Object.keys(sent).length ? sent : undefined);
+    // a one-off choice: once used, the next action follows the target's settings again (unless it was changed since)
+    if (r !== undefined && live.current && agentNow.current === sent && Object.keys(sent).length) setAgent({});
+    return r;
+  }, [agentReady, setAgent]);
+  const resetCli = useCallback(async () => {
+    if (!tid) return;
+    if (cliTimer.current !== null) { window.clearTimeout(cliTimer.current); cliTimer.current = null; }
+    choice.current = null;
+    const seq = ++choiceSeq.current;
+    await saving.current;
+    const r = await act("Use preferences", (rid) => c.setAgent(tid, {}, rid), [], { agent: "reset" });
+    if (r && live.current) { setTarget(r); if (choiceSeq.current === seq) setCliShown(null); }
+  }, [tid, act, c]);
 
   const caseTitle = useCallback((id: string) => cases.find((x) => x.id === id)?.title ?? "a removed case", [cases]);
   const go = useCallback((v: View, f?: Omit<NonNullable<Ctx["focus"]>, "at">) => { setView(v); setFocus(f ? { ...f, at: Date.now() } : null); }, [setView]);
@@ -338,8 +378,8 @@ export default function ValidatePanel({ target: subject, shown, test = "vi", bef
           const choice = await chooseAction({ title: "The design changed", message: `${target.title} changed since this candidate was made (now ${current?.label ?? "a newer version"}). It cannot be applied. Evaluate the current version and improve from there.`,
             actions: [{ key: "evaluate", label: "Evaluate the current version" }] });
           // a judged criterion is scored by the chosen agent: its pending choice is saved first
-          if (choice === "evaluate" && await agentReady()) {
-            const s = await act("Evaluate", (rid) => c.evaluate(tid, {}, rid), ["session"], { evaluate: tid });
+          if (choice === "evaluate") {
+            const s = await agentAction((a) => act("Evaluate", (rid) => c.evaluate(tid, {}, rid, a), ["session"], { evaluate: tid, agent: a }));
             if (s) go("evaluate", { session: s.id });
           }
           return;
@@ -348,7 +388,7 @@ export default function ValidatePanel({ target: subject, shown, test = "vi", bef
         return;
       } finally { if (live.current) setBusy(null); }
     }
-  }, [target, tid, subject.kind, c, ids, reload, beforeApply, onApplied, act, go, agentReady, caseTitle]);
+  }, [target, tid, subject.kind, c, ids, reload, beforeApply, onApplied, act, go, agentAction, caseTitle]);
 
   const tabKey = (e: React.KeyboardEvent, i: number) => {
     const d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
@@ -371,7 +411,34 @@ export default function ValidatePanel({ target: subject, shown, test = "vi", bef
 
   const readOnly = target.exists ? null : `${target.title} no longer exists: its cases and history are read-only.`;
   const best = bestOf(candidates, target.lastSession?.bestCandidateId);
-  const ctx: Ctx = { c, target, cases, candidates, sessions, agentReady, openSession, readOnly, busy, act, ids, reload, ticks, shown, go, focus, apply, caseTitle, setMsg, test, key };
+  const custom = !!target.agent.custom;
+  const settings = target.agent.settings;
+  const providers = target.agent.providers;
+  // field by field: the target's own CLI and/or instructions, or the preferences (a saved CLI this host does not
+  // enable is skipped: the server's settings are the inherited ones then)
+  const src = agentSources(target.agent);
+  const savedProvider = src.saved.provider ?? "";
+  const savedOff = src.cliOff;
+  const ownSettings = src.own;
+  const configured = target.agent.configuredProvider || "";
+  // what the next agent action runs with: the target's settings (with an unsaved change of its saved CLI: "" is the
+  // configured default with its default model and level), then the one-off choice over them (a cleared agent: the
+  // configured default, without the inherited model and level)
+  const unsaved = src.hasCli && cli ? (cli.provider === "" ? { provider: configured, model: "", variant: "" }
+    : providers.includes(cli.provider) ? { provider: cli.provider, model: cli.model.trim(), variant: cli.variant } : null) : null;
+  const before: AgentConfig = { provider: settings.provider, model: settings.model, variant: settings.variant, instructions: settings.instructions ?? "", ...unsaved };
+  const oneOff = Object.keys(agent).length > 0;
+  const fieldSources = { provider: src.cli, model: src.cli, variant: src.cli, instructions: src.instructions };
+  const baseSource = ownSettings ? "target" : "preferences";
+  const overrides: ("provider" | "model" | "variant" | "instructions")[] = [
+    ...(src.cli === "target" ? ["provider", "model", "variant"] as const : []), ...(src.instructions === "target" ? ["instructions"] as const : [])];
+  const effective: AgentConfig = oneOff
+    ? resolveAction(null, "studio", agent, true, { below: resolvedOf(before, fieldSources), configured }).value
+    : before;
+  const agentSource = oneOff ? "action" : baseSource;
+  const agentProblem = !effective.provider ? "Choose the agent CLI that answers."
+    : target.agent.providers.length && !target.agent.providers.includes(effective.provider) ? `${effective.provider} cannot answer here: choose another agent.` : null;
+  const ctx: Ctx = { c, target, cases, candidates, sessions, agentAction, agentOnce: oneOff ? effective : null, agentNow: before, openSession, readOnly, busy, act, ids, reload, ticks, shown, go, focus, apply, caseTitle, setMsg, test, key };
   const pane = (id: View) => ({ id: `${test}-pane-${id}`, role: "tabpanel", "aria-labelledby": `${test}-tab-${id}`, className: "vi-pane", hidden: view !== id, "data-testid": `${test}-pane-${id}` });
   return (
     <ViContext.Provider value={ctx}>
@@ -380,9 +447,22 @@ export default function ValidatePanel({ target: subject, shown, test = "vi", bef
       <div className="vi-head">
         <strong>Validate &amp; Improve</strong>
         <span className="small muted" data-testid={`${test}-target`}>{targetKindLabel(subject)} · {target.title || subject.name} · <span data-testid={`${test}-version`} data-version={target.current.version}>{target.current.label}</span></span>
-        <span className="vi-cli">
-          <AgentCliChoice providers={target.agent.providers} value={shownCli} onChange={setCli} disabled={!!readOnly || !target.agent.providers.length} test={`${test}-cli`} />
+        <span className="vi-cli" data-testid={`${test}-agent`} data-custom={custom ? "true" : "false"}>
+          <span className="small">Answered by</span>
+          <AgentPicker feature="studio" singleOnly value={agent} onChange={setAgent} disabled={!!readOnly}
+            base={{ config: before, source: fieldSources, configured, label: ownSettings ? "this target's saved settings" : "your preferences", overrides, owner: "This target" }} />
+          {src.hasCli && <ValidateCli providers={target.agent.providers} configured={configured} value={shownCli} onChange={setCli} disabled={!!readOnly || !target.agent.providers.length} test={`${test}-cli`} />}
+          {custom && <button type="button" className="btn small" disabled={!!readOnly || !!busy} onClick={() => void resetCli()} data-testid={`${test}-agent-reset`}
+            title="Forget the agent saved for this target: it follows your agent preferences again">Use preferences</button>}
         </span>
+      </div>
+      <div className="small muted vi-agent-effective" data-testid={`${test}-agent-effective`} data-source={agentSource}
+        data-cli-source={oneOff ? "" : src.cli} data-instructions-source={oneOff ? "" : src.instructions}
+        data-provider={effective.provider ?? ""} data-model={effective.model ?? ""} data-variant={effective.variant ?? ""} data-instructions={effective.instructions ? "true" : "false"}>
+        Next agent action runs with {effective.provider ? <AgentReceipt config={effective} /> : "no agent yet"}
+        {" "}({agentSource === "action" ? "your choice for the next action only" : sourcesText(src)})
+        {savedOff && <span className="error-text" data-testid={`${test}-agent-saved-off`}> · the saved {savedProvider} is not enabled here, so your agent preferences apply</span>}
+        {agentProblem && <span className="error-text" data-testid={`${test}-agent-problem`}> · {agentProblem}</span>}
       </div>
       {readOnly && <div className="banner warn small vi-note" role="status" data-testid={`${test}-gone`}>{readOnly}</div>}
       {target.current.draftPending && <div className="banner small vi-note" data-testid={`${test}-draft`}>There are unsaved edits: cases run on the saved version ({target.current.label}), and applying a candidate asks before it replaces the draft.</div>}

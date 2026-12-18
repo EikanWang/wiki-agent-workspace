@@ -4,6 +4,7 @@
    the server: the panel never scores a case or decides a verdict itself. */
 import { api } from "../../api";
 import { requestId, studioHeaders } from "../agentStudioApi";
+import type { AgentConfig, AgentReceiptConfig } from "../AgentPreferences";
 
 export type ValidateTarget =
   /** a workflow of a Studio project (its definition id) */
@@ -45,7 +46,10 @@ export interface Version {
   /** the pending draft as it is now: an apply that replaces it names it, so a draft changed since is not replaced */
   draftToken?: string | null;
 }
-export interface AgentSettings { provider: string; model: string; variant: string }
+/** The agent CLI, model, reasoning level (and the extra instructions) an agent turn uses. */
+export interface AgentSettings { provider: string; model: string; variant: string; instructions?: string }
+/** What an agent turn ran with (kept on its message, session or judged result: never changed afterwards). */
+export type AgentUsed = AgentReceiptConfig | null;
 export interface Schedule {
   enabled: boolean; everyHours: number; mode: "evaluate" | "discuss" | "autopilot"; maxIterations: number;
   nextAt: number | null; lastAt: number | null; lastSessionId: string | null; lastSkip: string | null;
@@ -53,14 +57,37 @@ export interface Schedule {
 export interface SessionSummary {
   id: string; mode: SessionMode; trigger: "user" | "schedule"; status: SessionStatus; iteration: number; maxIterations: number;
   outcome: Outcome | null; bestCandidateId: string | null; created: number; finished: number | null;
+  /** the agent fixed when the session was created (every turn until its end, continues included) */
+  agent?: AgentUsed;
 }
 export interface Target {
   id: string; ref: TargetRef; title: string; exists: boolean;
   current: Version & { draftPending: boolean };
   execution: { available: boolean; kind: ExecKind; reason: string | null; notes: string[] };
-  agent: { available: boolean; reason: string | null; providers: string[]; settings: AgentSettings };
+  /** `settings`: what the next turn uses (the agent preferences, then the target's own saved CLI and instructions,
+      `saved`, when `custom`; a saved CLI this host does not enable is skipped); `configuredProvider`: what an action's
+      cleared agent (`provider: ""`) runs with; `scheduleSettings`: what a scheduled check runs with (the preferences
+      of the schedule's own workspace) */
+  agent: { available: boolean; reason: string | null; providers: string[]; settings: AgentSettings; custom?: boolean; saved?: Partial<AgentSettings>;
+    configuredProvider?: string; scheduleSettings?: AgentSettings | null };
   counts: { cases: number; holdouts: number; messages: number; sessions: number };
   lastSession: SessionSummary | null; schedule: Schedule | null; created: number; updated: number;
+}
+/** Where the target's settings come from, by field presence in its saved settings: its own agent CLI (provider ""
+    included: the configured default with its default model and level; one this host does not enable is skipped,
+    `cliOff`) and its own instructions ("" included: none, over the preferences' ones). */
+export function agentSources(agent: Target["agent"]) {
+  const saved = agent.custom ? agent.saved ?? agent.settings : {};
+  const hasCli = typeof saved.provider === "string";
+  const cliOff = hasCli && !!saved.provider && !agent.providers.includes(saved.provider!);
+  const cli: "target" | "preferences" = hasCli && !cliOff ? "target" : "preferences";
+  const instructions: "target" | "preferences" = typeof saved.instructions === "string" ? "target" : "preferences";
+  return { saved, hasCli, cliOff, cli, instructions, own: cli === "target" || instructions === "target" };
+}
+/** "saved for this target", "your agent preferences" or both, by field */
+export function sourcesText(s: { cli: string; instructions: string }, prefs = "your agent preferences") {
+  if (s.cli === s.instructions) return s.cli === "target" ? "saved for this target" : prefs;
+  return s.cli === "target" ? `agent saved for this target, instructions from ${prefs}` : `agent from ${prefs}, instructions saved for this target`;
 }
 export interface Gap { id: string; title: string; detail: string; caseIds: string[]; severity: "high" | "medium" | "low" }
 
@@ -77,6 +104,8 @@ export interface CaseResult {
   verdict: Verdict; exit?: string | null; errors?: string[]; output?: unknown; usage?: Record<string, number>;
   criteria: { id: string; verdict: "pass" | "fail" | "unknown"; basis: "deterministic" | "agent"; detail: string }[];
   synthetic: boolean; created: number;
+  /** the agent that judged its judged criteria */
+  agent?: AgentUsed;
 }
 export interface Case extends CaseDraft {
   id: string; generation: number;
@@ -86,7 +115,7 @@ export interface Case extends CaseDraft {
 export interface Message {
   id: string; seq: number; role: "user" | "agent" | "system"; mode: "discuss" | "find-gaps" | "session";
   status: "done" | "pending" | "failed"; text: string; error: string | null;
-  gaps: Gap[]; suggestedCases: CaseDraft[]; sessionId: string | null; agent: AgentSettings | null; created: number;
+  gaps: Gap[]; suggestedCases: CaseDraft[]; sessionId: string | null; agent: AgentUsed; created: number;
 }
 
 export type SessionMode = "evaluate" | ImproveMode;
@@ -107,6 +136,8 @@ export interface Session {
   /** the final check this session recorded (training and holdouts), as it was then: a candidate's own `final` is
       replaced by its latest evaluation */
   final?: Score | null;
+  /** the agent fixed when the session was created (every turn until its end, continues included) */
+  agent?: AgentUsed;
 }
 export type CandidateState = "proposed" | "invalid" | "evaluated" | "recommended" | "regressed" | "applying" | "applied" | "stale" | "discarded";
 /** A candidate as the list returns it (GET …/candidates leaves out the rationale, gaps, diff and diagnostics). */
@@ -129,6 +160,8 @@ export interface HistoryEntry { at: number; kind: "session" | "applied" | "case"
 export interface Applied { candidate: Candidate; applied: Version; target: Target }
 
 const cap = encodeURIComponent;
+/** A one-off agent choice for this request only (none: the target's settings). */
+const withAgent = (agent?: AgentConfig) => (agent && Object.keys(agent).length ? { agent } : {});
 /** One client per target kind: Studio targets carry the principal's token. */
 export function client(studio: boolean) {
   const opts = () => ({ headers: studio ? studioHeaders() : undefined });
@@ -137,27 +170,37 @@ export function client(studio: boolean) {
   return {
     open: (ref: TargetRef, rid: string) => call<Target>("POST", "/targets", { ref, requestId: rid }),
     target: (id: string) => call<Target>("GET", t(id)),
-    setAgent: (id: string, a: AgentSettings, rid: string) => call<Target>("PUT", `${t(id)}/agent`, { ...a, requestId: rid }),
-    /** the latest messages (at most 500), or those before seq `before` (paging back); `more`: older ones exist */
-    messages: (id: string, before?: number) => call<{ messages: Message[]; more: boolean; pending: boolean }>("GET", `${t(id)}/messages${before !== undefined ? `?before=${before}` : ""}`),
-    send: (id: string, text: string, mode: "discuss" | "find-gaps", rid: string) => call<{ user: Message; reply: Message }>("POST", `${t(id)}/messages`, { text, mode, requestId: rid }),
-    retry: (message: string, rid: string) => call<Message>("POST", `/messages/${cap(message)}/retry`, { requestId: rid }),
+    /** the target's own saved CLI; `{}`: none, the agent preferences apply again */
+    setAgent: (id: string, a: AgentSettings | Record<string, never>, rid: string) => call<Target>("PUT", `${t(id)}/agent`, { ...a, requestId: rid }),
+    /** the latest messages (at most 500), or those before seq `before` (paging back), or (`after`) the first `limit`
+        after a seq; `more`: older ones exist */
+    messages: (id: string, before?: number, from?: { after: number; limit?: number }) => {
+      const q = new URLSearchParams();
+      if (before !== undefined) q.set("before", String(before));
+      if (from) { q.set("after", String(from.after)); if (from.limit !== undefined) q.set("limit", String(from.limit)); }
+      const qs = q.toString();
+      return call<{ messages: Message[]; more: boolean; pending: boolean }>("GET", `${t(id)}/messages${qs ? `?${qs}` : ""}`);
+    },
+    send: (id: string, text: string, mode: "discuss" | "find-gaps", rid: string, agent?: AgentConfig) =>
+      call<{ user: Message; reply: Message }>("POST", `${t(id)}/messages`, { text, mode, ...withAgent(agent), requestId: rid }),
+    retry: (message: string, rid: string, agent?: AgentConfig) => call<Message>("POST", `/messages/${cap(message)}/retry`, { ...withAgent(agent), requestId: rid }),
     cases: (id: string) => call<{ cases: Case[] }>("GET", `${t(id)}/cases`).then((r) => r.cases),
     addCase: (id: string, body: CaseDraft | { fromMessage: string; index: number; holdout?: boolean } | { fromRun: string; title?: string; holdout?: boolean }, rid: string) =>
       call<Case>("POST", `${t(id)}/cases`, { ...body, requestId: rid }),
     editCase: (c: string, body: Partial<CaseDraft> & { generation: number }, rid: string) => call<Case>("PUT", `/cases/${cap(c)}`, { ...body, requestId: rid }),
     deleteCase: (c: string) => call<{ ok: true }>("DELETE", `/cases/${cap(c)}`),
     caseResults: (c: string) => call<{ results: CaseResult[] }>("GET", `/cases/${cap(c)}/results?limit=20`).then((r) => r.results),
-    evaluate: (id: string, body: { caseIds?: string[]; includeHoldouts?: boolean }, rid: string) => call<Session>("POST", `${t(id)}/evaluate`, { ...body, requestId: rid }),
-    startSession: (id: string, body: { mode: ImproveMode; maxIterations: number; caseIds: string[] | null; goal: string }, rid: string) =>
-      call<Session>("POST", `${t(id)}/sessions`, { ...body, requestId: rid }),
+    evaluate: (id: string, body: { caseIds?: string[]; includeHoldouts?: boolean }, rid: string, agent?: AgentConfig) =>
+      call<Session>("POST", `${t(id)}/evaluate`, { ...body, ...withAgent(agent), requestId: rid }),
+    startSession: (id: string, body: { mode: ImproveMode; maxIterations: number; caseIds: string[] | null; goal: string }, rid: string, agent?: AgentConfig) =>
+      call<Session>("POST", `${t(id)}/sessions`, { ...body, ...withAgent(agent), requestId: rid }),
     sessions: (id: string) => call<{ sessions: SessionSummary[] }>("GET", `${t(id)}/sessions`).then((r) => r.sessions),
     session: (s: string) => call<Session>("GET", `/sessions/${cap(s)}`),
     continueSession: (s: string, guidance: string, rid: string) => call<Session>("POST", `/sessions/${cap(s)}/continue`, { ...(guidance.trim() ? { guidance } : {}), requestId: rid }),
     stopSession: (s: string, rid: string) => call<Session>("POST", `/sessions/${cap(s)}/stop`, { requestId: rid }),
     candidates: (id: string) => call<{ candidates: CandidateSummary[] }>("GET", `${t(id)}/candidates`).then((r) => r.candidates),
     candidate: (k: string) => call<Candidate>("GET", `/candidates/${cap(k)}`),
-    evaluateCandidate: (k: string, rid: string) => call<Session>("POST", `/candidates/${cap(k)}/evaluate`, { requestId: rid }),
+    evaluateCandidate: (k: string, rid: string, agent?: AgentConfig) => call<Session>("POST", `/candidates/${cap(k)}/evaluate`, { ...withAgent(agent), requestId: rid }),
     apply: (k: string, body: { expectedDigest: string | null; overwriteDraft: boolean; draftToken?: string | null; acceptRisk?: boolean; note?: string }, rid: string) =>
       call<Applied>("POST", `/candidates/${cap(k)}/apply`, { ...body, requestId: rid }),
     discard: (k: string, rid: string) => call<Candidate>("POST", `/candidates/${cap(k)}/discard`, { requestId: rid }),
