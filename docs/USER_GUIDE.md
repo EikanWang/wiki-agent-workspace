@@ -1,8 +1,10 @@
 # User guide
 
+Wiki Agent Workspace is a browser app for reading your wikis, working with AI agents and reviewing changes to files and code. Start by opening a folder. Select a passage to ask a question, use Diff review to check edits, or open Agent Studio to turn a recurring task into a reusable workflow.
+
 For individual feature pages, open the [HTML guide](guide/index.html) in your browser.
 
-How to use every part of Wiki Agent Workspace day to day. Installation is in [DEPLOYMENT.md](DEPLOYMENT.md) — in
+Installation is in [DEPLOYMENT.md](DEPLOYMENT.md) — in
 short, `scripts/install.sh` sets everything up and prints the address and the access token, and
 `scripts/doctor.sh` tells you what is missing for a feature — settings in [CONFIGURATION.md](CONFIGURATION.md),
 troubleshooting in [OPERATIONS.md](OPERATIONS.md).
@@ -21,6 +23,8 @@ Contents: [Signing in](#signing-in) · [Window layout](#window-layout) · [Folde
 
 ## Signing in
 
+Connect to your server and open your workspace with an access token or a configured sign-in provider.
+
 > **Example: Open your wiki on a second computer.** Visit the address your installer supplied. Enter your access token in the sign-in form and submit it. Your workspace opens. Reload the tab to check that the browser remembers your session.
 
 ![Sign-in options and the empty access token field](guide/images/sign-in.png)
@@ -37,6 +41,8 @@ GitHub name or email) ends it. Pushes and pull requests always use the server's 
 Git/GitHub credentials, whoever is signed in.
 
 ## Window layout
+
+Arrange the file tree, document outline, reader and discussion panel to fit your screen.
 
 > **Example: Give a wide table more room.** Fold the file tree and the discussions panel using the arrows on their dividers. Read across the table, then reopen the discussions panel to ask a question without leaving the document.
 
@@ -82,6 +88,8 @@ Git/GitHub credentials, whoever is signed in.
   Google account) has its own layout; the first time, an account takes the layout of the browser you sign in with.
 
 ## Folders (multi-root)
+
+Open several projects side by side, search their files and save a set of folders as a workspace.
 
 > **Example: Compare two documentation sets.** Open your product wiki, then use **＋ → Add folder** to add the server folder containing support notes. Expand both roots. You can now open their respective `README.md` files in separate tabs.
 
@@ -236,6 +244,8 @@ folder on a machine) and of a **PR Development** worktree (its explorer):
 
 ## Local files
 
+Browse and edit files on the server outside your open wiki folders.
+
 > **Example: Read a build log outside the wiki.** Open **Local files**, browse to your project's build directory on the server and open `build.log`. Use **Chat with the agent** on the file and ask “Which error appears first? Quote the line.” Compare the quote with the log.
 
 **Local files** (the folder icon of the activity bar) browses and edits any folder or file on the server, like a file
@@ -295,6 +305,8 @@ The agent's sessions live on the machine, so **Continue a session…** / **🔗*
 (`agents.opencode.mode = "cli"`), as for PR Development on a machine.
 
 ## Reviews (GitHub)
+
+Find pull requests that need your attention, inspect changes and submit feedback on GitHub.
 
 > **Example: Resolve a question before reviewing a PR.** Open a pull request from **Review queue**. On a thread about a missing test choose **Ask agent…** and ask “Which changed lines would the suggested test exercise?” Check the answer against the diff before replying on GitHub.
 
@@ -821,6 +833,8 @@ rule, **×** deletes it, **↻** refreshes every rule.
 
 ## PR Development
 
+Work on a branch in an isolated workspace, test changes and prepare a pull request.
+
 > **Example: Investigate a failing PR.** Paste its GitHub URL into **Discuss a PR** and open the associated workspace. Choose **Ask** and enter “Which changed function could explain the failing checkout test?” Use the cited files to start your review.
 
 ![The price check branch open in PR Development with the editor and agent panel visible](guide/images/editor.png)
@@ -1192,6 +1206,8 @@ uncommitted or unpushed work).
 
 ## Machines
 
+Choose where to work, from the current server to a remote computer connected over SSH.
+
 > **Example: Confirm the build host.** Choose **New terminal on a machine…** and select a configured build machine. Run `hostname` and compare the result with the expected host before starting a long build.
 
 The **Machines** icon of the activity bar lists the computers the app works on: **This server**, and SSH machines —
@@ -1333,6 +1349,8 @@ still opens that page. **Back** returns to the chat.
 
 ## Agent sessions (recent conversations)
 
+Find a past conversation by topic and resume it with its existing context.
+
 > **Example: Resume yesterday's investigation.** Open **Agent sessions** and find the card whose topic mentions checkout. Check its project and source badge, then open it. Read your last question before adding “Which test would catch this regression?”
 
 The **Agent sessions** button of the activity bar (speech bubbles) lists every recent agent conversation of the
@@ -1373,6 +1391,8 @@ page's *side questions* checkbox, reachable from the sidebar too). The button th
 is kept for your account; at least one part stays ticked.
 
 ## Agent systems (teams of agents)
+
+Give agents separate responsibilities and decide who delegates work, reviews drafts or delivers the answer.
 
 > **Example: Review a release announcement.** In **Agent Studio → Teams**, select **Writer and critic** and choose **+ New**. Inspect the two roles. The writer produces a draft and the critic can return it for revision before you receive it.
 
@@ -2140,9 +2160,44 @@ and declared returns. See [WORKFLOWS.md](WORKFLOWS.md#composition) for the rules
 
 ## Agent Studio (design, run and debug typed agent workflows)
 
+Build repeatable workflows, coordinate teams of agents and inspect what happened at each step.
+
 > **Example: Plan a release notes workflow.** In **Projects**, create `Release notes`. In the Designer, start with **Add input** for the change summary. Select **End** and inspect the result settings. Use **Validate** to identify anything still needed before the workflow can run.
 
-**Try a case.** A checkout release is coming up. Pick the decision you need to make. Each walkthrough stands on its own.
+#### Which Studio section should I open?
+
+Use the three linked boxes in the activity bar to open Studio. Choose a section beside the title.
+
+| Section | Use it when you want to… |
+| --- | --- |
+| **Projects** | Keep workflows and their components together in a project library. Use **Designer** to connect steps or [Task Forces](#task-forces) to divide work among several workers. |
+| [Teams](#agent-systems-teams-of-agents) | Give agents different jobs and let them delegate, hand off work or review one another's answers. |
+| [Workflows](#workflows-versioned-durable-agent-workflows) | Design and run a shared sequence of steps with defined inputs and outputs outside a project. |
+| **Skill packages** | Write, check and share instructions and supporting files for a task agents perform often. |
+| **Component library** | Inspect shared revisions and see which workflows use them before making a change. |
+
+Only **Projects** has a separate library for each project. The other four sections are shared across workspaces.
+
+#### What does each project component do?
+
+Start with a **Workflow**. Add other components as the task requires. For example, a release notes workflow could take a change summary, ask a writer to draft a paragraph and send the draft to a reviewer. The table shows what each component contributes to that example.
+
+| Component | Purpose | Release notes example |
+| --- | --- | --- |
+| **Workflow** | Connects steps and routes their results. | Send the draft to review, then return the approved text. |
+| **Agent** | Performs a job using its instructions and selected resources. | Draft the customer announcement. |
+| **Role** | Names a responsibility that policy rules can refer to. | Identify the reviewer. A role alone grants no permissions. |
+| **Model** | Selects the provider adapter, model and settings an agent uses. | Choose the model that writes the first draft. |
+| **Skill** | Packages a reusable procedure and supporting files. | Apply a checklist for checking claims against evidence. |
+| **AGENTS.md** | Supplies standing instructions to agents. | Use the project's product names and avoid internal abbreviations. |
+| **Source** | Identifies a folder and the files available to source tools. | Make published change logs available as evidence. |
+| **Tool** | Defines an operation an agent can call. | Search the change logs for a feature name. |
+| **Policy** | Limits permitted operations and how often an agent can run. | Allow the reviewer to read evidence and prevent writes. |
+| **Type** | Defines the shape of data passed between steps. | Require a title and a summary in every draft. |
+
+#### Try a case
+
+A checkout release is coming up. Pick the decision you need to make. Each walkthrough stands on its own.
 
 | Decision | Studio feature | What you can try |
 | --- | --- | --- |
@@ -2152,9 +2207,9 @@ and declared returns. See [WORKFLOWS.md](WORKFLOWS.md#composition) for the rules
 
 ![The Release notes project with the node palette, starter End node and inspector](guide/images/studio.png)
 
-**Agent Studio** uses the three linked boxes icon in the activity bar. The section picker is beside its title. **Projects** has its own Library
-for each project. The other four sections (Teams, Workflows, Skill packages, Component library) are shared by every
-workspace and need no project. Returning to Projects during the same Studio visit keeps your draft, selection and canvas view.
+#### Navigate Studio
+
+Returning to Projects during the same Studio visit keeps your draft, selection and canvas view.
 
 The header is one compact row in every section. **Hide list** / **Show list** folds the list on the left
 (the team list in Teams). Every list and side panel with a divider can be resized by dragging the divider or
@@ -2263,7 +2318,7 @@ which close with Escape.
   Expand **Technical details** to see or copy IDs and hashes, including the handler, role and Skill IDs for
   a selected Agent. Select the heading again to hide them. You can also focus
   the heading with Tab and press Enter to open or close it.
-- **Library → Components.** Pick a kind (workflow, agent, skill, type, model, tool, policy, role, source), name it and **Create**.
+- **Library → Components.** Pick a [component kind](#what-does-each-project-component-do), name it and **Create**.
   Projects without workflows open here. You can build reusable components before creating a workflow. Creating or
   opening a workflow takes you to **Designer**. **Library → Catalog** searches the project by kind and status,
   shows revisions and callers, and lets you manage archives. **Open caller** opens the Agent in Components.
@@ -3256,6 +3311,8 @@ Require the build identifier, test order reference and a report location QA can 
 
 ## Agents (monitor)
 
+Track active sessions across projects and find agents waiting for your input.
+
 > **Example: Check an ongoing test run.** While an agent is testing a change, open **Agents** and locate its session by project. Compare its current activity with your request. Open the conversation to check the full test output before accepting the result.
 
 The **Agents** icon of the activity bar watches OpenCode, Codex and Claude Code sessions — also those you started in
@@ -3324,6 +3381,8 @@ schedule agents. Notes stay separate from the agent conversation and survive aut
 
 ## After a reload or closing the browser
 
+See which tabs, reading positions and running tasks you can return to when you reconnect.
+
 > **Example: Resume reading after a browser restart.** Open two documents, scroll to the checklist in the second one and close the tab. Reopen the workspace in the same browser. Check the active document and reading position before continuing.
 
 The window comes back as you left it: the folders and document tabs, the active document with its reading
@@ -3340,6 +3399,8 @@ sub-tab, the open PR), even if another tab or device of your account went elsewh
 browser opened again, starts where you were last in any tab.
 
 ## Reading documents
+
+Navigate long documents by heading and find text within the current file.
 
 > **Example: Find the release steps.** Open `architecture.md` and choose **Release checklist** in the outline. Compare the checklist with the **Checkout** section by selecting each heading. The reader jumps to the chosen section in the same tab.
 
@@ -3388,6 +3449,8 @@ browser opened again, starts where you were last in any tab.
 
 ## Asking about a passage
 
+Select text to give an agent the exact context for a question.
+
 > **Example: Check a cache policy.** In **Discuss**, select “The service caches responses for 30 minutes.” Ask “How could a price change affect checkout during those 30 minutes?” Press Enter. Click the highlighted sentence to reopen the answer later.
 
 ![A question about the highlighted cache policy, ready to send](guide/images/question.png)
@@ -3422,6 +3485,8 @@ every format the reader opens — Markdown, text/source, PDF, Word, PowerPoint, 
 nothing, and never become *orphaned* when the file changes; replies stay about the whole document.
 
 ## Discussions panel
+
+Revisit answers alongside their source passages and ask follow-up questions in the same thread.
 
 > **Example: Follow up on a risk.** Reopen the discussion on the cache policy. In its reply box ask “Which step in the release checklist would catch that?” Send it and check that the reply stays with the original quote and question.
 
@@ -3534,6 +3599,8 @@ ask for an HTML answer: the agent writes the page to an `.html` file and gives y
 
 ## Agent preferences
 
+Choose default agents, models and instructions for tasks such as drafting commit messages.
+
 > **Example: Customize commit drafts.** Open **Account → Agent preferences…** and find **Commit messages**. Add “Use one imperative sentence” to the instructions. Next time you choose **Draft with agent**, check the suggested message before committing.
 
 ![Agent preferences lists tasks including Commit messages on the left](guide/images/preferences.png)
@@ -3624,6 +3691,8 @@ session…**, that session's). How the answer is chosen:
   become the document's default session, so other discussions keep your preferences.
 
 ## Agent sessions and models
+
+Choose a model for a conversation and decide when to start with fresh context.
 
 > **Example: Try a different model for a new topic.** Start a new session, choose an available model and ask “Summarize the checkout rules in three bullets.” Switch back to the earlier session to continue the original investigation with its own history.
 
@@ -3750,6 +3819,8 @@ With key files, also:
 
 ## Editing a file yourself
 
+Make precise changes in the built-in editor and save them to the file.
+
 > **Example: Add a release check.** Open `architecture.md`, choose **Edit**, and add “Check the final receipt total” to the checklist. Save with **Ctrl+S** (Mac: **⌘S**). Return to reading mode and confirm the new bullet appears once.
 
 ![The Markdown source editor with Save and Done above the document](guide/images/edit.png)
@@ -3769,6 +3840,8 @@ in place of the rendered view.
   asks first.
 
 ## Editing through the agent
+
+Describe a change in plain language and preview the proposed edits before applying them.
 
 > **Example: Simplify a policy safely.** Choose **Preview change** and ask “Rewrite the cache policy in plain language. Keep the 30-minute limit.” Review the diff and choose **Apply** only if the limit and meaning are intact.
 
@@ -3794,6 +3867,8 @@ in place of the rendered view.
 
 ## Locks
 
+Mark files or folders as read-only in the app to prevent accidental edits.
+
 > **Example: Keep approved notes unchanged.** Lock the release notes folder before asking for a summary. Check for the lock icon and keep any draft in a separate folder. The lock covers app edits; terminal commands can still change the original files.
 
 ![A locked architecture document with its lock badge and editing controls disabled](guide/images/lock.png)
@@ -3804,6 +3879,8 @@ the agent is told the path is locked (Codex runs read-only, Antigravity in plan 
 as a *lock violation* for you to review. Your terminal is never restricted.
 
 ## Diff review
+
+Compare file versions line by line to spot unintended additions, deletions or edits.
 
 > **Example: Check a new document.** After adding `architecture.md`, open **Diff** against HEAD in your Git workspace. Expand the file and check the green additions for the cache policy and release checklist. A new file should appear entirely as additions.
 
@@ -3830,6 +3907,8 @@ uncommitted changes of that folder).
 
 ## Reviews (stash, then submit)
 
+Collect comments on several passages and send them to an agent together for revision.
+
 > **Example: Send two corrections together.** Select the cache limit and add “Cite the configuration setting” to the review. Add “Include a receipt check” on the checklist. Open **Review (2)**, verify both comments and submit. Inspect each verdict and any resulting file changes.
 
 ![A comment on the cache policy line ready to add to the review](guide/images/review.png)
@@ -3846,6 +3925,8 @@ Like a GitHub pull-request review:
    the tray's *Last review* summarises the outcome.
 
 ## Committing, pushing, pull requests
+
+Record selected changes in Git, share your branch and request a review.
 
 > **Example: Commit only the policy change.** Open **Diff → Commit…** and tick only `architecture.md`. Enter `Document checkout price confirmation` and commit. Check that unrelated edits remain in the diff. Use **Push** separately when you are ready to publish.
 
@@ -3868,6 +3949,8 @@ Like a GitHub pull-request review:
 
 ## Recent work
 
+Reopen recently visited files without having to remember their folder paths.
+
 > **Example: Reopen a checklist.** After reading several documents, choose **Recent** and find `checklist.md`. If two entries share the name, check the folder before opening the release version.
 
 ![Recent work with a filter above the list of documents](guide/images/recent.png)
@@ -3878,6 +3961,8 @@ document, position and open discussion. Filter by text; **hide** entries (histor
 or **delete** a document's app history (discussions, versions, position — the file itself is untouched).
 
 ## Terminal
+
+Run shell commands in a project folder and inspect the output alongside your files.
 
 > **Example: Check a branch before editing.** Open a terminal in a Git folder and run `git status --short --branch`. The first line identifies the branch. Check any following lines for existing changes before starting your edit.
 
@@ -3916,6 +4001,8 @@ page — Ctrl+T, Ctrl+W, Ctrl+N, Ctrl+Tab and similar open/close tabs and window
 
 ## Repo Insights
 
+Catch up on activity in a GitHub repository over a chosen date range.
+
 > **Example: Catch up on a dependency.** Select a repository and open **Daily**. Pick a day with new entries and read **What's new**. Choose one linked pull request and compare its description with the summary before sharing it.
 
 ![Daily summary with new items highlighted and a discussion panel on the right](guide/images/insights.png)
@@ -3951,6 +4038,8 @@ The chart icon in the activity bar. It shows what happened in GitHub repositorie
   (*Made by …*; never a key).
 
 ## AI Radar
+
+Discover new papers, models and software releases based on your interests and save items for later.
 
 > **Example: Save a paper for later.** Open **Daily new** and find a paper related to your work. Check the original abstract, star the item and open **Starred** to find it again when preparing your reading list.
 
@@ -4039,6 +4128,8 @@ interests. A **•** on the icon means a new digest.
 
 ## To-do list
 
+Track follow-up tasks and set dates for upcoming work.
+
 > **Example: Schedule a release check.** Enter `Verify checkout prices on staging`, choose the release date under **Due** and add the task. Search for `checkout` to find it. Mark it complete after comparing the catalog and receipt prices.
 
 ![The to-do list with a checkout verification task and due date controls](guide/images/todo.png)
@@ -4105,6 +4196,8 @@ regardless of current filters. Completing or rescheduling an item for today or l
 
 ## Keyboard
 
+Look up shortcuts for common actions such as searching a document or saving edits.
+
 > **Example: Compare repeated terms.** In the reader, press **Ctrl+F** (Mac: **⌘F**) and type `checkout`. Press Enter to advance, Shift+Enter to go back and Esc to return to the document at the chosen match.
 
 | Where | Key | Action |
@@ -4127,6 +4220,8 @@ regardless of current filters. Completing or rescheduling an item for today or l
 IME composition (e.g. Chinese input) never sends on Enter.
 
 ## Mobile
+
+Switch between files, reading and discussions on a phone.
 
 > **Example: Check a policy on your phone.** Choose the file under **Wiki**, then select the cache policy in **Document**. Tap **Ask**, enter your question and send it. Read the answer under **Discussion** and tap **Document** to return to the passage.
 

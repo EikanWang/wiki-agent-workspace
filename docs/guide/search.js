@@ -8,7 +8,8 @@ function filterTopics() {
     const heading = section.querySelector('h2').textContent;
     let found = false;
     for (const item of section.querySelectorAll('[data-labels]')) {
-      const match = `${heading} ${item.textContent} ${item.dataset.labels}`.toLowerCase().includes(query);
+      const summary = item.tagName === 'H2' ? section.querySelector('p').textContent : '';
+      const match = `${heading} ${item.textContent} ${summary} ${item.dataset.labels}`.toLowerCase().includes(query);
       if (match) count++;
       if (item.tagName === 'LI') item.hidden = !match;
       found ||= match;

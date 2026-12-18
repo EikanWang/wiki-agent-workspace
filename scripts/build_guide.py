@@ -46,6 +46,13 @@ def build(output):
 
     md.add_render_rule('image', screenshot)
     tokens = md.parse((DOCS / 'USER_GUIDE.md').read_text(encoding='utf-8'))
+
+    def summary(start):
+        # The opening paragraph after the guide title and each main heading doubles as index copy.
+        if tokens[start + 3].type != 'paragraph_open':
+            raise ValueError(f'Missing introductory paragraph: {tokens[start + 1].content}')
+        return md.renderer.render(tokens[start + 3:start + 6], md.options, {})
+
     sections = {}
     destinations = {}
     groups = {}
@@ -123,11 +130,11 @@ def build(output):
             prev = '← ' + link(paths[pos - 1]) if pos else ''
             nxt = link(paths[pos + 1]) + ' →' if pos + 1 < len(paths) else ''
             pages[path] = page(title, body + f'<nav><span>{prev}</span><span>{nxt}</span></nav>')
-        cards.append('<section>' + items[0] + '<ul>' + ''.join(items[1:]) + '</ul></section>')
+        cards.append('<section>' + items[0] + summary(sections[parent][1])
+                     + '<ul>' + ''.join(items[1:]) + '</ul></section>')
 
-    pages['index.html'] = page('User guide', '''<h1>Find a feature</h1>
-<p>Each guide starts with a practical example. Select any screenshot to see it full size.
-Screenshots show a sample workspace.</p>
+    pages['index.html'] = page('User guide', '<h1>Wiki Agent Workspace</h1>\n' + summary(0) + '''
+<p>Choose a feature below for a practical example. Select any screenshot to see the sample workspace full size.</p>
 <label hidden>Search by feature, heading or control name
 <input type="search" placeholder="Try Upload, New chat or Diff review"></label>
 <p role="status"></p>
