@@ -882,6 +882,10 @@ rule, **×** deletes it, **↻** refreshes every rule.
 Open **Engineering** as the local owner. Start with a trusted checkout and a single issue. The
 [Engineering design](ENGINEERING.md) describes the full lifecycle and automation policies.
 
+> **Example: Fix one issue.** Select a bug with clear reproduction steps. Ask the team to add a failing
+> regression test, implement the fix and independently verify the commit. Inspect the evidence before
+> publishing a draft pull request.
+
 ## PR Development
 
 Work on a branch in an isolated workspace, test changes and prepare a pull request.

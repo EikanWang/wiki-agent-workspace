@@ -56,6 +56,29 @@ work remains available in PR Development and Reviews. An owner can use the other
    a merge only after confirmation. GitHub closing keywords apply when merging into the default branch;
    sync the issue to learn its actual state.
 
+## Recovery rules
+
+* **Eligibility:** confirm the issue is still open in the same repository and matches current filters
+  before autonomous dispatch. Hold work with a visible reason if GitHub cannot confirm eligibility.
+* **Launch:** atomically reserve the issue, conflict keys and repository slot before calling Studio. Keep a stable request ID
+  and frozen launch input for the attempt. Recover the mission by identity or replay the identical request.
+  If either is impossible, hold the assignment for inspection. Never infer a failed launch from a timeout.
+* **Checkout:** before each QA attempt, require a clean worktree at the candidate SHA. Record the observed
+  HEAD and check results, and check again at completion. Stop if the worker changed the revision or left
+  edits. Keep the implementation worktree available for diagnosis.
+* **Publication:** record the intended repository, branch, expected previous head, verified SHA and known
+  PR number before writing. Require a conditional push against that previous head (or an absent branch
+  for creation) and pin the merge request to the verified SHA. Recheck policy immediately before each action. Recover push, PR creation,
+  ready-for-review and merge separately by reading remote state, including closed and merged PRs. Stop on
+  ambiguity. The owner can mark a draft ready and request reviewers on GitHub. Reconcile a reopened PR
+  before considering another write. Never silently replace a closed PR.
+* **Ordering:** keep integration-sensitive conflict keys until landing or explicit abandonment. A closed,
+  unmerged PR does not satisfy a dependency. Accept GitHub's confirmed merge for squash and rebase merges,
+  then resolve a fresh base for dependent work. Do not assume the original SHA appears in the base history.
+* **Limits:** count launches across revisions for the same issue. Within a mission apply Studio's task and
+  run limits. Account for usage across all attempts, including failed verification. Deduplicate feedback by
+  event and revision. Show an exhausted limit and require an explicit owner decision to raise it.
+
 ## Permissions and automation
 
 Use owner-only routes with the application's normal authentication and mutation checks. The selected
@@ -90,3 +113,9 @@ an opaque CLI invocation does not establish a model request count or a dollar am
 * **Continuous operation:** pause one repository while another runs. A failed sync, unavailable team,
   exceeded limit or unconfirmed remote action must surface a reason and a recovery path. Test with
   temporary repositories, fake providers and a fake GitHub CLI before enabling external actions.
+* **Recovery:** interrupt a launch and each remote write immediately after acceptance. Repeat feedback
+  after restart. Downgrade automation before publication. Leave edits in a retrying QA worktree. Each
+  case must either recover the original result or stop with a specific reason.
+* **Races:** dispatch two issues simultaneously with one free slot. Only one may start. Close an issue
+  after import and confirm it cannot auto-start. Push a contributor change between inspection and
+  publication; the conditional write must fail without changing the contributor's branch.
