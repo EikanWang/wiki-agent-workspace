@@ -5,9 +5,11 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { ApiError } from "../api";
+import { EngineeringTriage } from "../EngineeringTriage";
 import { confirmAction } from "./Confirm";
 import { usePersistentState } from "../persist";
 import {
+  BASE_RE, createTeam, dispatch, projects, type Projects, releases, removeRepo, usage, type Usage,
   ACTION_LABEL, type Action, act, active, addTask, blockers, byPriority, can, ciTone, clip, connect, done, draftTask, type Item, itemRef,
   load, MODE_RANK, MODES, type Mode, modeLabel, PRIORITIES, type Priority, type Repo, type RepoSettings, saveRepo, shortSha, SLUG_RE, STATUSES,
   STATUS_LABEL, type State, type Status, stale, stats, syncRepo, type Team, teamKey, teamOf,
@@ -46,7 +48,7 @@ function useEngineering(shown: boolean) {
       if (n === seq.current) setError({ text: errText(e), status: e instanceof ApiError ? e.status : 0 });
     }
   }, []);
-  const busyWork = !!state?.items.some((i) => active(i.status));
+  const busyWork = !!state?.items.some((i) => active(i.status) || i.intent);
   useEffect(() => {
     if (!shown) return;
     void reload();
@@ -66,7 +68,8 @@ interface Ctx {
   repoOf: (id: string) => Repo | undefined;
   busy: (key: string) => boolean;
   run: (key: string, fn: () => Promise<unknown>, ok?: string) => Promise<boolean>;
-  bulk: (label: string, items: Item[], fn: (i: Item) => Promise<unknown>) => Promise<void>;
+  bulk: (label: string, items: Item[], operation: "dispatch" | ((i: Item) => Promise<unknown>)) => Promise<void>;
+  reload: () => void;
   go: (s: Section) => void;
   onOpenStudio: (projectId: string) => void;
 }
@@ -97,15 +100,32 @@ export default function EngineeringView({ shown, onOpenStudio }: { shown: boolea
       void reload();
     }
   }, [reload]);
-  const bulk = useCallback(async (label: string, list: Item[], fn: (i: Item) => Promise<unknown>) => {
+  const bulk = useCallback<Ctx["bulk"]>(async (label, list, operation) => {
     if (busyRef.current.has("bulk")) return;
     mark("bulk", true);
     const failed: string[] = [];
-    for (const i of list) {
-      try { await fn(i); } catch (e) { failed.push(`${itemRef(i)}: ${errText(e)}`); }
+    let okCount = 0;
+    if (operation !== "dispatch") {
+      for (const i of list) {
+        try { await operation(i); okCount++; } catch (e) { failed.push(`${itemRef(i)}: ${errText(e)}`); }
+      }
+    } else {
+      for (const id of new Set(list.map((i) => i.repo_id))) {
+        const group = list.filter((i) => i.repo_id === id);
+        for (let start = 0; start < group.length; start += 5000) {
+          const batch = group.slice(start, start + 5000);
+          try {
+            const result = await dispatch(id, batch.map((i) => i.id));
+            okCount += result.queued.length;
+            for (const skip of result.skipped) {
+              const item = batch.find((i) => i.id === skip.id);
+              failed.push(`${item ? itemRef(item) : skip.id}: ${skip.message || skip.code}`);
+            }
+          } catch (e) { failed.push(`${batch.map(itemRef).join(", ")}: ${errText(e)}`); }
+        }
+      }
     }
     mark("bulk", false);
-    const okCount = list.length - failed.length;
     setNotice(failed.length
       ? { tone: "error", text: `${label} ${okCount} of ${list.length}. ${failed.join("; ")}` }
       : { tone: "ok", text: `${label} ${okCount} item${okCount === 1 ? "" : "s"}.` });
@@ -120,8 +140,8 @@ export default function EngineeringView({ shown, onOpenStudio }: { shown: boolea
     items: filter ? state.items.filter((i) => i.repo_id === filter) : state.items,
     repoOf: (id: string) => state.repos.find((r) => r.id === id),
     busy: (k: string) => busyKeys.has(k) || busyKeys.has("bulk"),
-    run, bulk, go: setSection, onOpenStudio,
-  }, [state, filter, busyKeys, run, bulk, setSection, onOpenStudio]);
+    run, bulk, reload, go: setSection, onOpenStudio,
+  }, [state, filter, busyKeys, run, bulk, reload, setSection, onOpenStudio]);
 
   const current = SECTIONS.some((s) => s.id === section) ? section : "overview";
   const attention = state ? attentionOf(state.repos, state.items, state.teams).length : 0;
@@ -220,6 +240,10 @@ function IssueLink({ item }: { item: Item }) {
 /** The confirmation an action needs before it runs (null: none). */
 function confirmFor(action: Action, item: Item, repo: Repo | undefined): Parameters<typeof confirmAction>[0] | null {
   const where = repo ? repo.slug : "the repository";
+  if (action === "queue" && releases(item)) return {
+    title: `Release ${itemRef(item)}?`, confirmLabel: "Release", danger: false,
+    message: `Restores ${item.held_from} status without starting another attempt. Automation may resume. Check GitHub first after an interrupted action.`,
+  };
   switch (action) {
     case "queue":
     case "retry":
@@ -232,14 +256,15 @@ function confirmFor(action: Action, item: Item, repo: Repo | undefined): Paramet
     case "publish":
       return {
         title: `Publish ${itemRef(item)}?`,
-        message: `Pushes the verified commit ${shortSha(item.commit) || ""} to ${item.branch ? `branch ${item.branch}` : "a dedicated branch"} and opens a draft pull request on ${where}.`,
-        confirmLabel: "Publish draft PR", danger: false,
+        message: `Pushes the verified commit ${shortSha(item.commit)} to branch ${item.branch} and ${item.pr_number ? `updates PR #${item.pr_number}` : "opens a draft pull request"} on ${where}.`,
+        confirmLabel: item.pr_number ? "Update PR" : "Publish draft PR", danger: false,
       };
+    case "ready":
+      return { title: `Mark PR #${item.pr_number} ready for review?`, message: `Takes this PR out of draft on ${where}. GitHub may notify reviewers.`, confirmLabel: ACTION_LABEL.ready, danger: false };
     case "merge":
       return {
         title: `Merge PR #${item.pr_number}?`,
-        message: `Merges into ${repo?.base || "the base branch"} of ${where}. CI: ${item.ci || "unknown"}; ${item.approved ? "approved" : "not approved"}`
-          + `${stale(item) ? "; the head is not the verified commit" : ""}. GitHub's branch rules still apply. This cannot be undone here.`,
+        message: `Requests a merge into ${repo?.base || "the base branch"} of ${where}. CI: ${item.ci}; ${item.approved ? "approved" : "not approved"}. GitHub may queue the merge. This cannot be undone here.`,
         confirmLabel: "Merge", danger: true,
       };
     default:
@@ -248,21 +273,32 @@ function confirmFor(action: Action, item: Item, repo: Repo | undefined): Paramet
 }
 
 function ItemActions({ ctx, item, actions }: { ctx: Ctx; item: Item; actions: Action[] }) {
-  const shown = actions.filter((a) => can(item, a));
+  const shown = actions.filter((a) => can(item, a, ctx.repoOf(item.repo_id)));
+  const label = (a: Action) => a === "queue" && releases(item) ? "Release" : ACTION_LABEL[a];
   if (!shown.length) return null;
   const run = async (a: Action) => {
     const c = confirmFor(a, item, ctx.repoOf(item.repo_id));
     if (c && !(await confirmAction(c))) return;
-    await ctx.run(`item:${item.id}`, () => act(item.id, a), `${ACTION_LABEL[a]}: ${itemRef(item)}`);
+    await ctx.run(`item:${item.id}`, () => act(item.id, a), `${label(a)}: ${itemRef(item)}`);
   };
   return (
     <div className="eng-actions">
       {shown.map((a) => (
         <button key={a} className={`btn small ${a === "merge" ? "danger" : a === "publish" ? "primary" : ""}`} disabled={ctx.busy(`item:${item.id}`)}
-          onClick={() => void run(a)} aria-label={`${ACTION_LABEL[a]} ${itemRef(item)}`} data-testid={`eng-${a}-${item.id}`}>{ACTION_LABEL[a]}</button>
+          onClick={() => void run(a)} aria-label={`${label(a)} ${itemRef(item)}`} data-testid={`eng-${a}-${item.id}`}>{label(a)}</button>
       ))}
     </div>
   );
+}
+
+function ItemNotice({ item, repo }: { item: Item; repo?: Repo }) {
+  return <>
+    {item.intent && <div className="small warn">GitHub: {ACTION_LABEL[item.intent]} in progress or interrupted. Wait and check GitHub.
+      {item.intent === "publish" ? " If held after interruption, Release, then Publish again." : " Refresh the PR to check the outcome."}</div>}
+    {item.status === "held" && item.held_from === "verified" && !item.intent && <div className="small warn">Check GitHub, then Release to restore verified status and Publish again.</div>}
+    {repo && item.attempt >= repo.max_attempts && !done(item.status) && item.status !== "running" &&
+      <div className="small warn">Attempt limit reached. Raise Attempts per item in Automation to start another attempt.</div>}
+  </>;
 }
 
 function TeamLink({ ctx, repo }: { ctx: Ctx; repo: Repo }) {
@@ -385,7 +421,7 @@ function ConnectForm({ ctx, onDone, cancellable }: { ctx: Ctx; onDone: () => voi
   const problems = {
     slug: !SLUG_RE.test(slug.trim()) ? "Use owner/repository." : ctx.state.repos.some((r) => r.slug.toLowerCase() === slug.trim().toLowerCase()) ? "Already connected." : "",
     path: !path.trim().startsWith("/") && !path.trim().startsWith("~") ? "An absolute path to an existing local checkout." : "",
-    base: !base.trim() ? "The branch pull requests target." : "",
+    base: !BASE_RE.test(base.trim()) ? "Enter a valid branch name." : "",
   };
   const bad = Object.values(problems).some(Boolean);
   const submit = async (e: React.FormEvent) => {
@@ -427,18 +463,27 @@ function RepoCard({ ctx, repo }: { ctx: Ctx; repo: Repo }) {
   const [editing, setEditing] = useState(false);
   const items = ctx.state.items.filter((i) => i.repo_id === repo.id);
   const busy = ctx.busy(`repo:${repo.id}`);
+  const inProgress = items.some((i) => i.status === "running" || i.intent);
+  const remove = async () => {
+    if (await confirmAction({ title: `Remove ${repo.slug}?`, confirmLabel: "Remove repository", danger: true,
+      message: `Deletes this repository's Engineering settings, backlog, local tasks and attempt history. The checkout and GitHub issues and PRs stay intact.` })) {
+      await ctx.run(`repo:${repo.id}`, () => removeRepo(repo.id), `Removed ${repo.slug}.`);
+    }
+  };
   return (
     <article className={`eng-panel ${repo.error ? "has-error" : ""}`} data-testid={`eng-repo-${repo.id}`} aria-label={repo.slug}>
       <div className="eng-row">
         <div className="eng-grow">
           <h3>{repo.slug} {repo.paused && <span className="eng-chip warn">paused</span>} <span className="eng-chip">{modeLabel(repo.mode)}</span></h3>
           <div className="muted small mono">{repo.path} · {repo.base}</div>
+          {repo.synced_at && <div className="muted small">Last synced {new Date(repo.synced_at).toLocaleString()}</div>}
           <div className="small">Team: <TeamLink ctx={ctx} repo={repo} /> · {items.filter((i) => i.number != null).length} issues, {items.filter((i) => i.number == null).length} local tasks{repo.auto_sync ? " · syncs on its own" : ""}</div>
         </div>
         <div className="eng-actions">
           <button className="btn small" disabled={busy} onClick={() => void ctx.run(`repo:${repo.id}`, () => syncRepo(repo.id), `Synced ${repo.slug}.`)} data-testid={`eng-sync-${repo.id}`}>
             {busy ? "Working…" : "Sync issues"}</button>
           <button className="btn small" aria-expanded={editing} onClick={() => setEditing(!editing)} data-testid={`eng-repo-edit-${repo.id}`}>Settings</button>
+          <button className="btn small danger" disabled={busy || inProgress} title={inProgress ? "Wait for runs and GitHub actions to finish" : undefined} onClick={() => void remove()}>Remove repository</button>
         </div>
       </div>
       {repo.error && <div className="eng-error" role="status" data-testid={`eng-repo-error-${repo.id}`}>{repo.error}</div>}
@@ -456,7 +501,7 @@ function RepoSettingsForm({ ctx, repo, onDone }: { ctx: Ctx; repo: Repo; onDone:
   if (base.trim() !== repo.base) change.base = base.trim();
   if (setup !== repo.setup) change.setup = setup;
   const dirty = Object.keys(change).length > 0;
-  const invalid = !path.trim() || !base.trim();
+  const invalid = !/^[~/]/.test(path.trim()) || !BASE_RE.test(base.trim()) || setup.length > 20000;
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!dirty || invalid) return;
@@ -511,27 +556,29 @@ function Backlog({ ctx }: { ctx: Ctx }) {
   const allRef = useRef<HTMLInputElement>(null);
   useEffect(() => { if (allRef.current) allRef.current.indeterminate = picked.length > 0 && !all; }, [picked.length, all]);
 
-  const queueable = picked.filter((i) => can(i, "queue"));
+  const queueable = picked.filter((i) => can(i, "queue", ctx.repoOf(i.repo_id)));
+  const triageProblem = picked.some((i) => i.repo_id !== picked[0].repo_id) ? "Select items from one repository for AI triage."
+    : picked.length > 40 ? "Select at most 40 items for AI triage." : "";
   const holdable = picked.filter((i) => can(i, "hold"));
-  const editable = picked.filter((i) => can(i, "edit"));
   const bulkQueue = async () => {
     const blocked = queueable.filter((i) => blockers(i, ctx.state.items).length).length;
     const noTeam = [...new Set(queueable.map((i) => ctx.repoOf(i.repo_id)).filter((r) => r && !r.team_id).map((r) => r!.slug))];
     const ok = await confirmAction({
       title: `Queue ${queueable.length} item${queueable.length === 1 ? "" : "s"}?`,
-      message: `They start by priority within each repository's concurrency limit; their text goes to the team's model provider.`
+      message: `New attempts start by priority within each repository's concurrency limit; their text goes to the team's model provider.`
+        + (queueable.some(releases) ? " Held verified or review items return to their previous status and automation may resume. Check GitHub first." : "")
         + (blocked ? ` ${blocked} wait for prerequisites or a shared conflict key.` : "")
         + (noTeam.length ? ` ${noTeam.join(", ")} has no team yet.` : "")
         + (picked.length > queueable.length ? ` ${picked.length - queueable.length} selected cannot be queued in their state and are skipped.` : ""),
       confirmLabel: "Queue", danger: false,
     });
     if (!ok) return;
-    await ctx.bulk("Queued", queueable, (i) => act(i.id, "queue"));
+    await ctx.bulk("Queued", queueable, "dispatch");
     setSelected(new Set());
   };
   const bulkHold = async () => { await ctx.bulk("Held", holdable, (i) => act(i.id, "hold")); setSelected(new Set()); };
   const bulkPriority = async (p: Priority) => {
-    const list = editable.filter((i) => i.priority !== p);
+    const list = picked.filter((i) => i.priority !== p);
     if (!list.length) return;
     await ctx.bulk(`Set ${p} priority on`, list, (i) => act(i.id, "edit", { priority: p, depends_on: i.depends_on, conflicts: i.conflicts }));
   };
@@ -574,7 +621,7 @@ function Backlog({ ctx }: { ctx: Ctx }) {
             <button className="btn small" disabled={!holdable.length || ctx.busy("bulk")} onClick={() => void bulkHold()} data-testid="eng-bulk-hold">Hold {holdable.length}</button>
             <label className="eng-inline">
               <span>Priority</span>
-              <select value="" disabled={!editable.length || ctx.busy("bulk")} onChange={(e) => { if (e.target.value) void bulkPriority(e.target.value as Priority); }} data-testid="eng-bulk-priority">
+              <select value="" disabled={ctx.busy("bulk")} onChange={(e) => { if (e.target.value) void bulkPriority(e.target.value as Priority); }} data-testid="eng-bulk-priority">
                 <option value="">Set…</option>
                 {PRIORITIES.map((p) => <option key={p} value={p}>{p}</option>)}
               </select>
@@ -582,6 +629,10 @@ function Backlog({ ctx }: { ctx: Ctx }) {
             <button className="btn small" onClick={() => setSelected(new Set())}>Clear selection</button>
           </div>
         )}
+        {!picked.length && shown.length > 0 && <p className="small muted">Select up to 40 items from one repository for AI triage.</p>}
+        {picked.length > 0 && (triageProblem ? <p className="small muted">{triageProblem}</p> :
+          <EngineeringTriage key={JSON.stringify(picked.map((i) => i.id).sort())} repoId={picked[0].repo_id} ids={picked.map((i) => i.id)}
+            names={Object.fromEntries(ctx.items.map((i) => [i.id, i.title]))} onRefresh={ctx.reload} />)}
         {!ctx.items.length ? (
           <Empty title="The backlog is empty">{ctx.state.repos.length ? "Sync a repository to import its open issues, or describe a new task." : "Connect a repository first."}</Empty>
         ) : !shown.length ? <Empty title="Nothing matches these filters" /> : (
@@ -619,7 +670,7 @@ function BacklogRow({ ctx, item, checked, onCheck, open, onOpen }: { ctx: Ctx; i
           </div>
         </td>
         <td data-label="Priority"><PriorityChip p={item.priority} /></td>
-        <td data-label="Status"><StatusChip status={item.status} />{item.attempt > 0 && <span className="small muted"> try {item.attempt}</span>}</td>
+        <td data-label="Status"><StatusChip status={item.status} />{item.attempt > 0 && <span className="small muted"> try {item.attempt}</span>}<ItemNotice item={item} repo={repo} /></td>
         <td data-label="Order" className="small">
           {item.depends_on.length > 0 && <div>after {item.depends_on.map((d) => { const x = ctx.state.items.find((i) => i.id === d); return x ? itemRef(x) : d; }).join(", ")}</div>}
           {item.conflicts.length > 0 && <div>apart: {item.conflicts.join(", ")}</div>}
@@ -634,7 +685,7 @@ function BacklogRow({ ctx, item, checked, onCheck, open, onOpen }: { ctx: Ctx; i
               {item.body ? <pre className="eng-body">{item.body}</pre> : <p className="muted">No description.</p>}
               {item.detail && <p className="small"><strong>Status:</strong> {item.detail}</p>}
               {why.length > 0 && <ul className="small warn">{why.map((w) => <li key={w}>{w}</li>)}</ul>}
-              {can(item, "edit") && <Triage ctx={ctx} item={item} />}
+              <Triage key={JSON.stringify([item.priority, item.depends_on, item.conflicts])} ctx={ctx} item={item} />
             </div>
           </td>
         </tr>
@@ -656,16 +707,17 @@ function Triage({ ctx, item }: { ctx: Ctx; item: Item }) {
   const [deps, setDeps] = useState<string[]>(item.depends_on);
   const [keys, setKeys] = useState(item.conflicts.join(", "));
   const [find, setFind] = useState("");
-  const peers = ctx.state.items.filter((i) => i.repo_id === item.repo_id && i.id !== item.id && (!done(i.status) || deps.includes(i.id))).sort(byPriority);
+  const peers = ctx.state.items.filter((i) => i.repo_id === item.repo_id && i.id !== item.id).sort(byPriority);
   const candidates = peers.filter((i) => !find || i.title.toLowerCase().includes(find.toLowerCase()) || `#${i.number}`.includes(find));
   const conflicts = [...new Set(keys.split(",").map((k) => k.trim()).filter(Boolean))];
+  const tooMany = deps.length > 50 || conflicts.length > 20 || conflicts.some((k) => k.length > 100);
   const cycle = deps.find((d) => reaches(d, item.id, ctx.state.items.map((i) => (i.id === item.id ? { ...i, depends_on: deps } : i))) && d !== item.id);
   const known = [...new Set(ctx.state.items.filter((i) => i.repo_id === item.repo_id).flatMap((i) => i.conflicts))];
   const dirty = priority !== item.priority || deps.join() !== item.depends_on.join() || conflicts.join() !== item.conflicts.join();
   const listId = useId();
   const save = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!dirty || cycle) return;
+    if (!dirty || cycle || tooMany) return;
     void ctx.run(`item:${item.id}`, () => act(item.id, "edit", { priority, depends_on: deps, conflicts }), `Saved triage of ${itemRef(item)}.`);
   };
   return (
@@ -697,11 +749,12 @@ function Triage({ ctx, item }: { ctx: Ctx; item: Item }) {
               </label>
             ))}
           </div>
-        ) : <span className="muted small">No other open item in this repository.</span>}
+        ) : <span className="muted small">No other item in this repository.</span>}
       </fieldset>
       {cycle && <div className="eng-error" role="alert">That makes a cycle: {itemRef(ctx.state.items.find((i) => i.id === cycle) ?? { number: null, title: cycle })} already waits for this item.</div>}
+      {tooMany && <div className="eng-error" role="alert">Use at most 50 prerequisites and 20 conflict keys of up to 100 characters each.</div>}
       <div className="eng-actions">
-        <button className="btn primary small" type="submit" disabled={!dirty || !!cycle || ctx.busy(`item:${item.id}`)} data-testid="eng-triage-save">Save triage</button>
+        <button className="btn primary small" type="submit" disabled={!dirty || !!cycle || tooMany || ctx.busy(`item:${item.id}`)} data-testid="eng-triage-save">Save triage</button>
         {dirty && <button className="btn small" type="button" onClick={() => { setPriority(item.priority); setDeps(item.depends_on); setKeys(item.conflicts.join(", ")); }}>Reset</button>}
       </div>
     </form>
@@ -714,7 +767,7 @@ function NewTask({ ctx, onDone }: { ctx: Ctx; onDone: () => void }) {
   const [title, setTitle] = useState<string | null>(null);
   const draft = draftTask(text);
   const finalTitle = (title ?? draft.title).trim();
-  const ready = !!repo && !!finalTitle;
+  const ready = !!ctx.repoOf(repo) && !!finalTitle && finalTitle.length <= 500 && draft.body.length <= 100000;
   const textId = useId();
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -765,7 +818,7 @@ function Teams({ ctx }: { ctx: Ctx }) {
   return (
     <>
       <Part title="Team of each repository" test="eng-teams">
-        <p className="muted small">A team is a saved Task Force of an Agent Studio project. Open Studio to change its roles, models or workflow; Engineering only chooses which one works here.</p>
+        <p className="muted small">A team is a saved Task Force of an Agent Studio project. Open Studio to change its roles, models or workflow.</p>
         {!ctx.repos.length ? <Empty title="No repository connected" /> : (
           <div className="eng-stack">{ctx.repos.map((r) => <TeamPicker key={r.id} ctx={ctx} repo={r} />)}</div>
         )}
@@ -799,6 +852,7 @@ function Teams({ ctx }: { ctx: Ctx }) {
 }
 
 function TeamPicker({ ctx, repo }: { ctx: Ctx; repo: Repo }) {
+  const [creating, setCreating] = useState(false);
   const current = teamKey(repo.project_id, repo.team_id);
   const [choice, setChoice] = useState(current);
   useEffect(() => setChoice(current), [current]);
@@ -809,7 +863,7 @@ function TeamPicker({ ctx, repo }: { ctx: Ctx; repo: Repo }) {
     const running = ctx.state.items.filter((i) => i.repo_id === repo.id && active(i.status)).length;
     if (running && !(await confirmAction({
       title: `Change the team of ${repo.slug}?`, confirmLabel: "Change team", danger: false,
-      message: `${running} queued or running item${running === 1 ? " keeps" : "s keep"} the team ${running === 1 ? "it" : "they"} started with; new missions use ${t?.name ?? "no team"}.`,
+      message: `Running missions keep their team. Queued and future missions use ${t?.name ?? "no team"}.`,
     }))) return;
     await ctx.run(`repo:${repo.id}`, () => saveRepo(repo.id, { project_id: t?.project_id ?? "", team_id: t?.team_id ?? "" }),
       t ? `${repo.slug} now works with ${t.name}.` : `${repo.slug} has no team now.`);
@@ -828,11 +882,113 @@ function TeamPicker({ ctx, repo }: { ctx: Ctx; repo: Repo }) {
         </label>
         <div className="eng-actions">
           <button className="btn small primary" disabled={choice === current || ctx.busy(`repo:${repo.id}`)} onClick={() => void save()} data-testid={`eng-team-save-${repo.id}`}>Use this team</button>
+          <button className="btn small" aria-expanded={creating} onClick={() => setCreating(!creating)}>Create a ready-made team</button>
           {repo.project_id && <button className="btn small" onClick={() => ctx.onOpenStudio(repo.project_id)} data-testid={`eng-team-design-${repo.id}`}>Open in designer</button>}
         </div>
       </div>
+      {creating && <CreateTeam ctx={ctx} repo={repo} close={() => setCreating(false)} />}
     </div>
   );
+}
+
+function CreateTeam({ ctx, repo, close }: { ctx: Ctx; repo: Repo; close: () => void }) {
+  const [options, setOptions] = useState<Projects>();
+  const [error, setError] = useState("");
+  const [project, setProject] = useState("");
+  const [name, setName] = useState("");
+  const [live, setLive] = useState(false);
+  const [provider, setProvider] = useState("");
+  const [model, setModel] = useState("");
+  useEffect(() => {
+    let current = true;
+    projects().then((result) => {
+      if (!current) return;
+      setOptions(result);
+      setProject(result.projects.find((p) => p.project_id === repo.project_id)?.project_id ?? result.projects[0]?.project_id ?? "");
+      setProvider(result.providers[0] ?? "");
+    }).catch((e) => { if (current) setError(errText(e)); });
+    return () => { current = false; };
+  }, [repo.project_id]);
+  if (error) return <div role="alert" className="eng-error">{error}</div>;
+  if (!options) return <p>Loading projects…</p>;
+  if (!options.projects.length) return <p>Create a project first. <button className="btn" onClick={() => ctx.onOpenStudio("")}>Open Agent Studio</button></p>;
+  const canLive = options.live_enabled && !!options.providers.length;
+  const busy = ctx.busy(`repo:${repo.id}`);
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (live && !(await confirmAction({ title: `Use a live team on ${repo.slug}?`, confirmLabel: "Create and use team", danger: false,
+      message: `Queued and future assignments may send issue text and code to ${provider}. Agents can change code with your account's permissions.` }))) return;
+    await ctx.run(`repo:${repo.id}`, async () => {
+      const team = await createTeam({ project_id: project, name: name.trim() || undefined, ...(live ? { provider, model: model.trim() || undefined } : {}) });
+      close();
+      try { await saveRepo(repo.id, { project_id: team.project_id, team_id: team.team_id }); }
+      catch (e) { throw new Error(`Created ${team.name} in Studio. Select it with Use this team. ${errText(e)}`); }
+    }, `${repo.slug} now uses a ${live ? "live" : "simulated rehearsal"} team.`);
+  };
+  return <form className="eng-form" onSubmit={submit}>
+    <p className="small">Create an engineer and independent QA for queued and future assignments. Running missions keep their team.</p>
+    <div className="eng-grid3">
+      <label className="eng-field">Studio project<select value={project} onChange={(e) => setProject(e.target.value)}>
+        {options.projects.map((p) => <option key={p.project_id} value={p.project_id}>{p.name}</option>)}
+      </select></label>
+      <label className="eng-field">Team name<input value={name} onChange={(e) => setName(e.target.value)} placeholder="Optional" /></label>
+      <label className="eng-field">Team type<select value={live ? "live" : "rehearsal"} onChange={(e) => setLive(e.target.value === "live")}>
+        <option value="rehearsal">Rehearsal (simulated)</option><option value="live" disabled={!canLive}>Live</option>
+      </select></label>
+      {live && <>
+        <label className="eng-field">Provider<select value={provider} onChange={(e) => setProvider(e.target.value)}>
+          {options.providers.map((p) => <option key={p}>{p}</option>)}
+        </select></label>
+        <label className="eng-field">Model<input value={model} onChange={(e) => setModel(e.target.value)} placeholder="Provider default" /></label>
+      </>}
+    </div>
+    {!live && <p className="small">Rehearsal replies are simulated. The team changes no code.{!canLive && " Live providers are unavailable."}</p>}
+    <div className="eng-actions"><button className="btn primary" disabled={busy}>Create and use team</button>
+      <button className="btn" type="button" onClick={close}>Cancel</button></div>
+  </form>;
+}
+
+// Usage is a snapshot on entry, filter change or explicit refresh. Polls replace repo objects every few seconds.
+function useUsage(repos: Repo[]) {
+  const key = JSON.stringify(repos.map((r) => r.id).sort());
+  const [version, setVersion] = useState(0);
+  const [data, setData] = useState<Record<string, Usage>>({});
+  const [errors, setErrors] = useState<string[]>([]);
+  const [loading, setLoading] = useState(true);
+  useEffect(() => {
+    let current = true;
+    setLoading(true);
+    setErrors([]);
+    setData({});
+    const ids: string[] = JSON.parse(key);
+    void Promise.allSettled(ids.map(usage)).then((results) => {
+      if (!current) return;
+      const items: Record<string, Usage> = {};
+      const failures: string[] = [];
+      results.forEach((r, index) => {
+        if (r.status === "fulfilled") Object.assign(items, r.value.items);
+        else failures.push(`Usage unavailable for ${ids[index]}: ${errText(r.reason)}`);
+      });
+      setErrors(failures);
+      setData(items);
+      setLoading(false);
+    });
+    return () => { current = false; };
+  }, [key, version]);
+  const controls = <div className="eng-actions">
+    <button className="btn small" disabled={loading} onClick={() => setVersion((v) => v + 1)}>{loading ? "Loading usage…" : "Refresh usage"}</button>
+    {errors.map((e) => <span className="eng-error small" key={e}>{e}</span>)}
+  </div>;
+  return { data, controls };
+}
+
+function measured(rows: (Usage | undefined)[], field: "tokens" | "cost_usd") {
+  const values = rows.flatMap((r) => r?.[field] == null ? [] : [r[field]]);
+  if (!values.length) return "unknown";
+  const total = values.reduce((a, b) => a + b, 0);
+  const complete = values.length === rows.length && rows.every((r) => field === "tokens" ? r?.tokens_complete : r?.complete);
+  const text = field === "tokens" ? String(total) : total.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 8 });
+  return text + (complete ? "" : " (partial)");
 }
 
 // ------------------------------------------------------------------------------------------------------ missions
@@ -840,6 +996,7 @@ function TeamPicker({ ctx, repo }: { ctx: Ctx; repo: Repo }) {
 const MISSION_ORDER: Status[] = ["running", "queued", "failed", "verified", "review", "held", "backlog", "merged", "closed"];
 
 function Missions({ ctx }: { ctx: Ctx }) {
+  const { data, controls } = useUsage(ctx.repos);
   const [scope, setScope] = usePersistentState<"current" | "all">("engineering.missions.scope", "current");
   const list = ctx.items.filter((i) => i.mission_id || i.attempt > 0 || active(i.status))
     .filter((i) => scope === "all" || !done(i.status))
@@ -854,14 +1011,15 @@ function Missions({ ctx }: { ctx: Ctx }) {
         </select>
       </label>
     }>
+      {controls}
       {!list.length ? <Empty title="No mission yet">Queue work in the Backlog: each attempt shows here with its revision, checks and evidence.</Empty> : (
-        <div className="eng-stack">{list.map((i) => <MissionCard key={i.id} ctx={ctx} item={i} />)}</div>
+        <div className="eng-stack">{list.map((i) => <MissionCard key={i.id} ctx={ctx} item={i} meter={data[i.id]} />)}</div>
       )}
     </Part>
   );
 }
 
-function MissionCard({ ctx, item }: { ctx: Ctx; item: Item }) {
+function MissionCard({ ctx, item, meter }: { ctx: Ctx; item: Item; meter?: Usage }) {
   const repo = ctx.repoOf(item.repo_id);
   const why = blockers(item, ctx.state.items);
   return (
@@ -872,10 +1030,20 @@ function MissionCard({ ctx, item }: { ctx: Ctx; item: Item }) {
           <div className="small muted"><IssueLink item={item} /> · {repo?.slug ?? "unknown repository"} · attempt {item.attempt}{repo?.max_attempts ? ` of ${repo.max_attempts}` : ""}
             {item.mission_id && <> · mission <span className="mono">{item.mission_id}</span></>}</div>
         </div>
-        <ItemActions ctx={ctx} item={item} actions={["retry", "hold", "publish"]} />
+        <ItemActions ctx={ctx} item={item} actions={["queue", "retry", "hold", "publish", "refresh"]} />
         {repo?.project_id && <button className="btn small" onClick={() => ctx.onOpenStudio(repo.project_id)}>Open in Studio</button>}
       </div>
+      <ItemNotice item={item} repo={repo} />
       {item.detail && <p className={item.status === "failed" ? "eng-error" : "small"}>{item.detail}</p>}
+      <div className="small">Tokens: {measured([meter], "tokens")} · Cost: {measured([meter], "cost_usd")}
+        {meter?.reasons.map((reason) => <div className="muted" key={reason}>{reason}</div>)}</div>
+      {!!item.missions?.length && <details><summary>Attempt history ({item.missions.length})</summary>
+        <ol className="small">{item.missions.map((m) => <li key={m.run_key}>
+          <strong>Attempt {m.attempt} · {m.kind} · {m.status}</strong> · {m.mission_id || m.run_key}
+          <div className="muted">{m.started_at && new Date(m.started_at).toLocaleString()}{m.finished_at && ` – ${new Date(m.finished_at).toLocaleString()}`}</div>
+          {m.detail && <div>{m.detail}</div>}
+        </li>)}</ol>
+      </details>}
       {item.status === "queued" && why.length > 0 && <p className="small warn">Waiting: {why.join("; ")}</p>}
       <dl className="eng-facts">
         {item.base_sha && <><dt>Base</dt><dd className="mono">{shortSha(item.base_sha)}</dd></>}
@@ -892,29 +1060,25 @@ function MissionCard({ ctx, item }: { ctx: Ctx; item: Item }) {
 // ------------------------------------------------------------------------------------------------------ pull requests
 
 function PullRequests({ ctx }: { ctx: Ctx }) {
-  const ready = ctx.items.filter((i) => can(i, "publish")).sort(byPriority);
-  const open = ctx.items.filter((i) => i.pr_number != null && !done(i.status)).sort(byPriority);
-  const closed = ctx.items.filter((i) => i.pr_number != null && done(i.status));
+  const ready = ctx.items.filter((i) => i.status === "verified" && i.branch).sort(byPriority);
+  const branches = ctx.items.filter((i) => !i.pr_number && ["held", "failed"].includes(i.status) && i.branch);
+  const finished = (i: Item) => done(i.status) || ["closed", "merged"].includes(i.pr_state);
+  const open = ctx.items.filter((i) => i.pr_number != null && !finished(i) && !ready.includes(i)).sort(byPriority);
+  const closed = ctx.items.filter((i) => i.pr_number != null && finished(i) && !ready.includes(i));
   return (
     <>
       <Part title="Ready to publish" test="eng-prs-ready">
         {ready.length ? <div className="eng-stack">{ready.map((i) => <PrCard key={i.id} ctx={ctx} item={i} />)}</div>
           : <p className="muted">No verified change waits to be published.</p>}
       </Part>
+      {!!branches.length && <Part title="Held and failed branches"><div className="eng-stack">{branches.map((i) => <PrCard key={i.id} ctx={ctx} item={i} />)}</div></Part>}
       <Part title="Open pull requests" test="eng-prs-open">
         {open.length ? <div className="eng-stack">{open.map((i) => <PrCard key={i.id} ctx={ctx} item={i} />)}</div>
           : <p className="muted">No open pull request from Engineering.</p>}
       </Part>
       {closed.length > 0 && (
         <Part title="Merged and closed">
-          <ul className="eng-list">
-            {closed.map((i) => (
-              <li key={i.id} className="eng-row">
-                <span className="eng-grow">{i.pr_url ? <a href={i.pr_url} target="_blank" rel="noreferrer">#{i.pr_number}</a> : `#${i.pr_number}`} {i.title}</span>
-                <StatusChip status={i.status} />
-              </li>
-            ))}
-          </ul>
+          <div className="eng-stack">{closed.map((i) => <PrCard key={i.id} ctx={ctx} item={i} />)}</div>
         </Part>
       )}
     </>
@@ -925,12 +1089,11 @@ function PrCard({ ctx, item }: { ctx: Ctx; item: Item }) {
   const repo = ctx.repoOf(item.repo_id);
   const [revising, setRevising] = useState(false);
   const [feedback, setFeedback] = useState("");
-  const auto = repo && (repo.mode === "automatic" ? "Merges on its own once approved with passing checks."
-    : repo.mode === "maintenance" ? "CI and review feedback start bounded revisions on their own."
-      : repo.mode === "development" ? "Verified work opens draft pull requests on its own; merging is yours." : "Publishing and merging wait for you.");
+  const auto = repo && (repo.paused ? "Paused" : MODES.find((m) => m.id === repo.mode)?.text);
+  const revisable = can(item, "revise", repo);
   const revise = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!feedback.trim()) return;
+    if (!revisable || !feedback.trim()) return;
     if (await ctx.run(`item:${item.id}`, () => act(item.id, "revise", { feedback: feedback.trim() }), `Asked for a revision of ${itemRef(item)}.`)) {
       setFeedback("");
       setRevising(false);
@@ -949,20 +1112,24 @@ function PrCard({ ctx, item }: { ctx: Ctx; item: Item }) {
             {item.pr_number != null && <span className={`eng-chip ${item.approved ? "ci-ok" : ""}`}>{item.approved ? "approved" : "not approved"}</span>}
             {stale(item) && <span className="eng-chip bad" title={`PR head ${shortSha(item.head_sha)}, verified ${shortSha(item.commit)}`}>head changed since verification</span>}
           </div>
-          {auto && <div className="small muted">{modeLabel(repo!.mode)}: {auto}</div>}
+          {repo && auto && <div className="small muted">{modeLabel(repo.mode)}: {auto}</div>}
+          {item.status === "review" && item.pr_state === "open" && !can(item, "merge", repo) && !item.intent &&
+            <div className="small warn">Refresh to check the verified head, passing CI{repo?.mode === "automatic" && ", current approval"} and resolved feedback before merging.</div>}
         </div>
         <div className="eng-actions">
-          <ItemActions ctx={ctx} item={item} actions={["publish", "refresh", "merge"]} />
-          {can(item, "revise") && <button className="btn small" aria-expanded={revising} onClick={() => setRevising(!revising)} data-testid={`eng-revise-open-${item.id}`}>Request revision</button>}
+          <ItemActions ctx={ctx} item={item} actions={["queue", "hold", "retry", "publish", "refresh", "ready", "merge"]} />
+          {revisable && <button className="btn small" aria-expanded={revising} onClick={() => { if (!revising && !feedback) setFeedback(item.feedback); setRevising(!revising); }} data-testid={`eng-revise-open-${item.id}`}>Request revision</button>}
         </div>
       </div>
+      <ItemNotice item={item} repo={repo} />
+      {item.detail && <div className="small">{item.detail}</div>}
       {item.feedback && <details><summary>Latest feedback</summary><pre className="eng-body">{item.feedback}</pre></details>}
-      {revising && (
+      {revising && revisable && (
         <form className="eng-form" onSubmit={(e) => void revise(e)} aria-label={`Revision of ${itemRef(item)}`}>
           <label className="eng-field">
             <span>What should change?</span>
-            <textarea rows={3} value={feedback} onChange={(e) => setFeedback(e.target.value)} data-testid={`eng-revise-text-${item.id}`} />
-            <span className="hint">The team gets this with the previous commit; the new revision is verified again and updates this pull request.</span>
+            <textarea rows={3} maxLength={50000} value={feedback} onChange={(e) => setFeedback(e.target.value)} data-testid={`eng-revise-text-${item.id}`} />
+            <span className="hint">The team's provider receives this feedback. The revision needs fresh verification before publication.</span>
           </label>
           <div className="eng-actions">
             <button className="btn primary small" type="submit" disabled={!feedback.trim() || ctx.busy(`item:${item.id}`)} data-testid={`eng-revise-submit-${item.id}`}>Send revision</button>
@@ -986,15 +1153,18 @@ function Automation({ ctx }: { ctx: Ctx }) {
 }
 
 function AutomationCard({ ctx, repo }: { ctx: Ctx; repo: Repo }) {
-  const init = () => ({ mode: repo.mode, concurrency: String(repo.concurrency), max_attempts: String(repo.max_attempts), labels: repo.labels.join(", "), auto_sync: repo.auto_sync });
+  const init = () => ({ mode: repo.mode, concurrency: String(repo.concurrency), max_attempts: String(repo.max_attempts), token_limit: String(repo.token_limit ?? 0), labels: repo.labels.join(", "), auto_sync: repo.auto_sync });
   const [d, setD] = useState(init);
-  const sig = JSON.stringify([repo.mode, repo.concurrency, repo.max_attempts, repo.labels, repo.auto_sync]);
+  const sig = JSON.stringify(init());
   useEffect(() => setD(init()), [sig]); // eslint-disable-line react-hooks/exhaustive-deps
   const conc = Number(d.concurrency);
   const att = Number(d.max_attempts);
   const labels = [...new Set(d.labels.split(",").map((l) => l.trim()).filter(Boolean))];
-  const bad = { concurrency: !Number.isInteger(conc) || conc < 1 || conc > 32, attempts: !Number.isInteger(att) || att < 1 || att > 20 };
+  const tokens = Number(d.token_limit);
+  const bad = { concurrency: !Number.isInteger(conc) || conc < 1 || conc > 16, attempts: !Number.isInteger(att) || att < 1 || att > 20,
+    tokens: !d.token_limit || !Number.isSafeInteger(tokens) || tokens < 0, labels: labels.length > 50 || labels.some((l) => l.length > 100) };
   const change: RepoSettings = {};
+  if (!bad.tokens && tokens !== (repo.token_limit ?? 0)) change.token_limit = tokens;
   if (d.mode !== repo.mode) change.mode = d.mode;
   if (!bad.concurrency && conc !== repo.concurrency) change.concurrency = conc;
   if (!bad.attempts && att !== repo.max_attempts) change.max_attempts = att;
@@ -1004,7 +1174,7 @@ function AutomationCard({ ctx, repo }: { ctx: Ctx; repo: Repo }) {
   const name = useId();
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!dirty || bad.concurrency || bad.attempts) return;
+    if (!dirty || Object.values(bad).some(Boolean)) return;
     const wider = change.mode && MODE_RANK[change.mode] > MODE_RANK[repo.mode] && MODE_RANK[change.mode] >= MODE_RANK.development;
     if (wider && !(await confirmAction({
       title: `${modeLabel(change.mode!)} for ${repo.slug}?`,
@@ -1043,21 +1213,24 @@ function AutomationCard({ ctx, repo }: { ctx: Ctx; repo: Repo }) {
       </fieldset>
       <div className="eng-grid3">
         <label className="eng-field"><span>At once</span>
-          <input type="number" min={1} max={32} value={d.concurrency} onChange={(e) => setD({ ...d, concurrency: e.target.value })} aria-invalid={bad.concurrency} data-testid={`eng-concurrency-${repo.id}`} />
-          <span className={bad.concurrency ? "eng-error" : "hint"}>{bad.concurrency ? "1 to 32" : "Assignments running in parallel"}</span></label>
+          <input type="number" min={1} max={16} value={d.concurrency} onChange={(e) => setD({ ...d, concurrency: e.target.value })} aria-invalid={bad.concurrency} data-testid={`eng-concurrency-${repo.id}`} />
+          <span className={bad.concurrency ? "eng-error" : "hint"}>{bad.concurrency ? "1 to 16" : "Assignments running in parallel"}</span></label>
         <label className="eng-field"><span>Attempts per item</span>
           <input type="number" min={1} max={20} value={d.max_attempts} onChange={(e) => setD({ ...d, max_attempts: e.target.value })} aria-invalid={bad.attempts} data-testid={`eng-attempts-${repo.id}`} />
           <span className={bad.attempts ? "eng-error" : "hint"}>{bad.attempts ? "1 to 20" : "Repeated failures stop here"}</span></label>
+        <label className="eng-field"><span>Token limit per issue</span>
+          <input type="number" min={0} value={d.token_limit} onChange={(e) => setD({ ...d, token_limit: e.target.value })} aria-invalid={bad.tokens} />
+          <span className={bad.tokens ? "eng-error" : "hint"}>Whole tokens across all attempts. 0 means no limit. A limit holds the issue if usage cannot be measured.</span></label>
         <label className="eng-field"><span>Eligible labels</span>
           <input value={d.labels} onChange={(e) => setD({ ...d, labels: e.target.value })} placeholder="e.g. good first issue, bug" data-testid={`eng-labels-${repo.id}`} />
-          <span className="hint">Maintenance queues only issues with one of these (empty: all)</span></label>
+          <span className={bad.labels ? "eng-error" : "hint"}>{bad.labels ? "Up to 50 labels of 100 characters each" : "Maintenance and fully automated modes queue issues matching any label (empty: all)"}</span></label>
       </div>
       <label className="eng-check-label">
         <input type="checkbox" checked={d.auto_sync} onChange={(e) => setD({ ...d, auto_sync: e.target.checked })} data-testid={`eng-autosync-${repo.id}`} />
         <span>Sync issues on a schedule <span className="muted small">(reading only; running work is the policy's decision)</span></span>
       </label>
       <div className="eng-actions">
-        <button className="btn primary small" type="submit" disabled={!dirty || bad.concurrency || bad.attempts || ctx.busy(`repo:${repo.id}`)} data-testid={`eng-auto-save-${repo.id}`}>Save</button>
+        <button className="btn primary small" type="submit" disabled={!dirty || Object.values(bad).some(Boolean) || ctx.busy(`repo:${repo.id}`)} data-testid={`eng-auto-save-${repo.id}`}>Save</button>
         {dirty && <button className="btn small" type="button" onClick={() => setD(init())}>Discard changes</button>}
       </div>
     </form>
@@ -1069,6 +1242,8 @@ function AutomationCard({ ctx, repo }: { ctx: Ctx; repo: Repo }) {
 const pct = (x: number | null) => (x == null ? "—" : `${Math.round(x * 100)}%`);
 
 function Analytics({ ctx }: { ctx: Ctx }) {
+  const { data, controls } = useUsage(ctx.repos);
+  const rows = ctx.items.filter((i) => i.attempt > 0 || data[i.id]).map((i) => data[i.id]);
   const s = stats(ctx.items);
   const max = Math.max(1, ...Object.values(s.byStatus));
   const shown = STATUSES.filter((x) => s.byStatus[x] > 0);
@@ -1080,9 +1255,11 @@ function Analytics({ ctx }: { ctx: Ctx }) {
         <div className="eng-card"><span className="eng-card-value" data-testid="eng-merge-rate">{pct(s.mergeRate)}</span><span className="eng-card-label">Reach merge (of finished)</span></div>
         <div className="eng-card"><span className="eng-card-value">{s.attemptsPerMerge == null ? "—" : s.attemptsPerMerge.toFixed(1)}</span><span className="eng-card-label">Attempts per merge</span></div>
         <div className="eng-card"><span className="eng-card-value">{pct(s.firstTime)}</span><span className="eng-card-label">Merged on first attempt</span></div>
-        <div className="eng-card"><span className="eng-card-value">unknown</span><span className="eng-card-label">Cost</span></div>
+        <div className="eng-card"><span className="eng-card-value">{measured(rows, "tokens")}</span><span className="eng-card-label">Tokens</span></div>
+        <div className="eng-card"><span className="eng-card-value">{measured(rows, "cost_usd")}</span><span className="eng-card-label">Cost</span></div>
       </div>
-      <p className="muted small">Cost and model requests are not metered for agent CLI runs, so they show as unknown rather than estimated.</p>
+      {controls}
+      <p className="muted small">Partial totals include only measured usage. See Missions for details by item.</p>
       <Part title="Items by status">
         {shown.length ? (
           <ul className="eng-bars" aria-label="Items by status">

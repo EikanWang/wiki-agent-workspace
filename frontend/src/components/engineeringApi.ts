@@ -6,13 +6,18 @@ import { api } from "../api";
 export type Mode = "manual" | "assisted" | "development" | "maintenance" | "automatic";
 export type Priority = "high" | "medium" | "low";
 export type Status = "backlog" | "queued" | "running" | "failed" | "verified" | "review" | "merged" | "closed" | "held";
-export type Action = "queue" | "hold" | "retry" | "publish" | "refresh" | "merge" | "revise" | "edit";
+export type Action = "queue" | "hold" | "retry" | "publish" | "ready" | "refresh" | "merge" | "revise" | "edit";
 
 export interface Repo {
+  synced_at: string; token_limit: number;
   id: string; slug: string; path: string; base: string; project_id: string; team_id: string; setup: string;
   mode: Mode; paused: boolean; concurrency: number; max_attempts: number; labels: string[]; auto_sync: boolean; error: string;
 }
 export interface Item {
+  source: "github" | "manual"; held_from: Status | ""; intent: "publish" | "ready" | "merge" | "";
+  published_sha: string; created_at: string; updated_at: string;
+  missions: { attempt: number; run_key: string; mission_id: string; kind: "run" | "revision"; status: string;
+    started_at: string; finished_at: string; detail?: string }[];
   id: string; repo_id: string; title: string; body: string; number: number | null; url: string; labels: string[];
   priority: Priority; depends_on: string[]; conflicts: string[]; status: Status; detail: string; mission_id: string;
   attempt: number; commit: string; branch: string; base_sha: string; evidence: string; pr_number: number | null;
@@ -20,14 +25,20 @@ export interface Item {
 }
 export interface Team { project_id: string; team_id: string; name: string; description: string }
 export interface State { repos: Repo[]; items: Item[]; teams: Team[]; errors?: string[] }
-export type RepoSettings = Partial<Omit<Repo, "id" | "slug" | "error">>;
+export type RepoSettings = Partial<Omit<Repo, "id" | "slug" | "error" | "synced_at">>;
+export interface Usage { tokens: number | null; tokens_complete: boolean; cost_usd: number | null; complete: boolean; reasons: string[] }
+export interface Projects { projects: { project_id: string; name: string }[]; live_enabled: boolean; providers: string[] }
+
+const refresh = "Refreshes PR status.";
+const development = `${refresh} Publishes verified work as draft PRs and updates PRs after verified revisions.`;
+const maintenance = `${development} Queues eligible backlog issues, retries failed runs and revises for CI or review feedback within the attempt limit.`;
 
 export const MODES: { id: Mode; label: string; text: string }[] = [
   { id: "manual", label: "Manual", text: "You queue each assignment and publish and merge each pull request yourself." },
-  { id: "assisted", label: "Assisted", text: "Planning suggestions to review; you queue work, and publishing and merging need your action." },
-  { id: "development", label: "Autonomous development", text: "Queued work goes through implementation and verification to a draft pull request on its own." },
-  { id: "maintenance", label: "Autonomous maintenance", text: "Eligible issues enter the queue on their own and get bounded revisions from CI or review feedback." },
-  { id: "automatic", label: "Fully automated", text: "Also merges once the current revision is approved and its checks pass, within GitHub's protection rules." },
+  { id: "assisted", label: "Assisted", text: `${refresh} You queue, publish and merge.` },
+  { id: "development", label: "Autonomous development", text: development },
+  { id: "maintenance", label: "Autonomous maintenance", text: maintenance },
+  { id: "automatic", label: "Fully automated", text: `${maintenance} Merges with current approval and passing checks under GitHub's protection rules.` },
 ];
 export const modeLabel = (m: Mode) => MODES.find((x) => x.id === m)?.label ?? m;
 export const MODE_RANK: Record<Mode, number> = { manual: 0, assisted: 1, development: 2, maintenance: 3, automatic: 4 };
@@ -43,20 +54,27 @@ export const byPriority = (a: Item, b: Item) =>
   (PRIORITY_RANK[a.priority] ?? 1) - (PRIORITY_RANK[b.priority] ?? 1) || (a.number ?? Infinity) - (b.number ?? Infinity) || a.title.localeCompare(b.title);
 
 export const ACTION_LABEL: Record<Action, string> = {
+  ready: "Mark ready for review",
   queue: "Queue", hold: "Hold", retry: "Retry", publish: "Publish", refresh: "Refresh", merge: "Merge", revise: "Request revision", edit: "Save triage",
 };
 
 /** Whether the action applies to the item in its current state (the server decides in the end). */
-export function can(item: Item, action: Action): boolean {
+export const releases = (i: Item) => i.status === "held" && (i.held_from === "verified" || i.held_from === "review");
+export function can(item: Item, action: Action, repo?: Repo): boolean {
+  if (item.intent && action !== "edit" && action !== "refresh") return false;
+  const budget = !repo || item.attempt < repo.max_attempts;
+  const review = item.status === "review" && item.pr_number != null && !stale(item);
   switch (action) {
-    case "queue": return item.status === "backlog" || item.status === "held";
-    case "hold": return item.status === "backlog" || item.status === "queued" || item.status === "failed";
-    case "retry": return item.status === "failed";
-    case "publish": return item.status === "verified" && item.pr_number == null;
-    case "refresh": return item.pr_number != null;
-    case "merge": return item.status === "review" && item.pr_number != null;
-    case "revise": return (item.status === "review" || item.status === "verified") && item.pr_number != null;
-    case "edit": return item.status !== "merged" && item.status !== "closed";
+    case "queue": return releases(item) || (budget && ["backlog", "held", "failed", "closed"].includes(item.status));
+    case "hold": return !done(item.status) && item.status !== "running" && item.status !== "held";
+    case "retry": return budget && (item.status === "failed" || (item.status === "held" && item.held_from === "failed"));
+    case "publish": return item.status === "verified" && !!item.branch;
+    case "refresh": return item.pr_number != null || (item.status === "running" && !!item.mission_id);
+    case "ready": return review && item.pr_state === "draft";
+    case "merge": return review && item.pr_state === "open" && item.ci === "passed" && !item.feedback && (repo?.mode !== "automatic" || item.approved);
+    case "revise": return budget && ["verified", "review", "failed", "held"].includes(item.status) && !!(item.branch || item.pr_number)
+      && !["merged", "closed"].includes(item.pr_state);
+    case "edit": return true;
   }
 }
 
@@ -72,8 +90,9 @@ export function blockers(item: Item, items: Item[]): string[] {
     else if (dep.status !== "merged") out.push(`waits for ${itemRef(dep)} to merge`);
   }
   for (const key of item.conflicts) {
-    const other = items.find((i) => i.id !== item.id && i.repo_id === item.repo_id && i.status === "running" && i.conflicts.includes(key));
-    if (other) out.push(`shares “${key}” with running ${itemRef(other)}`);
+    const other = items.find((i) => i.id !== item.id && i.repo_id === item.repo_id && !done(i.status) && i.conflicts.includes(key)
+      && (["running", "verified", "review"].includes(i.status) || ((i.branch || i.pr_number) && !["merged", "closed"].includes(i.pr_state))));
+    if (other) out.push(`shares “${key}” with unlanded work on ${itemRef(other)}`);
   }
   return out;
 }
@@ -111,17 +130,24 @@ export function draftTask(text: string): { title: string; body: string } {
 export const teamKey = (p: string, t: string) => (p && t ? `${p}::${t}` : "");
 export const teamOf = (repo: Repo, teams: Team[]) => teams.find((t) => t.project_id === repo.project_id && t.team_id === repo.team_id) ?? null;
 
-export const SLUG_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+export const SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/;
+export const BASE_RE = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*@\{)[A-Za-z0-9._/-]{1,200}(?<!\/)(?<!\.lock)$/;
 
 export const load = () => api<State>("GET", "/engineering");
 export const connect = (b: { slug: string; path: string; base: string }) => api<unknown>("POST", "/engineering/repos", b);
 export const saveRepo = (id: string, b: RepoSettings) => api<unknown>("POST", `/engineering/repos/${encodeURIComponent(id)}`, b);
 export const syncRepo = (id: string) => api<unknown>("POST", `/engineering/repos/${encodeURIComponent(id)}/sync`, {});
-export const addTask = (id: string, b: { title: string; body: string }) => api<unknown>("POST", `/engineering/repos/${encodeURIComponent(id)}/tasks`, b);
+export const addTask = (id: string, b: { title: string; body: string }) => api<unknown>("POST", `/engineering/repos/${encodeURIComponent(id)}/tasks`, { ...b, queue: false });
+export const removeRepo = (id: string) => api<unknown>("DELETE", `/engineering/repos/${encodeURIComponent(id)}`);
+export const dispatch = (id: string, ids: string[]) => api<{ queued: string[]; skipped: { id: string; code: string; message: string }[] }>(
+  "POST", `/engineering/repos/${encodeURIComponent(id)}/dispatch`, { ids });
+export const usage = (id: string) => api<{ items: Record<string, Usage> }>("GET", `/engineering/repos/${encodeURIComponent(id)}/usage`);
+export const projects = () => api<Projects>("GET", "/engineering/projects");
+export const createTeam = (body: { project_id: string; name?: string; provider?: string; model?: string }) => api<Team>("POST", "/engineering/teams", body);
 export const act = (id: string, action: Action, body: Record<string, unknown> = {}) =>
   api<unknown>("POST", `/engineering/items/${encodeURIComponent(id)}/${action}`, body);
 
-/** Numbers of the Analytics view (from the items alone: usage and cost are not metered). */
+/** Item counts and rates, independent of usage metering. */
 export function stats(items: Item[]) {
   const count = (s: Status) => items.filter((i) => i.status === s).length;
   const merged = items.filter((i) => i.status === "merged");

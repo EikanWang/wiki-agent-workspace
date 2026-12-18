@@ -3,7 +3,13 @@
 import { expect, test, Page, Route } from "@playwright/test";
 
 const TOKEN = "test-access-token-0123456789abcdef";
-test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
+test.beforeEach(async ({ page }) => {
+  const state: Json = {};
+  await page.route("**/api/v1/ui-state**", async (route) => {
+    if (route.request().method() === "PUT") Object.assign(state, route.request().postDataJSON().state);
+    await route.fulfill({ json: { state } });
+  });
+});
 
 async function login(page: Page) {
   await page.goto("/");
@@ -15,40 +21,68 @@ async function login(page: Page) {
 type Json = Record<string, any>;
 const repo = (over: Json = {}): Json => ({
   id: "r1", slug: "acme/widgets", path: "/srv/widgets", base: "main", project_id: "", team_id: "", setup: "", mode: "assisted",
-  paused: false, concurrency: 1, max_attempts: 3, labels: [], auto_sync: false, error: "", ...over,
+  paused: false, concurrency: 1, max_attempts: 3, token_limit: 0, labels: [], auto_sync: false, error: "", synced_at: "", ...over,
 });
 const item = (over: Json = {}): Json => ({
+  missions: [], source: "github", held_from: "", intent: "", published_sha: "", created_at: "", updated_at: "",
   id: "i1", repo_id: "r1", title: "Fix the widget", body: "", number: 1, url: "https://github.com/acme/widgets/issues/1", labels: [],
   priority: "medium", depends_on: [], conflicts: [], status: "backlog", detail: "", mission_id: "", attempt: 0, commit: "", branch: "",
   base_sha: "", evidence: "", pr_number: null, pr_url: "", pr_state: "", ci: "", feedback: "", head_sha: "", approved: false, ...over,
 });
 
-interface Fake { state: Json; calls: { method: string; path: string; body: any }[]; fail: Map<string, { status: number; message: string }> }
+interface Fake { state: Json; reads: string[]; calls: { method: string; path: string; body: any }[]; fail: Map<string, { status: number; message: string }> }
 
 /** The Engineering API of one test: GET answers `state`; POSTs are recorded and change it like the server would. */
 async function fake(page: Page, state: Json): Promise<Fake> {
-  const f: Fake = { state: { repos: [], items: [], teams: [], ...state }, calls: [], fail: new Map() };
+  const f: Fake = { state: { repos: [], items: [], teams: [], ...state }, reads: [], calls: [], fail: new Map() };
   await page.route("**/api/v1/engineering**", async (route: Route) => {
     const req = route.request();
     const path = new URL(req.url()).pathname.replace(/^\/api\/v1/, "");
     const body = req.postDataJSON?.() ?? null;
     if (req.method() !== "GET") f.calls.push({ method: req.method(), path, body });
+    else f.reads.push(path);
     const failure = f.fail.get(`${req.method()} ${path}`);
     if (failure) {
       await route.fulfill({ status: failure.status, json: { error: { code: "FAKE", message: failure.message, details: {} } } });
       return;
     }
-    if (req.method() === "GET") { await route.fulfill({ json: f.state }); return; }
+    if (path.endsWith("/usage")) return route.fulfill({ json: { items: state.usage?.[path.split("/")[3]] ?? {} } });
+    if (path.endsWith("/projects")) return route.fulfill({ json: state.options });
+    if (path.endsWith("/teams")) {
+      const team = { project_id: body.project_id, team_id: `team${f.state.teams.length}`, name: body.name ?? "Engineers", description: body.provider ?? "Simulated" };
+      f.state.teams.push(team);
+      return route.fulfill({ json: team });
+    }
+    if (path.endsWith("/triage")) return route.fulfill({ json: { suggestions: state.suggestions } });
+    if (path.endsWith("/dispatch")) {
+      const skipped = (state.skipped ?? []).filter((s: Json) => body.ids.includes(s.id));
+      const queued = body.ids.filter((id: string) => !skipped.some((s: Json) => s.id === id));
+      for (const i of f.state.items) if (queued.includes(i.id)) i.status = "queued";
+      return route.fulfill({ json: { queued, skipped } });
+    }
+    if (req.method() === "GET") {
+      const { repos, items, teams, errors } = f.state;
+      return route.fulfill({ json: { repos, items, teams, errors } });
+    }
+    if (req.method() === "DELETE") {
+      const id = path.split("/")[3];
+      f.state.repos = f.state.repos.filter((r: Json) => r.id !== id);
+      f.state.items = f.state.items.filter((i: Json) => i.repo_id !== id);
+      return route.fulfill({ json: { ok: true } });
+    }
     let m: RegExpMatchArray | null;
     if (path === "/engineering/repos") f.state.repos.push(repo({ id: `r${f.state.repos.length + 1}`, ...body }));
     else if ((m = path.match(/^\/engineering\/repos\/([^/]+)$/))) Object.assign(f.state.repos.find((r: Json) => r.id === m![1]), body);
-    else if ((m = path.match(/^\/engineering\/repos\/([^/]+)\/tasks$/))) f.state.items.push(item({ id: `t${f.state.items.length + 1}`, repo_id: m[1], number: null, url: "", ...body }));
+    else if ((m = path.match(/^\/engineering\/repos\/([^/]+)\/tasks$/))) f.state.items.push(item({ id: `t${f.state.items.length + 1}`, repo_id: m[1], number: null, url: "", source: "manual", status: body.queue === false ? "backlog" : "queued", ...body }));
     else if ((m = path.match(/^\/engineering\/items\/([^/]+)\/(\w+)$/))) {
       const it = f.state.items.find((i: Json) => i.id === m![1]);
       const next: Record<string, string> = { queue: "queued", hold: "held", retry: "queued", publish: "review", merge: "merged" };
       if (m[2] === "edit") Object.assign(it, body);
       else if (m[2] === "revise") Object.assign(it, { status: "queued", feedback: body.feedback });
-      else if (m[2] === "publish") Object.assign(it, { status: "review", pr_number: 77, pr_url: "https://github.com/acme/widgets/pull/77", pr_state: "OPEN" });
+      else if (m[2] === "publish") Object.assign(it, { status: "review", pr_number: it.pr_number ?? 77, pr_state: it.pr_state || "draft", ci: "pending" });
+      else if (m[2] === "ready") it.pr_state = "open";
+      else if (m[2] === "merge" && state.queueMerge) it.detail = "GitHub queued the merge";
+      else if (m[2] === "queue" && it.status === "held" && ["review", "verified"].includes(it.held_from)) Object.assign(it, { status: it.held_from, held_from: "", detail: "Released" });
       else if (next[m[2]]) it.status = next[m[2]];
     }
     await route.fulfill({ json: { ok: true } });
@@ -94,6 +128,7 @@ test("Engineering: a top-level view; connect a repository after checks and a con
   await expect(page.getByTestId("eng-notice")).toContainText("Connected acme/widgets");
   expect(posted(f, "/engineering/repos").map((c) => c.body)).toEqual([{ slug: "acme/widgets", path: "/srv/widgets", base: "trunk" }]);
   await expect(page.getByTestId("eng-repo-r1")).toContainText("/srv/widgets · trunk");
+  await expect(page.getByRole("button", { name: "Remove repository" })).toBeEnabled();
 
   // a failed sync names the reason; the view keeps working
   f.fail.set("POST /engineering/repos/r1/sync", { status: 502, message: "gh: authentication required" });
@@ -137,7 +172,7 @@ test("Engineering backlog: filter, bulk queue the eligible items, describe a tas
   await expect(page.getByTestId("confirm-dialog")).toContainText("1 selected cannot be queued");
   await page.getByTestId("confirm-ok").click();
   await expect(page.getByTestId("eng-notice")).toContainText("Queued 2 items");
-  expect(f.calls.map((c) => c.path).sort()).toEqual(["/engineering/items/a/queue", "/engineering/items/b/queue"]);
+  expect(f.calls).toEqual([{ method: "POST", path: "/engineering/repos/r1/dispatch", body: { ids: ["a", "b"] } }]);
   await expect(page.getByTestId("eng-bulk")).toHaveCount(0);
 
   // a local task from plain words: first line the title, the rest the description
@@ -146,7 +181,7 @@ test("Engineering backlog: filter, bulk queue the eligible items, describe a tas
   await expect(page.getByTestId("eng-task-title")).toHaveValue("Reject non-Boolean feasibility values");
   await page.getByTestId("eng-task-submit").click();
   await expect(page.getByTestId("eng-notice")).toContainText("Added a local task to acme/widgets");
-  expect(posted(f, "/engineering/repos/r1/tasks").map((c) => c.body)).toEqual([{ title: "Reject non-Boolean feasibility values", body: "Strings, null and numbers raise an error." }]);
+  expect(posted(f, "/engineering/repos/r1/tasks").map((c) => c.body)).toEqual([{ title: "Reject non-Boolean feasibility values", body: "Strings, null and numbers raise an error.", queue: false }]);
   await expect(page.getByTestId("eng-item-t5")).toContainText("local");
 
   // triage: priority, a prerequisite and a conflict key
@@ -175,6 +210,7 @@ test("Engineering triage refuses a dependency cycle; bulk priority keeps the ord
 
   await page.getByTestId("eng-select-all").check();
   await page.getByTestId("eng-bulk-priority").selectOption("low");
+  await expect(page.getByTestId("triage-run")).toHaveText("Suggest triage (2)");
   await expect(page.getByTestId("eng-notice")).toContainText("Set low priority on 2 items");
   expect(posted(f, "/engineering/items/a/edit")[0].body).toEqual({ priority: "low", depends_on: ["b"], conflicts: ["k"] });
 });
@@ -189,6 +225,7 @@ test("Engineering teams: choose a Studio team for a repository and open it in th
   await expect(page.getByTestId("eng-attention")).toContainText("acme/widgets has no team");
   await page.getByTestId("eng-nav-teams").click();
   await expect(page.getByTestId("eng-team-save-r1")).toBeDisabled();
+  expect(f.reads).not.toContain("/engineering/projects");
   await page.getByTestId("eng-team-select-r1").selectOption({ label: "Bug squad" });
   await page.getByTestId("eng-team-save-r1").click();
   await expect(page.getByTestId("eng-notice")).toContainText("now works with Bug squad");
@@ -207,7 +244,7 @@ test("Engineering missions and pull requests: evidence, publish and merge after 
     items: [
       item({ id: "v", number: 21, title: "Verified fix", status: "verified", attempt: 1, mission_id: "m-1", commit: "abcdef1234567", branch: "eng/21", evidence: "pytest -q: 14 passed" }),
       item({ id: "x", number: 22, title: "Broken one", status: "failed", attempt: 1, detail: "QA: test_rank failed" }),
-      item({ id: "p", number: 23, title: "In review", status: "review", pr_number: 9, pr_url: "https://github.com/acme/widgets/pull/9", ci: "SUCCESS", approved: true, commit: "1111111", head_sha: "2222222" }),
+      item({ id: "p", number: 23, title: "In review", status: "review", pr_number: 9, pr_state: "open", pr_url: "https://github.com/acme/widgets/pull/9", ci: "passed", approved: true, commit: "1111111", head_sha: "2222222" }),
     ],
   });
   await login(page);
@@ -228,9 +265,7 @@ test("Engineering missions and pull requests: evidence, publish and merge after 
 
   const pr = page.getByTestId("eng-pr-p");
   await expect(pr).toContainText("head changed since verification");
-  await page.getByTestId("eng-merge-p").click();
-  await expect(page.getByTestId("confirm-dialog")).toContainText("the head is not the verified commit");
-  await page.getByTestId("confirm-cancel").click();
+  await expect(page.getByTestId("eng-merge-p")).toHaveCount(0);
   expect(posted(f, "/engineering/items/p/merge")).toEqual([]);
 
   await page.getByTestId("eng-revise-open-p").click();
@@ -255,7 +290,7 @@ test("Engineering automation: a wider policy asks first, limits are checked, pau
   await open(page, "automation");
   const card = page.getByTestId("eng-auto-r1");
   await page.getByTestId("eng-concurrency-r1").fill("0");
-  await expect(card).toContainText("1 to 32");
+  await expect(card).toContainText("1 to 16");
   await expect(page.getByTestId("eng-auto-save-r1")).toBeDisabled();
   await page.getByTestId("eng-concurrency-r1").fill("2");
   await page.getByTestId("eng-mode-r1-automatic").check();
@@ -292,9 +327,187 @@ test("Engineering at a narrow width: the sections scroll in a row and the backlo
   const nav = page.locator(".eng-nav");
   await expect.poll(() => nav.evaluate((n) => getComputedStyle(n).flexDirection)).toBe("row");
   await expect(page.locator(".eng-backlog thead")).toBeHidden();
+  await page.getByTestId("eng-select-all").check();
+  await expect(page.getByTestId("triage-run")).toBeVisible();
   const overflow = await page.locator(".eng-main").evaluate((m) => m.scrollWidth - m.clientWidth);
   expect(overflow).toBeLessThanOrEqual(1);
   await page.getByTestId("eng-nav-analytics").focus();
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("eng-nav-analytics")).toHaveAttribute("aria-current", "page");
+});
+
+test("Engineering AI triage: one repository, at most forty, titles and explicit application", async ({ page }) => {
+  const f = await fake(page, {
+    repos: [repo(), repo({ id: "r2", slug: "acme/tools" })],
+    items: [...Array.from({ length: 41 }, (_, n) => item({ id: `a${n}`, number: n + 1, title: `Task ${n}` })), item({ repo_id: "r2" })],
+    suggestions: [{ id: "a0", priority: "high", depends_on: ["a1"], conflicts: ["schema"], category: "bug", complexity: "small", duplicate_of: "a2", reason: "Regression" }],
+  });
+  await login(page);
+  await open(page, "backlog");
+  await page.getByTestId("eng-select-all").check();
+  await expect(page.getByTestId("eng-backlog")).toContainText("one repository for AI triage");
+  await page.getByTestId("eng-repo-filter").selectOption("r1");
+  await expect(page.getByTestId("eng-backlog")).toContainText("at most 40");
+  await expect(page.getByTestId("triage-run")).toHaveCount(0);
+  await page.getByTestId("eng-select-all").uncheck();
+  await page.getByTestId("eng-item-a0").getByRole("checkbox").check();
+  await page.getByTestId("triage-run").click();
+  expect(f.calls).toEqual([]);
+  await page.getByTestId("confirm-ok").click();
+  await expect(page.getByTestId("triage-list")).toContainText("Depends on: Task 1");
+  await expect(page.getByTestId("triage-duplicate")).toContainText("Task 2");
+  expect(f.calls).toEqual([{ method: "POST", path: "/engineering/repos/r1/triage", body: { ids: ["a0"] } }]);
+  await page.getByTestId("triage-apply").click();
+  await expect(page.getByTestId("eng-item-a0")).toContainText("apart: schema");
+  expect(posted(f, "/engineering/items/a0/edit")[0].body).toEqual({ priority: "high", depends_on: ["a1"], conflicts: ["schema"] });
+});
+
+test("Engineering dispatch groups repositories and reports skips; removal handles cancellation and busy state", async ({ page }) => {
+  const f = await fake(page, { repos: [repo(), repo({ id: "r2", slug: "acme/tools" })],
+    items: [item(), item({ id: "skip", number: 2 }), item({ id: "other", repo_id: "r2" })],
+    skipped: [{ id: "skip", code: "ITEM_BUSY", message: "Already launching" }] });
+  await login(page);
+  await open(page, "backlog");
+  await page.getByTestId("eng-select-all").check();
+  await page.getByTestId("eng-bulk-queue").click();
+  await page.getByTestId("confirm-ok").click();
+  await expect(page.getByTestId("eng-notice")).toContainText("Queued 2 of 3. #2: Already launching");
+  expect(f.calls.map((c) => [c.path, c.body.ids])).toEqual([["/engineering/repos/r1/dispatch", ["i1", "skip"]], ["/engineering/repos/r2/dispatch", ["other"]]]);
+  await page.getByTestId("eng-nav-repos").click();
+  const remove = page.getByTestId("eng-repo-r1").getByRole("button", { name: "Remove repository" });
+  await remove.click();
+  await expect(page.getByTestId("confirm-dialog")).toContainText("local tasks");
+  await page.getByTestId("confirm-cancel").click();
+  expect(f.calls).toHaveLength(2);
+  f.fail.set("DELETE /engineering/repos/r1", { status: 409, message: "GitHub action in progress" });
+  await remove.click();
+  await page.getByTestId("confirm-ok").click();
+  await expect(page.getByTestId("eng-notice")).toContainText("GitHub action in progress");
+  f.fail.clear();
+  await remove.click();
+  await page.getByTestId("confirm-ok").click();
+  await expect(page.getByTestId("eng-repo-r1")).toHaveCount(0);
+  await expect(page.getByTestId("eng-repo-r2")).toBeVisible();
+});
+
+test("Engineering PRs: draft readiness, queued merge, GitHub intent and release before republishing", async ({ page }) => {
+  const f = await fake(page, { repos: [repo()], queueMerge: true, items: [
+    item({ status: "review", pr_number: 4, pr_state: "draft", ci: "passed" }),
+    item({ id: "lock", status: "verified", branch: "fix", intent: "publish" }),
+    item({ id: "held", status: "held", held_from: "verified", branch: "work", pr_number: 7, pr_state: "open", attempt: 3, detail: "Publishing was interrupted" }),
+    item({ id: "conflict", status: "review", pr_state: "conflict", pr_number: 8, ci: "failed" }),
+  ] });
+  await login(page);
+  await open(page, "prs");
+  await expect(page.getByTestId("eng-merge-conflict")).toHaveCount(0);
+  await expect(page.getByTestId("eng-ready-conflict")).toHaveCount(0);
+  await expect(page.getByTestId("eng-pr-conflict")).toContainText("CI failed");
+  await expect(page.getByTestId("eng-merge-i1")).toHaveCount(0);
+  await page.getByTestId("eng-ready-i1").click();
+  await expect(page.getByTestId("confirm-ok")).toHaveText("Mark ready for review");
+  await page.getByTestId("confirm-ok").click();
+  await page.getByTestId("eng-merge-i1").click();
+  await page.getByTestId("confirm-ok").click();
+  await expect(page.getByTestId("eng-pr-i1")).toContainText("GitHub queued the merge");
+  await expect(page.getByTestId("eng-pr-i1")).toContainText("In review");
+  await expect(page.getByTestId("eng-pr-lock")).toContainText("Publish in progress or interrupted");
+  await expect(page.getByTestId("eng-publish-lock")).toHaveCount(0);
+  await expect(page.getByTestId("eng-pr-held")).toContainText("Check GitHub");
+  await expect(page.getByTestId("eng-queue-held")).toHaveText("Release");
+  await page.getByTestId("eng-queue-held").click();
+  await page.getByTestId("confirm-ok").click();
+  await page.getByTestId("eng-publish-held").click();
+  await expect(page.getByTestId("confirm-ok")).toHaveText("Update PR");
+  await page.getByTestId("confirm-ok").click();
+  await expect(page.getByTestId("eng-pr-held")).toContainText("CI pending");
+  expect(f.calls.map((c) => c.path)).toEqual(["/engineering/items/i1/ready", "/engineering/items/i1/merge", "/engineering/items/held/queue", "/engineering/items/held/publish"]);
+});
+
+test("Engineering item actions respect branches, holds, closed PRs and exhausted attempts", async ({ page }) => {
+  await fake(page, { repos: [repo()], items: [
+    item({ status: "closed" }), item({ id: "fail", status: "failed", branch: "fix", attempt: 1 }),
+    item({ id: "stop", status: "held", held_from: "failed", pr_number: 3, pr_state: "closed" }),
+    item({ id: "spent", status: "failed", attempt: 3, branch: "spent" }),
+    item({ id: "missing", status: "verified", attempt: 1 }), item({ id: "run", status: "running", mission_id: "m1" }),
+    item({ id: "review", status: "review", pr_number: 9, pr_state: "open", ci: "unknown" }),
+  ] });
+  await login(page);
+  await open(page, "backlog");
+  await page.getByTestId("eng-filter-status").selectOption("all");
+  for (const action of ["queue-i1", "queue-fail", "retry-stop", "hold-missing", "hold-review"]) await expect(page.getByTestId(`eng-${action}`)).toBeVisible();
+  await page.getByTestId("eng-item-i1").locator(".eng-title").click();
+  await expect(page.getByTestId("eng-triage-i1")).toBeVisible();
+  await page.getByTestId("eng-nav-missions").click();
+  await expect(page.getByTestId("eng-refresh-run")).toBeVisible();
+  await expect(page.getByTestId("eng-mission-spent")).toContainText("Attempt limit reached");
+  for (const action of ["hold-run", "retry-spent", "queue-spent", "publish-missing"]) await expect(page.getByTestId(`eng-${action}`)).toHaveCount(0);
+  await page.getByTestId("eng-nav-prs").click();
+  await expect(page.getByTestId("eng-revise-open-fail")).toBeVisible();
+  for (const action of ["revise-open-spent", "revise-open-stop", "merge-review"]) await expect(page.getByTestId(`eng-${action}`)).toHaveCount(0);
+});
+
+test("Engineering limits and cumulative modes; lazy mission history and partial usage totals", async ({ page }) => {
+  const f = await fake(page, { repos: [repo()], items: [item({ attempt: 2, status: "running", missions: [
+    { attempt: 1, kind: "run", status: "failed", mission_id: "original", run_key: "a", started_at: "2026-01-01T10:00Z", finished_at: "2026-01-01T11:00Z", detail: "QA found a regression" },
+    { attempt: 2, kind: "revision", status: "running", mission_id: "second", run_key: "b", started_at: "2026-01-02T10:00Z", finished_at: "" },
+  ] }), item({ id: "opaque", attempt: 1, status: "failed" })], usage: { r1: {
+    i1: { tokens: 541, tokens_complete: true, cost_usd: 0.0123, complete: true, reasons: [] },
+    opaque: { tokens: null, tokens_complete: false, cost_usd: null, complete: false, reasons: ["CLI reports no counts"] },
+  } } });
+  await login(page);
+  await open(page, "automation");
+  const input = page.getByLabel(/Token limit per issue/);
+  await expect(page.getByTestId("eng-auto-r1")).toContainText("holds the issue if usage cannot be measured");
+  await input.fill("-1");
+  await expect(page.getByTestId("eng-auto-save-r1")).toBeDisabled();
+  await input.fill("2000");
+  await page.getByTestId("eng-mode-r1-automatic").check();
+  await page.getByTestId("eng-auto-save-r1").click();
+  for (const text of ["Refreshes PR status", "updates PRs", "retries failed runs", "current approval"]) await expect(page.getByTestId("confirm-dialog")).toContainText(text);
+  await page.getByTestId("confirm-ok").click();
+  await expect(page.getByTestId("eng-notice")).toContainText("Saved");
+  expect(f.calls[0].body).toEqual({ token_limit: 2000, mode: "automatic" });
+  const reads = () => f.reads.filter((s) => s.endsWith("/usage")).length;
+  expect(reads()).toBe(0);
+  await page.getByTestId("eng-nav-missions").click();
+  await page.getByText("Attempt history (2)").click();
+  const card = page.getByTestId("eng-mission-i1");
+  await expect(card).toContainText("QA found a regression");
+  await expect(card).toContainText("revision · running · second");
+  await expect(card).toContainText("Tokens: 541 · Cost: $0.0123");
+  await expect(page.getByTestId("eng-mission-opaque")).toContainText("Tokens: unknown · Cost: unknown");
+  await expect(page.getByTestId("eng-mission-opaque")).toContainText("CLI reports no counts");
+  f.state.items[0].detail = "Fresh status";
+  await page.getByTestId("eng-reload").click();
+  await expect(card).toContainText("Fresh status");
+  expect(reads()).toBe(1);
+  await page.getByTestId("eng-nav-analytics").click();
+  await expect(page.getByTestId("eng-analytics")).toContainText("$0.0123 (partial)");
+  await expect(page.getByTestId("eng-analytics")).toContainText("541 (partial)");
+  f.state.usage.r1.opaque = { tokens: 9, tokens_complete: true, cost_usd: 0, complete: true, reasons: [] };
+  await page.getByRole("button", { name: "Refresh usage" }).click();
+  await expect(page.getByTestId("eng-analytics")).toContainText("550");
+  await expect(page.getByTestId("eng-analytics")).not.toContainText("partial");
+});
+
+test("Engineering creates and assigns simulated and live Studio teams", async ({ page }) => {
+  const f = await fake(page, { repos: [repo()], options: { projects: [{ project_id: "p", name: "Widgets" }], live_enabled: true, providers: ["local", "other"] } });
+  await login(page);
+  await open(page, "teams");
+  const create = page.getByRole("button", { name: "Create a ready-made team" });
+  await create.click();
+  await expect(page.getByTestId("eng-team-r1")).toContainText("replies are simulated");
+  await page.getByLabel("Team name").fill("Practice");
+  await page.getByRole("button", { name: "Create and use team" }).click();
+  await expect(page.getByTestId("eng-team-select-r1")).toHaveValue("p::team0");
+  expect(f.calls.map((c) => c.body)).toEqual([{ project_id: "p", name: "Practice" }, { project_id: "p", team_id: "team0" }]);
+  await create.click();
+  await page.getByLabel("Team type").selectOption("live");
+  await page.getByLabel("Provider", { exact: true }).selectOption("other");
+  await page.getByLabel("Model", { exact: true }).fill("fast");
+  await page.getByRole("button", { name: "Create and use team" }).click();
+  await expect(page.getByTestId("confirm-dialog")).toContainText("send issue text and code to other");
+  await page.getByTestId("confirm-ok").click();
+  await expect(page.getByTestId("eng-team-select-r1")).toHaveValue("p::team1");
+  expect(f.calls.slice(2).map((c) => c.body)).toEqual([{ project_id: "p", provider: "other", model: "fast" }, { project_id: "p", team_id: "team1" }]);
 });
