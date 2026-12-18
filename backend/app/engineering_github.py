@@ -1,16 +1,20 @@
 """Engineering: the GitHub side of an engineering item (issue in, verified commit out as a pull request, merge).
 
 Everything goes through the server user's own `gh` login (under the rate limiter, `gh_limits`) and the user's Git
-checkout of the repository. Writes are scoped and idempotent:
+checkout of the repository. Reads and writes use targeted REST / GraphQL calls (`gh api`); only `gh pr create`,
+`gh pr ready` and `gh pr merge` are porcelain. Writes are scoped and idempotent:
 
-* Git pushes go only to the checkout's remote whose fetch *and* push URL point at `repo["slug"]` on GitHub, only to
-  the item's own branch, with `--force-with-lease` against the head just read; a branch someone else owns is never
-  overwritten.
+* Git pushes go only to the checkout's remote whose configured *and* effective (after url.insteadOf /
+  pushInsteadOf) fetch and push URLs point at `repo["slug"]` on GitHub, over https / ssh only, and only to the item's
+  own branch, leased on the SHA the item last published (`item["published_sha"]`): a commit someone else pushed to
+  the branch is never overwritten.
 * Each PR carries a hidden marker with the item id. Before any write the adapter reads what GitHub shows (the branch
-  head, every PR of the branch in any state, the merge state) and continues from there instead of replaying; an
-  answer that leaves the outcome unclear and cannot be reconciled fails closed (ApiError GH_UNCERTAIN / ENG_GH_*).
-* `merge` merges only the verified head (`--match-head-commit`) with passing CI and no open change requests, and
-  never bypasses branch protections (no `--admin`).
+  head, every PR of the branch in any state, the draft and merge state) and continues from there instead of
+  replaying; an answer that leaves the outcome unclear and cannot be reconciled fails closed.
+* Status reads page through every check, review and thread (or fail); an unknown state is never green. `merge`
+  merges only the verified head (`--match-head-commit`) with passing CI and no open feedback, in automatic mode only
+  with an approval of that very head, never bypasses branch protections, and reports a merge done only once GitHub
+  shows it MERGED at that head.
 
 See docs/ENGINEERING_GITHUB.md.
 """
@@ -25,36 +29,101 @@ import shutil
 import tempfile
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import quote
 
 from . import gh_limits
 from .errors import ApiError
 
 MARKER = "<!-- waw-engineering-item: {id} -->"
-PER_PAGE = 100
+PER_PAGE = 100  # REST page size
+GQL_PAGE = 100  # GraphQL connection page size
 MAX_PAGES = 1000  # a guard against a runaway loop, not a truncation: exceeding it raises
 MAX_BODY = 60000  # GitHub's limit for a PR body is 65536 characters
 GIT_TIMEOUT = 300
+GIT_PROTOCOLS = "https:ssh"  # transports git may use (GIT_ALLOW_PROTOCOL in the environment takes precedence)
+FILTER_KEYS = {"labels", "exclude_labels"}
 
 _SLUG = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _SHA = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
-_FAILED = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"}
-_PASSED = {"SUCCESS", "NEUTRAL", "SKIPPED"}
+_RUN_FAILED = {"FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"}
+_RUN_PASSED = {"SUCCESS", "NEUTRAL", "SKIPPED"}
+_RUN_WAITING = {"QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED", "PENDING"}
+_STATUS_STATES = {"SUCCESS": "passed", "PENDING": "pending", "EXPECTED": "pending", "FAILURE": "failed", "ERROR": "failed"}
 
-THREADS_QUERY = """
-query EngineeringThreads($owner: String!, $name: String!, $number: Int!) {
+PR_QUERY = """
+query EngineeringPr($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      reviewThreads(first: 100) {
-        nodes { isResolved isOutdated path line comments(first: 20) { nodes { author { login } body } } }
+      number url state isDraft title body headRefName baseRefName headRefOid isCrossRepository
+      mergeable mergeStateStatus reviewDecision
+      autoMergeRequest { enabledAt }
+      mergeQueueEntry { state }
+      commits(last: 1) { nodes { commit { oid committedDate } } }
+    }
+  }
+}
+"""
+
+REVIEWS_QUERY = """
+query EngineeringReviews($owner: String!, $name: String!, $number: Int!, $n: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      conn: latestOpinionatedReviews(first: $n, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { author { login } state body submittedAt commit { oid } }
       }
     }
   }
 }
 """
 
-PR_FIELDS = ("number,url,state,isDraft,title,body,headRefName,baseRefName,headRefOid,isCrossRepository,mergeable,"
-             "mergeStateStatus,reviewDecision,latestReviews,statusCheckRollup,comments,commits,autoMergeRequest")
-LIST_FIELDS = "number,url,state,isDraft,title,body,headRefName,baseRefName,headRefOid,isCrossRepository"
+THREADS_QUERY = """
+query EngineeringThreads($owner: String!, $name: String!, $number: Int!, $n: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      conn: reviewThreads(first: $n, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { isResolved isOutdated path line comments(first: 50) { totalCount nodes { author { login } body } } }
+      }
+    }
+  }
+}
+"""
+
+COMMENTS_QUERY = """
+query EngineeringComments($owner: String!, $name: String!, $number: Int!, $n: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      conn: comments(first: $n, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { author { login } body createdAt }
+      }
+    }
+  }
+}
+"""
+
+CHECKS_QUERY = """
+query EngineeringChecks($owner: String!, $name: String!, $oid: GitObjectID!, $n: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    object(oid: $oid) {
+      ... on Commit {
+        statusCheckRollup {
+          state
+          conn: contexts(first: $n, after: $after) {
+            pageInfo { hasNextPage endCursor }
+            nodes {
+              __typename
+              ... on CheckRun { name status conclusion detailsUrl }
+              ... on StatusContext { context state targetUrl }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+"""
 
 
 class EngineeringGitHubError(ApiError):
@@ -81,7 +150,7 @@ def _item(item: dict[str, Any], *, commit: bool = True) -> dict[str, Any]:
     if item.get("id") in (None, ""):
         raise EngineeringGitHubError("ENG_GH_INPUT", "the item has no id", status=400)
     branch = str(item.get("branch") or "")
-    if not branch or branch.startswith("-") or not re.match(r"^[A-Za-z0-9._/-]+$", branch):
+    if not branch or branch.startswith("-") or not re.match(r"^[A-Za-z0-9._/-]+$", branch) or ".." in branch:
         raise EngineeringGitHubError("ENG_GH_INPUT", f"branch name {branch!r} is not allowed", status=400)
     out = {**item, "id": str(item["id"]), "branch": branch}
     for k in ("commit", "base_sha"):
@@ -89,6 +158,10 @@ def _item(item: dict[str, Any], *, commit: bool = True) -> dict[str, Any]:
         if commit and not _SHA.match(v):
             raise EngineeringGitHubError("ENG_GH_INPUT", f"item {k} must be a full commit SHA", status=400)
         out[k] = v
+    prior = str(item.get("published_sha") or "").lower()
+    if prior and not _SHA.match(prior):
+        raise EngineeringGitHubError("ENG_GH_INPUT", "item published_sha must be a full commit SHA", status=400)
+    out["published_sha"] = prior or None
     n = item.get("pr_number")
     out["pr_number"] = int(n) if n not in (None, "") else None
     return out
@@ -102,7 +175,8 @@ def marker(item_id: str) -> str:
 
 async def _git(cwd: str, *args: str, check: bool = True, env: dict[str, str] | None = None,
                timeout: float = GIT_TIMEOUT) -> tuple[int, str, str]:
-    e = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C", **(env or {})}
+    e = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C",
+         "GIT_ALLOW_PROTOCOL": os.environ.get("GIT_ALLOW_PROTOCOL") or GIT_PROTOCOLS, **(env or {})}
     p = await asyncio.create_subprocess_exec("git", *args, cwd=cwd, env=e, stdin=asyncio.subprocess.DEVNULL,
                                              stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     try:
@@ -117,8 +191,10 @@ async def _git(cwd: str, *args: str, check: bool = True, env: dict[str, str] | N
     return rc, o, er
 
 
-async def _gh(args: list[str], *, mutation: bool = False, reconcile: Callable[[], Any] | None = None) -> str:
-    res = await gh_limits.run_gh_async(args, timeout=120, mutation=mutation, reconcile=reconcile, dedupe=not mutation)
+async def _gh(args: list[str], *, mutation: bool = False, idempotent: bool | None = None,
+              reconcile: Callable[[], Any] | None = None) -> str:
+    res = await gh_limits.run_gh_async(args, timeout=120, mutation=mutation, idempotent=idempotent, reconcile=reconcile,
+                                       dedupe=not mutation)
     gh_limits.raise_for(res, f"gh {' '.join(args[:2])}")
     return res.out
 
@@ -127,19 +203,55 @@ async def _api(path: str) -> Any:
     return json.loads(await _gh(["api", path]) or "null")
 
 
+async def _graphql(query: str, **variables: Any) -> dict[str, Any]:
+    args = ["api", "graphql", "-f", f"query={query}"]
+    for k, v in variables.items():
+        if v is not None:
+            args += ["-F" if isinstance(v, int) else "-f", f"{k}={v}"]
+    data = json.loads(await _gh(args) or "{}")
+    if data.get("errors"):  # (partial answers are not good enough to decide on)
+        raise EngineeringGitHubError("ENG_GH_ANSWER", "; ".join(str(e.get("message")) for e in data["errors"])[:300], status=502)
+    return data.get("data") or {}
+
+
+async def _connection(query: str, pick: Callable[[dict[str, Any]], dict[str, Any] | None], **variables: Any) -> list[dict[str, Any]]:
+    """Every node of a GraphQL connection, page by page; a missing connection or cursor fails."""
+    out: list[dict[str, Any]] = []
+    after = None
+    for _ in range(MAX_PAGES):
+        conn = pick(await _graphql(query, **variables, n=GQL_PAGE, after=after))
+        if conn is None:
+            return out
+        out += [n for n in conn.get("nodes") or [] if n is not None]
+        info = conn.get("pageInfo") or {}
+        if not info.get("hasNextPage"):
+            return out
+        after = info.get("endCursor")
+        if not after:
+            raise EngineeringGitHubError("ENG_GH_ANSWER", "GitHub returned a page without a cursor", status=502)
+    raise EngineeringGitHubError("ENG_GH_TOO_MANY", "a pull request connection has too many entries", status=502)
+
+
 def _url_slug(url: str, host: str) -> str | None:
-    """owner/name of a GitHub remote URL on `host` (https, ssh, scp-like), else None."""
+    """owner/name of a GitHub remote URL on `host` over https or ssh (also scp-like), else None."""
     u = url.strip()
-    m = (re.match(r"^(?:https?|ssh|git)://(?:[^@/]+@)?([^/:]+)(?::\d+)?/(.+?)/?$", u)
-         or re.match(r"^(?:[^@/]+@)?([^/:]+):(?!/)(.+?)/?$", u))
+    m = (re.match(r"^(?:https|ssh)://(?:[^@/]+@)?([^/:]+)(?::\d+)?/(.+?)/?$", u)
+         or re.match(r"^(?:[^@/:]+@)?([^/:]+):(?!/)(.+?)/?$", u))
     if not m or m[1].lower() != host:
         return None
     path = m[2][:-4] if m[2].endswith(".git") else m[2]
     return path.lower() if _SLUG.match(path) else None
 
 
+def _effective_ok(url: str, r: dict[str, Any]) -> bool:
+    """Whether git really talks to the repository: the URL after insteadOf / pushInsteadOf rewrites. (Tests replace
+    this to accept their local stand-in.)"""
+    return _url_slug(url, r["host"]) == r["slug"].lower()
+
+
 async def scoped_remote(repo: dict[str, Any]) -> str:
-    """The checkout's remote for repo["slug"]: its configured fetch and push URLs must all point at it."""
+    """The checkout's remote for repo["slug"]: its configured URLs and the effective fetch / push URLs git uses after
+    URL rewrites must all point at it."""
     r = _repo(repo)
     _, out, _ = await _git(r["path"], "remote")
     hits = []
@@ -147,10 +259,16 @@ async def scoped_remote(repo: dict[str, Any]) -> str:
         _, urls, _ = await _git(r["path"], "config", "--get-all", f"remote.{name}.url", check=False)
         _, push, _ = await _git(r["path"], "config", "--get-all", f"remote.{name}.pushurl", check=False)
         listed = [u.strip() for u in (urls + "\n" + push).split("\n") if u.strip()]
-        if listed and all(_url_slug(u, r["host"]) == r["slug"].lower() for u in listed):
+        if not listed or not all(_url_slug(u, r["host"]) == r["slug"].lower() for u in listed):
+            continue
+        rc1, fetch, _ = await _git(r["path"], "remote", "get-url", name, check=False)
+        rc2, pushes, _ = await _git(r["path"], "remote", "get-url", "--push", "--all", name, check=False)
+        effective = [u.strip() for u in (fetch + "\n" + pushes).split("\n") if u.strip()]
+        if rc1 == 0 and rc2 == 0 and effective and all(_effective_ok(u, r) for u in effective):
             hits.append(name)
     if not hits:
-        raise EngineeringGitHubError("ENG_GH_REMOTE", f"no remote of {r['path']} points at {r['host']}/{r['slug']}")
+        raise EngineeringGitHubError("ENG_GH_REMOTE", f"no remote of {r['path']} points at {r['host']}/{r['slug']} "
+                                     "(configured and after URL rewrites)")
     return "origin" if "origin" in hits else hits[0]
 
 
@@ -199,6 +317,10 @@ async def _pages(path: str) -> list[dict[str, Any]]:
     raise EngineeringGitHubError("ENG_GH_TOO_MANY", f"{path} has more than {MAX_PAGES * PER_PAGE} entries", status=502)
 
 
+def _labels(i: dict[str, Any]) -> list[str]:
+    return [lb["name"] if isinstance(lb, dict) else str(lb) for lb in i.get("labels") or []]
+
+
 async def sync_issues(repo: dict[str, Any]) -> list[dict[str, Any]]:
     """All open issues of the repository (not pull requests), oldest first, comments appended to the body."""
     r = _repo(repo)
@@ -213,39 +335,90 @@ async def sync_issues(repo: dict[str, Any]) -> list[dict[str, Any]]:
         if i.get("comments"):
             comments = await _pages(f"repos/{r['slug']}/issues/{n}/comments")
             body = "\n\n---\n\n".join([body, *(_format_comment(c) for c in comments)]).strip()
-        out.append({"number": n, "title": i.get("title") or "", "body": body,
-                    "labels": [lb["name"] if isinstance(lb, dict) else str(lb) for lb in i.get("labels") or []],
+        out.append({"number": n, "title": i.get("title") or "", "body": body, "labels": _labels(i),
                     "url": i.get("html_url") or f"https://{r['host']}/{r['slug']}/issues/{n}"})
     return out
 
 
+def _filters(repo: dict[str, Any]) -> dict[str, set[str]]:
+    f = repo.get("filters") or {}
+    unknown = set(f) - FILTER_KEYS
+    if unknown:  # (a filter this adapter does not apply must not be ignored silently)
+        raise EngineeringGitHubError("ENG_GH_INPUT", f"unknown issue filters: {', '.join(sorted(unknown))}", status=400)
+    return {k: {str(x).lower() for x in f.get(k) or []} for k in FILTER_KEYS}
+
+
+async def eligible(repo: dict[str, Any], item: dict[str, Any]) -> bool:
+    """Whether an autonomous run may start on the item's issue now: it still exists in this repository (not
+    transferred or deleted), is open, is an issue (not a PR), is not locked, and passes repo["filters"]
+    (labels: all required; exclude_labels: none present)."""
+    r = _repo(repo)
+    filters = _filters(r)
+    n = item.get("number")
+    if not isinstance(n, int) or isinstance(n, bool) or n <= 0:
+        return False
+    res = await gh_limits.run_gh_async(["api", f"repos/{r['slug']}/issues/{n}"], timeout=60, dedupe=True)
+    if res.rc != 0:
+        if res.status in (404, 410) or re.search(r"HTTP 4(04|10)", res.err or ""):
+            return False
+        gh_limits.raise_for(res, "gh api issue")
+    i = json.loads(res.out or "{}")
+    if not isinstance(i, dict) or i.get("number") != n:
+        return False
+    if not str(i.get("repository_url") or "").lower().endswith(f"/repos/{r['slug'].lower()}"):
+        return False  # (a transferred issue answers through a redirect from its new repository)
+    if item.get("url") and str(item["url"]).rstrip("/").lower() != str(i.get("html_url") or "").rstrip("/").lower():
+        return False
+    if i.get("state") != "open" or i.get("pull_request") is not None or i.get("locked"):
+        return False
+    labels = {x.lower() for x in _labels(i)}
+    return filters["labels"] <= labels and not (filters["exclude_labels"] & labels)
+
+
 # ---------------------------------------------------------------------- PR lookup
 
+def _rest_pr(p: dict[str, Any], slug: str) -> dict[str, Any]:
+    head, base = p.get("head") or {}, p.get("base") or {}
+    return {"number": int(p["number"]), "url": p.get("html_url") or "",
+            "state": "MERGED" if p.get("merged_at") or p.get("merged") else str(p.get("state") or "").upper(),
+            "isDraft": bool(p.get("draft")), "title": p.get("title") or "", "body": p.get("body") or "",
+            "headRefName": head.get("ref") or "", "baseRefName": base.get("ref") or "", "headRefOid": head.get("sha") or "",
+            "isCrossRepository": str(((head.get("repo") or {}).get("full_name")) or "").lower() != slug.lower()}
+
+
 def _ours(pr: dict[str, Any], it: dict[str, Any]) -> bool:
-    return marker(it["id"]) in (pr.get("body") or "") and not pr.get("isCrossRepository")
+    return marker(it["id"]) in (pr.get("body") or "") and not pr.get("isCrossRepository") and pr.get("headRefName") == it["branch"]
 
 
-def _list_sync(r: dict[str, Any], branch: str) -> list[dict[str, Any]]:
-    res = gh_limits.run_gh(["pr", "list", "--repo", r["slug"], "--head", branch, "--state", "all", "--limit", "100",
-                            "--json", LIST_FIELDS], timeout=120)
-    gh_limits.raise_for(res, "gh pr list")
-    return json.loads(res.out or "[]")
+def _pulls_path(r: dict[str, Any], branch: str) -> str:
+    return f"repos/{r['slug']}/pulls?state=all&head={quote(r['slug'].split('/')[0] + ':' + branch, safe=':/')}"
 
 
-async def _view(r: dict[str, Any], number: int, fields: str = PR_FIELDS) -> dict[str, Any]:
-    return json.loads(await _gh(["pr", "view", str(number), "--repo", r["slug"], "--json", fields]))
+def _list_sync(r: dict[str, Any], it: dict[str, Any]) -> list[dict[str, Any]] | None:
+    """(for reconciling, in the limiter's thread) this item's PRs, or None when one page cannot tell"""
+    res = gh_limits.run_gh(["api", f"{_pulls_path(r, it['branch'])}&per_page=100"], timeout=60)
+    if res.rc != 0:
+        return None
+    rows = json.loads(res.out or "[]")
+    if not isinstance(rows, list) or len(rows) >= 100:
+        return None
+    return [p for p in (_rest_pr(x, r["slug"]) for x in rows) if _ours(p, it)]
+
+
+async def _rest_view(r: dict[str, Any], number: int) -> dict[str, Any]:
+    return _rest_pr(await _api(f"repos/{r['slug']}/pulls/{int(number)}"), r["slug"])
 
 
 async def _find(r: dict[str, Any], it: dict[str, Any]) -> list[dict[str, Any]]:
-    """This item's PRs (marker, same repository, its branch), newest first; a given pr_number must be one of them."""
+    """This item's PRs (marker, same repository, its branch) in every state, newest first; a given pr_number must be
+    one of them."""
     if it["pr_number"]:
-        pr = await _view(r, it["pr_number"], LIST_FIELDS)
-        if not _ours(pr, it) or pr.get("headRefName") != it["branch"]:
+        pr = await _rest_view(r, it["pr_number"])
+        if not _ours(pr, it):
             raise EngineeringGitHubError("ENG_GH_NOT_OURS", f"PR #{it['pr_number']} is not this item's pull request")
         return [pr]
-    prs = await asyncio.to_thread(_list_sync, r, it["branch"])
-    return sorted([p for p in prs if _ours(p, it) and p.get("headRefName") == it["branch"]],
-                  key=lambda p: -int(p["number"]))
+    rows = await _pages(_pulls_path(r, it["branch"]))
+    return sorted([p for p in (_rest_pr(x, r["slug"]) for x in rows) if _ours(p, it)], key=lambda p: -p["number"])
 
 
 def _pick(prs: list[dict[str, Any]], it: dict[str, Any]) -> dict[str, Any] | None:
@@ -263,6 +436,25 @@ async def _require_pr(r: dict[str, Any], it: dict[str, Any]) -> dict[str, Any]:
     if pr is None:
         raise EngineeringGitHubError("ENG_GH_NO_PR", f"item {it['id']} has no pull request on {r['slug']}", status=404)
     return pr
+
+
+def _rest_state_sync(r: dict[str, Any], number: int, ok: Callable[[dict[str, Any]], Any]) -> str | None:
+    """(for reconciling) "done" when GitHub shows the PR in the wanted state, else None (→ GH_UNCERTAIN)"""
+    res = gh_limits.run_gh(["api", f"repos/{r['slug']}/pulls/{int(number)}"], timeout=60)
+    if res.rc != 0:
+        return None
+    try:
+        return "done" if ok(_rest_pr(json.loads(res.out), r["slug"])) else None
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+async def _set_draft(r: dict[str, Any], number: int, draft: bool) -> None:
+    def done(p: dict[str, Any]) -> bool:
+        return p["state"] == "OPEN" and p["isDraft"] == draft
+
+    await _gh(["pr", "ready", str(number), "--repo", r["slug"], *(["--undo"] if draft else [])], mutation=True,
+              reconcile=lambda: _rest_state_sync(r, number, done))
 
 
 # ---------------------------------------------------------------------- publish
@@ -284,31 +476,33 @@ def _body(r: dict[str, Any], it: dict[str, Any]) -> str:
     return text + tail
 
 
-async def _push(r: dict[str, Any], remote: str, it: dict[str, Any], owned: bool) -> bool:
-    """Put the verified commit on the item branch; True if the remote branch moved. Fail closed: an unclear push is
-    accepted only when the branch is seen at the commit afterwards."""
+async def _push(r: dict[str, Any], remote: str, it: dict[str, Any]) -> None:
+    """Put the verified commit on the item branch, leased on the SHA the item published before (none: the branch must
+    not exist). Anything else on the branch is someone's work: refuse. An unclear push counts only when the branch
+    is seen at the commit afterwards."""
+    prior = it["published_sha"]
     head = await _remote_head(r, remote, it["branch"])
     if head == it["commit"]:
-        return False
-    if head and not owned:
-        await _git(r["path"], "fetch", "--no-tags", "--no-write-fetch-head", remote, f"refs/heads/{it['branch']}", check=False)
-        if not await _is_ancestor(r["path"], head, it["commit"]):
-            raise EngineeringGitHubError("ENG_GH_BRANCH_TAKEN", f"branch {it['branch']} on {r['slug']} has other work "
-                                         f"({head[:12]}) and no PR of this item; not overwriting it")
-    rc, _, err = await _git(r["path"], "push", "--porcelain", f"--force-with-lease=refs/heads/{it['branch']}:{head or ''}",
+        return
+    if head != prior:
+        if prior is None:
+            raise EngineeringGitHubError("ENG_GH_BRANCH_TAKEN", f"branch {it['branch']} on {r['slug']} already holds "
+                                         f"{head[:12]}, which this item did not publish; not overwriting it",
+                                         {"remote_head": head})
+        raise EngineeringGitHubError("ENG_GH_BRANCH_MOVED", f"branch {it['branch']} on {r['slug']} is at "
+                                     f"{(head or 'nothing')[:12]}, not the item's published {prior[:12]}: someone "
+                                     "changed it; take their commits into the item first", {"remote_head": head,
+                                                                                             "published_sha": prior})
+    rc, _, err = await _git(r["path"], "push", "--porcelain", f"--force-with-lease=refs/heads/{it['branch']}:{prior or ''}",
                             remote, f"{it['commit']}:refs/heads/{it['branch']}", check=False)
-    if rc != 0:
-        if await _remote_head(r, remote, it["branch"]) == it["commit"]:
-            return True
-        raise EngineeringGitHubError("ENG_GH_PUSH", f"pushing {it['branch']} failed: {err.strip()[-300:]}", status=502)
-    if await _remote_head(r, remote, it["branch"]) != it["commit"]:
-        raise EngineeringGitHubError("ENG_GH_PUSH", f"{it['branch']} is not at {it['commit'][:12]} after the push", status=502)
-    return True
+    after = await _remote_head(r, remote, it["branch"])
+    if after != it["commit"]:
+        raise EngineeringGitHubError("ENG_GH_PUSH", f"pushing {it['branch']} failed: {err.strip()[-300:] or after}", status=502)
 
 
 async def _create(r: dict[str, Any], it: dict[str, Any], body: str) -> dict[str, Any]:
     def reconcile() -> str | None:
-        hits = [p for p in _list_sync(r, it["branch"]) if _ours(p, it) and p.get("state") == "OPEN"]
+        hits = [p for p in _list_sync(r, it) or [] if p["state"] == "OPEN" and p["headRefOid"] == it["commit"]]
         return hits[0]["url"] if len(hits) == 1 else None
 
     out = await _gh(["pr", "create", "--repo", r["slug"], "--draft", "--base", r["base"], "--head", it["branch"],
@@ -321,94 +515,109 @@ async def _create(r: dict[str, Any], it: dict[str, Any], body: str) -> dict[str,
 
 
 async def publish(repo: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
-    """Create the item's draft PR from its verified commit, or bring the existing one to it (a revision: new head,
-    title, body; back to draft). Safe to call again after any interruption."""
+    """Create the item's draft PR from its verified commit, or bring the existing one to it. A revision (a commit
+    other than item["published_sha"]) also takes the PR back to draft, checked on every call, so an interrupted
+    revision is completed by calling again with the same item. Persist the returned published_sha only after this
+    returns.
+
+    -> {pr_number, pr_url, published_sha}"""
     r, it = _repo(repo), _item(item)
     await _verify_commit(r, it)
     remote = await scoped_remote(r)
     pr = _pick(await _find(r, it), it)
+    done = None
     if pr and pr["state"] == "MERGED":
-        if pr.get("headRefOid") == it["commit"]:
-            return {"pr_number": int(pr["number"]), "pr_url": pr["url"]}
-        raise EngineeringGitHubError("ENG_GH_MERGED", f"PR #{pr['number']} was already merged at {str(pr.get('headRefOid'))[:12]}")
-    if pr and pr["state"] == "CLOSED":
+        if pr["headRefOid"] != it["commit"]:
+            raise EngineeringGitHubError("ENG_GH_MERGED", f"PR #{pr['number']} was already merged at {pr['headRefOid'][:12]}")
+        done = pr
+    elif pr and pr["state"] == "CLOSED":
         raise EngineeringGitHubError("ENG_GH_CLOSED", f"PR #{pr['number']} of this item was closed on GitHub; reopen it "
                                      "there or close the item")
-    moved = await _push(r, remote, it, owned=pr is not None)
-    body = _body(r, it)
-    if pr is None:
-        made = await _create(r, it, body)
-        return {"pr_number": made["number"], "pr_url": made["url"]}
-    n = str(pr["number"])
-    title = str(it.get("title") or it["branch"])[:250]
-    edit = []
-    if pr.get("title") != title:
-        edit += ["--title", title]
-    if (pr.get("body") or "").strip() != body.strip():
-        edit += ["--body", body]
-    if pr.get("baseRefName") != r["base"]:
-        edit += ["--base", r["base"]]
-    if edit:
-        await _gh(["pr", "edit", n, "--repo", r["slug"], *edit], mutation=True)
-    if moved and not pr.get("isDraft"):
-        await _gh(["pr", "ready", n, "--repo", r["slug"], "--undo"], mutation=True,
-                  reconcile=lambda: _state_sync(r, n, lambda v: v.get("isDraft")))
-    return {"pr_number": int(pr["number"]), "pr_url": pr["url"]}
-
-
-def _state_sync(r: dict[str, Any], number: str, ok: Callable[[dict[str, Any]], Any]) -> str | None:
-    res = gh_limits.run_gh(["pr", "view", number, "--repo", r["slug"], "--json", "state,isDraft,mergedAt"], timeout=60)
-    if res.rc != 0:
-        return None
-    v = json.loads(res.out or "{}")
-    return "done" if ok(v) else None
+    if done is None:
+        await _push(r, remote, it)
+        body = _body(r, it)
+        if pr is None:
+            made = await _create(r, it, body)
+            return {"pr_number": made["number"], "pr_url": made["url"], "published_sha": it["commit"]}
+        title = str(it.get("title") or it["branch"])[:250]
+        fields = []
+        if pr["title"] != title:
+            fields += ["-f", f"title={title}"]
+        if pr["body"].strip() != body.strip():
+            fields += ["-f", f"body={body}"]
+        if pr["baseRefName"] != r["base"]:
+            fields += ["-f", f"base={r['base']}"]
+        if fields:  # (REST: `gh pr edit` in gh 2.46 queries the retired Projects (classic) fields)
+            await _gh(["api", "-X", "PATCH", f"repos/{r['slug']}/pulls/{pr['number']}", *fields], mutation=True, idempotent=True)
+        if it["published_sha"] and it["published_sha"] != it["commit"]:
+            current = await _rest_view(r, pr["number"])
+            if current["state"] == "OPEN" and not current["isDraft"]:
+                await _set_draft(r, pr["number"], True)
+    return {"pr_number": pr["number"], "pr_url": pr["url"], "published_sha": it["commit"]}
 
 
 # ---------------------------------------------------------------------- status
 
-def _ci(rollup: list[dict[str, Any]]) -> str:
-    if not rollup:
+def _check_state(c: dict[str, Any]) -> str:
+    kind = c.get("__typename")
+    if kind == "StatusContext":
+        return _STATUS_STATES.get(str(c.get("state") or "").upper(), "unknown")
+    if kind == "CheckRun":
+        status = str(c.get("status") or "").upper()
+        if status in _RUN_WAITING:
+            return "pending"
+        if status != "COMPLETED":
+            return "unknown"
+        conclusion = str(c.get("conclusion") or "").upper()
+        return "failed" if conclusion in _RUN_FAILED else "passed" if conclusion in _RUN_PASSED else "unknown"
+    return "unknown"
+
+
+def _ci(contexts: list[dict[str, Any]], rollup: str | None) -> str:
+    """failed > pending > unknown > passed over every check of the head; GitHub's own rollup must agree on green."""
+    if not contexts:
         return "unknown"
-    states = []
-    for c in rollup:
-        if c.get("__typename") == "StatusContext" or "context" in c:
-            s = str(c.get("state") or "").upper()
-            states.append("pending" if s in ("PENDING", "EXPECTED", "") else "failed" if s in _FAILED else "passed")
-        elif str(c.get("status") or "").upper() != "COMPLETED":
-            states.append("pending")
-        else:
-            states.append("failed" if str(c.get("conclusion") or "").upper() in _FAILED else
-                          "passed" if str(c.get("conclusion") or "").upper() in _PASSED else "pending")
-    return "failed" if "failed" in states else "pending" if "pending" in states else "passed"
+    states = {_check_state(c) for c in contexts}
+    for s in ("failed", "pending", "unknown"):
+        if s in states:
+            return s
+    if str(rollup or "").upper() != "SUCCESS":
+        return {"FAILURE": "failed", "ERROR": "failed", "PENDING": "pending", "EXPECTED": "pending"}.get(
+            str(rollup or "").upper(), "unknown")
+    return "passed"
 
 
-def _feedback(pr: dict[str, Any], threads: list[dict[str, Any]], it: dict[str, Any]) -> str:
+def _feedback(d: dict[str, Any], it: dict[str, Any]) -> str:
+    pr = d["pr"]
     out: list[str] = []
-    for rv in pr.get("latestReviews") or []:
+    for rv in d["reviews"]:
         if rv.get("state") == "CHANGES_REQUESTED":
             who = (rv.get("author") or {}).get("login") or "reviewer"
             out.append(f"Changes requested by @{who}:\n{(rv.get('body') or '(no summary)').strip()}")
-    for t in threads:
+    for t in d["threads"]:
         if t.get("isResolved") or t.get("isOutdated"):
             continue
-        cs = ((t.get("comments") or {}).get("nodes")) or []
-        text = "\n".join(f"@{(c.get('author') or {}).get('login') or 'reviewer'}: {(c.get('body') or '').strip()}" for c in cs)
-        out.append(f"Unresolved review thread on {t.get('path') or '?'}:{t.get('line') or '?'}:\n{text}")
-    commits = pr.get("commits") or []
-    since = str((commits[-1] if commits else {}).get("committedDate") or "")
-    for c in pr.get("comments") or []:
+        cs = t.get("comments") or {}
+        nodes = cs.get("nodes") or []
+        text = "\n".join(f"@{(c.get('author') or {}).get('login') or 'reviewer'}: {(c.get('body') or '').strip()}" for c in nodes)
+        more = (cs.get("totalCount") or 0) - len(nodes)
+        out.append(f"Unresolved review thread on {t.get('path') or '?'}:{t.get('line') or '?'}:\n{text}"
+                   + (f"\n(+{more} more replies on GitHub)" if more > 0 else ""))
+    commits = ((pr.get("commits") or {}).get("nodes")) or []
+    since = str((((commits[-1] if commits else {}) or {}).get("commit") or {}).get("committedDate") or "")
+    for c in d["comments"]:
         login = (c.get("author") or {}).get("login") or ""
         body = (c.get("body") or "").strip()
         if not body or login.endswith("[bot]") or login.endswith("-bot") or marker(it["id"]) in body:
             continue
         if str(c.get("createdAt") or "") > since:
             out.append(f"Comment by @{login}:\n{body}")
-    for c in pr.get("statusCheckRollup") or []:
-        name = c.get("name") or c.get("context") or "check"
-        bad = str(c.get("conclusion") or c.get("state") or "").upper()
-        if bad in _FAILED:
+    for c in d["checks"]:
+        if _check_state(c) == "failed":
+            name = c.get("name") or c.get("context") or "check"
             link = c.get("detailsUrl") or c.get("targetUrl") or ""
-            out.append(f"Check {name} {bad.lower()}{f': {link}' if link else ''}")
+            bad = str(c.get("conclusion") or c.get("state") or "").lower()
+            out.append(f"Check {name} {bad}{f': {link}' if link else ''}")
     if pr.get("mergeable") == "CONFLICTING":
         out.append("The branch conflicts with the base branch: rebase it onto the base and verify again.")
     elif pr.get("mergeStateStatus") == "BEHIND":
@@ -416,51 +625,90 @@ def _feedback(pr: dict[str, Any], threads: list[dict[str, Any]], it: dict[str, A
     return "\n\n".join(out)
 
 
-async def _threads(r: dict[str, Any], number: int) -> list[dict[str, Any]]:
+def _approved(d: dict[str, Any]) -> bool:
+    """An approval of the current head by someone, and no change request standing (GitHub's aggregate decision
+    alone may be stale: it can count an approval of an earlier commit)."""
+    head = d["pr"].get("headRefOid") or ""
+    reviews = d["reviews"]
+    if d["pr"].get("reviewDecision") in ("CHANGES_REQUESTED", "REVIEW_REQUIRED"):
+        return False
+    if any(rv.get("state") == "CHANGES_REQUESTED" for rv in reviews):
+        return False
+    return bool(head) and any(rv.get("state") == "APPROVED" and ((rv.get("commit") or {}).get("oid")) == head for rv in reviews)
+
+
+async def _detail(r: dict[str, Any], number: int) -> dict[str, Any]:
     owner, name = r["slug"].split("/")
-    data = json.loads(await _gh(["api", "graphql", "-f", f"query={THREADS_QUERY}", "-f", f"owner={owner}",
-                                 "-f", f"name={name}", "-F", f"number={number}"]))
-    pr = (((data.get("data") or {}).get("repository") or {}).get("pullRequest")) or {}
-    return ((pr.get("reviewThreads") or {}).get("nodes")) or []
+    v = {"owner": owner, "name": name, "number": int(number)}
+    pr = ((await _graphql(PR_QUERY, **v)).get("repository") or {}).get("pullRequest")
+    if not pr:
+        raise EngineeringGitHubError("ENG_GH_NO_PR", f"PR #{number} is not on {r['slug']}", status=404)
+
+    def conn(d: dict[str, Any]) -> dict[str, Any] | None:
+        c = (((d.get("repository") or {}).get("pullRequest")) or {}).get("conn")
+        if c is None:
+            raise EngineeringGitHubError("ENG_GH_ANSWER", f"GitHub answered PR #{number} without the requested list", status=502)
+        return c
+
+    out: dict[str, Any] = {"pr": pr, "reviews": await _connection(REVIEWS_QUERY, conn, **v), "threads": [], "comments": [],
+                           "checks": [], "rollup": None}
+    if pr.get("state") == "OPEN":
+        out["threads"] = await _connection(THREADS_QUERY, conn, **v)
+        out["comments"] = await _connection(COMMENTS_QUERY, conn, **v)
+    if pr.get("headRefOid"):
+        rollup: dict[str, Any] = {}
+
+        def checks(d: dict[str, Any]) -> dict[str, Any] | None:
+            roll = (((d.get("repository") or {}).get("object")) or {}).get("statusCheckRollup")
+            if not roll:
+                return None
+            rollup["state"] = roll.get("state")
+            return roll.get("conn") or {"nodes": []}
+
+        out["checks"] = await _connection(CHECKS_QUERY, checks, owner=owner, name=name, oid=pr["headRefOid"])
+        out["rollup"] = rollup.get("state")
+    return out
 
 
 async def _status(r: dict[str, Any], it: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     found = await _require_pr(r, it)
-    pr = await _view(r, int(found["number"]))
-    threads = await _threads(r, int(pr["number"])) if pr.get("state") == "OPEN" else []
-    state = {"MERGED": "merged", "CLOSED": "closed"}.get(pr.get("state") or "")
+    d = await _detail(r, found["number"])
+    pr = d["pr"]
+    state = {"MERGED": "merged", "CLOSED": "closed", "OPEN": None}.get(str(pr.get("state") or ""), "unknown")
+    if state == "unknown":
+        raise EngineeringGitHubError("ENG_GH_ANSWER", f"PR #{pr.get('number')} is in state {pr.get('state')!r}", status=502)
     if state is None:
         state = "conflict" if pr.get("mergeable") == "CONFLICTING" else "draft" if pr.get("isDraft") else "open"
-    return {"pr_state": state, "ci": _ci(pr.get("statusCheckRollup") or []),
-            "feedback": _feedback(pr, threads, it) if pr.get("state") == "OPEN" else "",
-            "head_sha": pr.get("headRefOid") or "", "approved": pr.get("reviewDecision") == "APPROVED"}, pr
+    return {"pr_state": state, "ci": _ci(d["checks"], d["rollup"]),
+            "feedback": _feedback(d, it) if pr.get("state") == "OPEN" else "",
+            "head_sha": pr.get("headRefOid") or "", "approved": _approved(d)}, pr
 
 
 async def check_pr(repo: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
-    """Where the item's PR stands: pr_state, ci, actionable feedback, head_sha, approved."""
+    """Where the item's PR stands: pr_state, ci, actionable feedback, head_sha, approved (of that head)."""
     st, _ = await _status(_repo(repo), _item(item, commit=False))
     return st
 
 
 # ---------------------------------------------------------------------- ready / merge
 
-def _same_head(st: dict[str, Any], it: dict[str, Any], pr: dict[str, Any]) -> None:
-    if it["commit"] and st["head_sha"] != it["commit"]:
-        raise EngineeringGitHubError("ENG_GH_HEAD", f"PR #{pr['number']} is at {st['head_sha'][:12]}, not the verified "
+def _same_head(head: str, it: dict[str, Any], number: int) -> None:
+    if head != it["commit"]:
+        raise EngineeringGitHubError("ENG_GH_HEAD", f"PR #{number} is at {head[:12] or 'nothing'}, not the verified "
                                      f"commit {it['commit'][:12]}; publish the verified commit first")
 
 
 async def ready(repo: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
-    """Mark the item's draft PR ready for review (only at the verified commit). Idempotent."""
+    """Mark the item's draft PR ready for review (only at the verified commit). Idempotent.
+
+    -> {pr_number, pr_url, pr_state}"""
     r, it = _repo(repo), _item(item)
     st, pr = await _status(r, it)
     if st["pr_state"] in ("merged", "closed"):
         raise EngineeringGitHubError(f"ENG_GH_{st['pr_state'].upper()}", f"PR #{pr['number']} is {st['pr_state']}")
-    _same_head(st, it, pr)
+    _same_head(st["head_sha"], it, pr["number"])
     if pr.get("isDraft"):
-        n = str(pr["number"])
-        await _gh(["pr", "ready", n, "--repo", r["slug"]], mutation=True,
-                  reconcile=lambda: _state_sync(r, n, lambda v: v.get("state") == "OPEN" and not v.get("isDraft")))
+        await _set_draft(r, int(pr["number"]), False)
     return {"pr_number": int(pr["number"]), "pr_url": pr["url"], "pr_state": "conflict" if st["pr_state"] == "conflict" else "open"}
 
 
@@ -468,41 +716,54 @@ async def _merge_method(r: dict[str, Any]) -> str:
     want = str(r.get("merge_method") or "")
     if want in ("squash", "merge", "rebase"):
         return want
-    v = json.loads(await _gh(["repo", "view", r["slug"], "--json", "squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed"]))
-    for key, m in (("squashMergeAllowed", "squash"), ("mergeCommitAllowed", "merge"), ("rebaseMergeAllowed", "rebase")):
-        if v.get(key):
+    v = await _api(f"repos/{r['slug']}")
+    for key, m in (("allow_squash_merge", "squash"), ("allow_merge_commit", "merge"), ("allow_rebase_merge", "rebase")):
+        if (v or {}).get(key):
             return m
     raise EngineeringGitHubError("ENG_GH_MERGE", f"{r['slug']} allows no merge method")
 
 
+def _queued(pr: dict[str, Any]) -> bool:
+    return bool(pr.get("autoMergeRequest") or pr.get("mergeQueueEntry"))
+
+
 async def merge(repo: dict[str, Any], item: dict[str, Any]) -> None:
-    """Mark ready and merge the verified head with passing CI, under the branch protections. Idempotent: a PR already
-    merged at the verified commit is done."""
+    """Mark ready and merge the verified head with passing CI, under the branch protections. Returns only once GitHub
+    shows the PR MERGED at the verified commit; a merge GitHub has queued raises ENG_GH_MERGE_QUEUED (call again
+    later). In repo["mode"] == "automatic" an approval of the verified head is required too."""
     r, it = _repo(repo), _item(item)
     st, pr = await _status(r, it)
+    n = int(pr["number"])
     if st["pr_state"] == "merged":
-        _same_head(st, it, pr)
+        _same_head(st["head_sha"], it, n)
         return None
     if st["pr_state"] == "closed":
-        raise EngineeringGitHubError("ENG_GH_CLOSED", f"PR #{pr['number']} was closed on GitHub")
+        raise EngineeringGitHubError("ENG_GH_CLOSED", f"PR #{n} was closed on GitHub")
     if st["pr_state"] == "conflict":
-        raise EngineeringGitHubError("ENG_GH_CONFLICT", f"PR #{pr['number']} conflicts with {r['base']}; rebase and verify again")
-    _same_head(st, it, pr)
+        raise EngineeringGitHubError("ENG_GH_CONFLICT", f"PR #{n} conflicts with {r['base']}; rebase and verify again")
+    _same_head(st["head_sha"], it, n)
+    if _queued(pr):
+        raise EngineeringGitHubError("ENG_GH_MERGE_QUEUED", f"PR #{n} is queued to merge; not merged yet", status=202)
     if st["ci"] != "passed":
-        raise EngineeringGitHubError("ENG_GH_CI", f"CI of PR #{pr['number']} is {st['ci']}, not passed", {"feedback": st["feedback"]})
+        raise EngineeringGitHubError("ENG_GH_CI", f"CI of PR #{n} is {st['ci']}, not passed", {"feedback": st["feedback"]})
     if pr.get("reviewDecision") == "CHANGES_REQUESTED" or st["feedback"]:
-        raise EngineeringGitHubError("ENG_GH_FEEDBACK", f"PR #{pr['number']} has open feedback", {"feedback": st["feedback"]})
-    n = str(pr["number"])
+        raise EngineeringGitHubError("ENG_GH_FEEDBACK", f"PR #{n} has open feedback", {"feedback": st["feedback"]})
+    if r.get("mode") == "automatic" and not st["approved"]:
+        raise EngineeringGitHubError("ENG_GH_APPROVAL", f"PR #{n} has no approval of the verified commit {it['commit'][:12]}")
     if pr.get("isDraft"):
-        await _gh(["pr", "ready", n, "--repo", r["slug"]], mutation=True,
-                  reconcile=lambda: _state_sync(r, n, lambda v: v.get("state") == "OPEN" and not v.get("isDraft")))
+        await _set_draft(r, n, False)
     method = await _merge_method(r)
-    await _gh(["pr", "merge", n, "--repo", r["slug"], f"--{method}", "--match-head-commit", it["commit"]], mutation=True,
-              reconcile=lambda: _state_sync(r, n, lambda v: v.get("state") == "MERGED"))
-    after = await _view(r, int(n), "state,autoMergeRequest,headRefOid")
-    if after.get("state") != "MERGED" and not after.get("autoMergeRequest"):
-        raise EngineeringGitHubError("ENG_GH_UNCERTAIN", f"GitHub does not show PR #{n} as merged or queued", status=502)
-    return None
+
+    def merged(p: dict[str, Any]) -> bool:
+        return p["state"] == "MERGED" and p["headRefOid"] == it["commit"]
+
+    await _gh(["pr", "merge", str(n), "--repo", r["slug"], f"--{method}", "--match-head-commit", it["commit"]], mutation=True,
+              reconcile=lambda: _rest_state_sync(r, n, merged))
+    after = await _rest_view(r, n)
+    if after["state"] == "MERGED":
+        _same_head(after["headRefOid"], it, n)
+        return None
+    raise EngineeringGitHubError("ENG_GH_MERGE_QUEUED", f"GitHub does not show PR #{n} merged yet (queued or pending)", status=202)
 
 
 # ---------------------------------------------------------------------- stale branches
