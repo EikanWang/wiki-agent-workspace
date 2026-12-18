@@ -448,7 +448,9 @@ exec {shlex.quote(real)} "$@"
 
     def engineer(ws, n, a):
         reply = good_engineer(ws, n, a)
-        git(ws, 'replace', 'HEAD', 'main')
+        # Keep the parent unchanged so an ancestry check alone cannot detect substitution.
+        replacement = git(ws, 'commit-tree', 'main^{tree}', '-p', 'HEAD^', '-m', 'different tree')
+        git(ws, 'replace', 'HEAD', replacement)
         assert not git(ws, 'ls-tree', 'HEAD', 'fix1.txt')
         return reply
 

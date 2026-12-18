@@ -1094,7 +1094,8 @@ def inspect_all(st, who, rid, inv=None):
     return out
 
 
-def test_hidden_child_interruption_keeps_origin_and_opaque_scope(st):
+@pytest.mark.parametrize('attempt,ordinal', [(1, 2), (2, 1)])
+def test_hidden_child_interruption_keeps_origin_and_opaque_scope(st, attempt, ordinal):
     from backend.app.studio import host
     import socket
     child, parent = restricted_parent(Restricted(st))
@@ -1107,14 +1108,14 @@ def test_hidden_child_interruption_keeps_origin_and_opaque_scope(st):
         previous = db.execute('SELECT id,status FROM wf_runs WHERE id IN (?,?)', (rid, inv)).fetchall()
         db.execute("UPDATE wf_runs SET status='running' WHERE id IN (?,?)", (rid, inv))
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as lease:
-            host._reserve_dispatch(db, rid, inv, lease, op, 'provider.host-cli@1', 'host', 1)
+            host._reserve_dispatch(db, rid, inv, lease, op, 'provider.host-cli@1', 'host', attempt)
         for run, status in previous:
             db.execute('UPDATE wf_runs SET status=? WHERE id=?', (status, run))
     st.w(reserve)
     runs.recover(st.host)
     u = runs.usage(st.host, st.actor, rid)
-    assert u['attempts'][-1]['op'] == op and u['attempts'][-1]['attemptNo'] == 1
-    assert [a['call'] for a in u['attempts']] == [1, 2]
+    assert u['attempts'][-1]['op'] == op and u['attempts'][-1]['attemptNo'] == attempt
+    assert [a['call'] for a in u['attempts']] == [1, ordinal]
     assert u['requests']['opaqueCalls'] == 1 and u['requests']['providerRequests'] is None
     st.w(lambda db: db.execute('INSERT INTO pending_dispatch(call_id,run_id) VALUES(?,?)',
                                (f'interrupted:{service.tick(db)}:legacy', rid)))
