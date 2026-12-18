@@ -38,7 +38,10 @@ runs, and a box to <strong>continue it</strong> — the message runs the provide
 interactive UI on the session in a terminal tab — the place to answer permission prompts.</li>
 <li><strong>Send inputs to a session.</strong> Use <strong>Add files…</strong> and <strong>Write input…</strong> to combine pictures, notes and documents.
 Put the items in order with <strong>↑</strong> and <strong>↓</strong>. Check the session and machine before sending: for a remote session,
-the inputs go to the agent on that machine.</li>
+the inputs go to the agent on that machine. Both <strong>Quick Reply</strong> and the conversation accept up to 32 items
+(16 MiB total): PNG, JPEG or WebP pictures up to 5 MiB each and UTF-8 documents up to 128 KiB each.
+The monitor may save pictures and large documents as files on the session's machine. Those copies remain
+after the send. Reloading the page discards unsent inputs.</li>
 <li><strong>Rename</strong> (✎ on a row, or <strong>Rename</strong> on stage): for an OpenCode session it changes OpenCode's own title (through
 <code>opencode api PATCH /api/session/&lt;id&gt;</code>, OpenCode v2 with its background server), so OpenCode and every other client
 show the new name too. For Codex, Claude Code and OpenCode v1 (no rename command) it sets the name shown in this

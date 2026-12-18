@@ -159,6 +159,10 @@ You can repeat any supported type, send a single item, or leave out the question
 3. Check the list before sending. The agent receives the contents of the documents, so remove private data first.
    For pictures, choose a model that can read images.
 
+You can add up to 32 items (16 MiB total). Each PNG, JPEG or WebP picture can be up to 5 MiB. Each UTF-8
+document, including a note you type, can be up to 128 KiB. **Retry** includes the original inputs. Later questions
+list earlier inputs by name and type; attach the files again if a different agent needs their contents.
+
 **Chats** (top bar, next to Terminal; or the **chat** icon on a project's row in the file tree) opens a page of its
 own: a bar with the **Project** (any folder of the window) and the **Chat** menu (*＋ New chat* or one of the
 project's earlier chats), and the conversation below. To start, pick the project and just type — the first
@@ -3424,7 +3428,10 @@ a terminal or another tool — and tells you when one needs you.
   interactive UI on the session in a terminal tab — the place to answer permission prompts.
 - **Send inputs to a session.** Use **Add files…** and **Write input…** to combine pictures, notes and documents.
   Put the items in order with **↑** and **↓**. Check the session and machine before sending: for a remote session,
-  the inputs go to the agent on that machine.
+  the inputs go to the agent on that machine. Both **Quick Reply** and the conversation accept up to 32 items
+  (16 MiB total): PNG, JPEG or WebP pictures up to 5 MiB each and UTF-8 documents up to 128 KiB each.
+  The monitor may save pictures and large documents as files on the session's machine. Those copies remain
+  after the send. Reloading the page discards unsent inputs.
 - **Rename** (✎ on a row, or **Rename** on stage): for an OpenCode session it changes OpenCode's own title (through
   `opencode api PATCH /api/session/<id>`, OpenCode v2 with its background server), so OpenCode and every other client
   show the new name too. For Codex, Claude Code and OpenCode v1 (no rename command) it sets the name shown in this
