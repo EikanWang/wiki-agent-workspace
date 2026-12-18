@@ -260,7 +260,9 @@ def main(argv):
                 print(f"Error: session not found: {session}", file=sys.stderr)
                 return 1
         else:
-            session = f"ses_fake{len(sessions) + 1:04d}"
+            # (past every retained one, even after a deletion; as before, len + 1, while none was deleted)
+            taken = [int(m.group(1)) for s in sessions if (m := re.fullmatch(r"ses_fake(\d+)", str(s["id"])))]
+            session = f"ses_fake{max([len(sessions), *taken]) + 1:04d}"
             sessions.append({"id": session, "title": title or prompt[:40], "updated": int(time.time() * 1000), "directory": directory})
             save(sessions)
     if prompt.startswith("WAW-PRIORITY-SUMMARY") or prompt.startswith("WAW-PRIORITY-DECISION"):
