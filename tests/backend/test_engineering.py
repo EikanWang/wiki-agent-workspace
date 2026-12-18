@@ -198,6 +198,8 @@ async def test_owner_only_and_overview(running_app, tmp_path, fake):
     assert (await h.api.get("/api/v1/engineering")).status_code == 403
     assert (await h.api.post("/api/v1/engineering/repos", json={"slug": "a/b", "path": "/", "base": "main"})).status_code == 403
     as_owner(h)
+    fake.teams[0].update(project_name='Fixes', provider='', rehearsal=True)
+    fake.teams.append(dict(fake.teams[0], team_id='live', provider='codex', rehearsal=False))
     body = (await h.api.get("/api/v1/engineering")).json()
     assert body == {"repos": [], "items": [], "teams": fake.teams}
 
@@ -953,8 +955,10 @@ async def test_failed_replay_keeps_slot_and_input(running_app, tmp_path, fake, m
     it = await task(h, repo, 'First')
     force = q.adapter('force')
     launch = force.launch
+    sent = []
 
     async def lost(*args):
+        sent.append(q._dump(args[1:]))
         await launch(*args)
         raise TimeoutError
 
@@ -962,14 +966,23 @@ async def test_failed_replay_keeps_slot_and_input(running_app, tmp_path, fake, m
     await tick(h)
     raw = db_item(h, it['id']).launch_input
     await task(h, repo, 'Second')
-    monkeypatch.setattr(force, 'launch', launch)
-    fake.launch_error = 'unavailable store'
+    q.update_repo(h.ctx, repo['id'], {'setup': 'changed during recovery'})
+
+    async def replay(*args):
+        sent.append(q._dump(args[1:]))
+        if len(sent) == 2:
+            raise ApiError(409, 'request_conflict', 'frozen input conflict')
+        return await launch(*args)
+
+    monkeypatch.setattr(force, 'launch', replay)
     await tick(h)
     await tick(h)
-    assert raw and db_item(h, it['id']).launch_input == raw and len(fake.launches) == 2
-    assert 'recovery blocked' in (await by_title(h, 'First'))['detail']
-    fake.launch_error = None
+    assert raw and db_item(h, it['id']).launch_input == raw and sent == [raw, raw]
+    blocked = await by_title(h, 'First')
+    assert blocked['status'] == 'running' and blocked['missions'][-1]['status'] == 'recovery_blocked'
+    assert 'frozen input conflict' in blocked['detail'] and len(fake.launches) == 1
     row = await act(h, it, 'refresh')
+    assert sent == [raw] * 3
     assert row['attempt'] == 1 and row['mission_id'] in fake.missions and len(fake.missions) == 1
 
 

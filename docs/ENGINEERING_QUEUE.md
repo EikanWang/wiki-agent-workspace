@@ -7,7 +7,7 @@ imported only when used:
 
 | Adapter | Functions (all `async`) |
 | --- | --- |
-| `backend/app/engineering_force.py` | `teams(app) -> [{project_id, team_id, name, description}]`; `launch(app, repo, item) -> mission id`; `inspect_mission(app, repo, item) -> {status: running / failed / verified, detail, commit, branch, base_sha, evidence}` |
+| `backend/app/engineering_force.py` | `teams(app) -> [{project_id, project_name, team_id, name, description, provider, rehearsal}]`; `launch(app, repo, item) -> mission id`; `inspect_mission(app, repo, item) -> {status: running / failed / verified, detail, commit, branch, base_sha, evidence}` |
 | `backend/app/engineering_github.py` | `sync_issues(repo) -> [{number, title, body, labels, url}]` (every open issue); `eligible(repo, item) -> bool`; `publish(repo, item) -> {pr_number, pr_url, pr_base, published_sha}`; `check_pr(repo, item) -> {pr_state, pr_base, ci, feedback, feedback_events, head_sha, approved, merge_queued?}`; `ready(repo, item) -> {pr_state, pr_url, pr_base, pr_number}`; `merge(repo, item) -> None` |
 
 `repo` and `item` are the full public dictionaries below. A missing adapter is reported, never fatal: `GET` lists
@@ -22,7 +22,7 @@ gets 403, a server without `gh` 503). Mutations need the CSRF token like every o
 | --- | --- |
 | `GET ""` | `{repos, items, teams, errors?}` |
 | `GET /projects` | `{projects: [{project_id, name}], live_enabled, providers}` for editable Studio projects and live agent CLIs. |
-| `POST /teams` `{project_id, name?, provider?, model?}` | `{project_id, team_id, name, description}`. Without a provider, a rehearsal team with simulated replies. |
+| `POST /teams` `{project_id, name?, provider?, model?}` | `{project_id, project_name, team_id, name, description, provider, rehearsal}`. Without a provider, a rehearsal team with simulated replies. |
 | `POST /repos` `{slug, path, base}` | Adds a repository (`owner/name`; an absolute Git checkout; a branch name). 409 if the slug is added already. |
 | `POST /repos/{id}` | Partial settings: `path`, `base`, `project_id`, `team_id`, `setup`, `mode`, `paused`, `concurrency` (1–16), `max_attempts` (1–20), `token_limit` (nonnegative integer), `labels`, `auto_sync`. Unknown keys: 400. |
 | `POST /repos/{id}/triage` `{ids}` | `{suggestions}` for up to 40 selected items in this repository. Applies no edits. |

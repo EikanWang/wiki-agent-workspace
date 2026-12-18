@@ -329,7 +329,9 @@ async def teams(app: Any) -> tuple[list[dict[str, Any]], list[str]]:
     except Exception as exc:  # noqa: BLE001 - reported to the owner, the rest of the page still works
         return [], [f"Agent Force teams: {_err(exc)}"]
     out = [{"project_id": _str(t.get("project_id")), "team_id": _str(t.get("team_id")), "name": _str(t.get("name")),
-            "description": _str(t.get("description"))} for t in rows or [] if isinstance(t, dict)]
+            "description": _str(t.get("description")), "project_name": _str(t.get("project_name")),
+            "provider": _str(t.get("provider")), "rehearsal": bool(t.get("rehearsal"))}
+           for t in rows or [] if isinstance(t, dict)]
     return out, []
 
 

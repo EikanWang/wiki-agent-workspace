@@ -242,7 +242,7 @@ async def test_queue_through_real_missions_revision_and_merge(world, running_app
     from backend.app import engineering_queue as q
     from backend.app.studio import service
     from test_engineering import as_owner, act, tick, by_title
-    from test_engineering_force import Workers, good_engineer, good_qa
+    from test_engineering_force import Workers, good_engineer
 
     monkeypatch.setattr(q, 'TICK', 3600)
     monkeypatch.setattr(q, 'INSPECT_SECONDS', 3600)
@@ -266,7 +266,12 @@ async def test_queue_through_real_missions_revision_and_merge(world, running_app
             git(ws, "merge", "--no-edit", moved)
         return good_engineer(ws, n, attempt)
 
-    workers = Workers(monkeypatch, engineer, good_qa)
+    def qa(ws, n, attempt):
+        sha = git(ws, 'rev-parse', 'HEAD')
+        git(ws, 'diff', '--check', 'HEAD^', 'HEAD')
+        return {'status': 'completed', 'output': f'Verdict: PASS\nEvidence: {sha} git diff --check HEAD^ HEAD: passed'}
+
+    workers = Workers(monkeypatch, engineer, qa)
     world.update(lambda st: st.update(issues=[_issue(7), _issue(8)]))
     repo = (await app.api.post(base + '/repos', json=world.repo)).json()
     url = base + '/repos/' + repo['id']
