@@ -170,7 +170,8 @@ async def test_other_reviewers_deletes_teaching_and_revisions(running_app, works
     o = (await api.get("/api/v1/review-learning")).json()
     rev = next(x for x in o["lessons"] if x["replaces"] == t["id"])
     assert rev["status"] == "proposed" and rev["replaces_text"] == t["text"] and o["flagged"] == 1
-    await api.patch(f"/api/v1/review-learning/lessons/{rev['id']}", json={"status": "active"})
+    assert (await api.patch(f"/api/v1/review-learning/lessons/{rev['id']}", json={"status": "active"})).status_code == 409  # needs the revision
+    await api.patch(f"/api/v1/review-learning/lessons/{rev['id']}", json={"status": "active", "revision": rev["revision"]})
     o = (await api.get("/api/v1/review-learning")).json()
     st = {x["id"]: x["status"] for x in o["lessons"]}
     assert st[t["id"]] == "off" and st[rev["id"]] == "active"

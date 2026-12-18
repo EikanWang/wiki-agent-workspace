@@ -287,3 +287,89 @@ def test_a_draft_answer_is_complete_or_refused():
         with pytest.raises(ApiError) as e:
             rl.render_draft(lesson, a)
         assert e.value.status == 502 and e.value.code == "BAD_ANSWER"
+
+
+async def test_a_revision_takes_over_once_and_its_approval_covers_the_lesson_it_replaces(running_app, workspace, fake_env):
+    from backend.app.models import ReviewLesson
+
+    h = await _start(running_app)
+    api = h.api
+    c1, c2 = (rl._case(repo="acme/widgets", number=1, path="a.py", source="agent", outcome="discarded", agent_body="x") for _ in range(2))
+    with h.ctx.db.write() as s:
+        s.add_all([c1, c2])
+    orig = await _lesson(api, text="Ask about guards.")
+    with h.ctx.db.write() as s:
+        row = s.get(ReviewLesson, orig["id"])
+        row.used_count, row.confirmed_count, row.evidence = 3, 2, f'["{c1.id}"]'
+    rl.apply_changes(h.ctx, "acme/widgets", [{"op": "revise", "id": orig["id"], "text": "Ask why a guard is needed.", "cases": [c1.id, c2.id]}],
+                     [c1.id, c2.id])
+
+    async def lessons():
+        return {x["id"]: x for x in (await api.get("/api/v1/review-learning")).json()["lessons"]}
+
+    rev = next(x for x in (await lessons()).values() if x["replaces"] == orig["id"])
+    assert (rev["kind"], rev["replaces_text"]) == ("prompt", "Ask about guards.")
+    # a contextual revision also needs the token: it decides about the lesson it replaces too
+    r = await api.patch(f"{L}/{rev['id']}", json={"status": "active"})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "REVISION_REQUIRED"
+    assert r.json()["error"]["details"]["revision"] == rev["revision"]
+    # editing the original after you looked at the revision makes that approval stale
+    orig = (await api.patch(f"{L}/{orig['id']}", json={"text": "Ask about every guard."})).json()
+    cur = (await lessons())[rev["id"]]
+    assert cur["revision"] != rev["revision"] and cur["replaces_text"] == "Ask about every guard."
+    r = await api.patch(f"{L}/{rev['id']}", json={"status": "active", "revision": rev["revision"]})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "STALE_REVISION"
+    assert r.json()["error"]["details"]["revision"] == cur["revision"]  # the same token as the list's
+    # accepted: the counts and cases of the original once, without duplicates
+    acc = (await api.patch(f"{L}/{rev['id']}", json={"status": "active", "revision": cur["revision"]})).json()
+    assert (acc["used"], acc["confirmed"], acc["evidence_cases"]) == (3, 2, 2)
+    assert acc["revision"] == (await lessons())[rev["id"]]["revision"]
+    assert (await lessons())[orig["id"]]["status"] == "off"
+    # rejected and accepted again: nothing is taken over a second time
+    rej = (await api.patch(f"{L}/{rev['id']}", json={"status": "rejected"})).json()
+    again = (await api.patch(f"{L}/{rev['id']}", json={"status": "active", "revision": rej["revision"]})).json()
+    assert (again["used"], again["confirmed"], again["evidence_cases"]) == (3, 2, 2)
+    with h.ctx.db.read() as s:
+        assert sorted(rl._paths(s.get(ReviewLesson, rev["id"]).evidence)) == sorted([c1.id, c2.id])
+    # once taken over, the original no longer matters to its token; every API returns the same token
+    tok = again["revision"]
+    await api.patch(f"{L}/{orig['id']}", json={"text": "Changed later."})
+    assert (await lessons())[rev["id"]]["revision"] == tok
+    assert (await api.patch(f"{L}/{rev['id']}", json={"clear_flag": True, "revision": tok})).json()["revision"] == tok
+    stepped = (await _step(api, again, "reset")).json()
+    assert stepped["revision"] == tok == (await lessons())[rev["id"]]["revision"]
+
+
+async def test_the_revision_token_covers_the_kind_decision(running_app, workspace, fake_env):
+    from backend.app.models import ReviewLesson
+
+    h = await _start(running_app)
+    api = h.api
+    lsn = await _lesson(api)
+    assert lsn["kind_reviewed"] is False
+    # confirming the same kind changes only kind_reviewed: the token changes with it
+    conf = (await api.patch(f"{L}/{lsn['id']}", json={"kind": "prompt", "revision": lsn["revision"]})).json()
+    assert conf["kind_reviewed"] is True and conf["revision"] != lsn["revision"]
+    r = await api.patch(f"{L}/{lsn['id']}", json={"kind": "lint", "revision": lsn["revision"]})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "STALE_REVISION"
+    with h.ctx.db.read() as s:
+        assert rl.lesson_revision(s.get(ReviewLesson, lsn["id"])) == conf["revision"]
+
+
+def test_draft_code_and_examples_keep_their_whitespace():
+    import pytest
+    from types import SimpleNamespace
+
+    from backend.app.errors import ApiError
+
+    lesson = SimpleNamespace(kind="lint", scope="acme/widgets", paths="[]", text="No print().")
+    code = "\n    def check(src):\n        if 'print(' in src:\n\n            return True  \n"
+    pos, neg = "    print(1)\n\tprint(2)  ", "  log(1)\n"
+    md = rl.render_draft(lesson, {"tooling": "  flake8  ", "files": [{"path": " a.py ", "language": "python", "code": code}],
+                                  "positive": [pos], "negative": [neg], "handoff": " as a warning "})
+    assert f"```python\n{code}```" in md  # indentation, the leading blank line, blank and trailing spaces kept
+    assert f"```python\n{pos}\n```" in md and f"```python\n{neg}```" in md
+    assert "\n\nflake8\n\n" in md and "### `a.py`" in md  # prose and paths are trimmed
+    for blank in ("   \n\t", ""):
+        with pytest.raises(ApiError):
+            rl.render_draft(lesson, {"tooling": "t", "files": [{"path": "a.py", "code": "x"}], "positive": [blank], "negative": ["n"], "handoff": "h"})

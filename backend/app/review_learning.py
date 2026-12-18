@@ -426,22 +426,38 @@ def _case_dict(c: Any) -> dict[str, Any]:
             "distilled": bool(c.distilled), "created_at": _iso(c.created_at)}
 
 
-def lesson_revision(r: Any) -> str:
+def _own_parts(r: Any) -> list[Any]:
+    return [r.id, r.scope, r.paths, r.text, r.status, r.replaces, r.flagged, r.kind or "prompt", r.kind_suggested,
+            bool(r.kind_reviewed), r.enforcement or "prompt", r.draft or "", r.enforcement_evidence or "", r.false_positives or 0]
+
+
+def lesson_revision(r: Any, pred: Any = None) -> str:
     """A token of what you see of a lesson (not its counters): an edit or an enforcement step that names an older
-    one is refused, so nothing is decided on a stale view."""
-    parts = [r.id, r.scope, r.paths, r.text, r.status, r.replaces, r.flagged, r.kind or "prompt", r.kind_suggested,
-             r.enforcement or "prompt", r.draft or "", r.enforcement_evidence or "", r.false_positives or 0]
+    one is refused, so nothing is decided on a stale view. A revision that has not taken over its lesson yet also
+    covers that lesson (`pred`, the row `r.replaces` names; None: gone): approving it decides about both."""
+    parts = _own_parts(r)
+    if r.replaces and not r.inherited:
+        parts.append(_own_parts(pred) if pred is not None else "gone")
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:16]
 
 
-def lesson_dict(r: Any, replaced: str | None = None) -> dict[str, Any]:
+def _pred(s: Any, r: Any) -> Any:
+    """The lesson `r` replaces (in session `s`), if any."""
+    from .models import ReviewLesson
+
+    return s.get(ReviewLesson, r.replaces) if r.replaces else None
+
+
+def lesson_dict(r: Any, pred: Any = None) -> dict[str, Any]:
+    """`pred`: the lesson `r` replaces (its text is shown; while `r` has not taken over, it is part of the revision)."""
     ev = _paths(r.evidence)
     return {"id": r.id, "scope": r.scope, "paths": _paths(r.paths), "text": r.text, "status": r.status, "source": r.source,
-            "rationale": r.rationale or "", "evidence_cases": len(ev), "replaces": r.replaces, "replaces_text": replaced,
+            "rationale": r.rationale or "", "evidence_cases": len(ev), "replaces": r.replaces,
+            "replaces_text": pred.text if pred is not None else None,
             "used": r.used_count or 0, "confirmed": r.confirmed_count or 0, "contradicted": r.contradicted_count or 0,
             "flagged": r.flagged, "kind": r.kind or "prompt", "suggested_kind": r.kind_suggested, "kind_reviewed": bool(r.kind_reviewed),
             "enforcement": r.enforcement or "prompt", "draft": r.draft or "", "evidence": r.enforcement_evidence or "",
-            "false_positives": r.false_positives or 0, "revision": lesson_revision(r),
+            "false_positives": r.false_positives or 0, "revision": lesson_revision(r, pred),
             "created_at": _iso(r.created_at), "updated_at": _iso(r.updated_at)}
 
 
@@ -660,7 +676,7 @@ async def _distill_once(ctx: AppContext, run: dict[str, Any]) -> None:
     for repo, cs in repos.items():
         try:
             with ctx.db.read() as s:
-                ls = [lesson_dict(r) for r in s.query(ReviewLesson).filter(ReviewLesson.scope.in_([repo, "*"]))]
+                ls = [lesson_dict(r, _pred(s, r)) for r in s.query(ReviewLesson).filter(ReviewLesson.scope.in_([repo, "*"]))]
             data = parse_json(await ask_model(ctx, distill_prompt(repo, cs, ls), f"Review learning: {repo}"))
             if data is None:
                 raise ApiError(502, "BAD_ANSWER", "the model did not answer with JSON")
@@ -809,10 +825,11 @@ def _new_kind(r: Any, v: str | None) -> None:
     r.draft, r.enforcement_evidence, r.false_positives = "", "", 0
 
 
-def _check_revision(r: Any, revision: str | None) -> None:
-    if revision is not None and revision != lesson_revision(r):
-        raise ApiError(409, "STALE_REVISION", "the lesson changed since you looked at it: reload it and try again",
-                       {"revision": lesson_revision(r)})
+def _check_revision(r: Any, revision: str | None, pred: Any = None) -> None:
+    """`pred`: the lesson `r` replaces (_pred), part of the revision until `r` takes over."""
+    if revision is not None and revision != lesson_revision(r, pred):
+        raise ApiError(409, "STALE_REVISION", "the lesson (or the one it replaces) changed since you looked at it: reload "
+                       "it and try again", {"revision": lesson_revision(r, pred)})
 
 
 def _not_enforced(r: Any, what: str) -> None:
@@ -826,8 +843,8 @@ def overview(ctx: AppContext) -> dict[str, Any]:
 
     with ctx.db.read() as s:
         rows = s.query(ReviewLesson).order_by(ReviewLesson.created_at.desc()).all()
-    texts = {r.id: r.text for r in rows}
-    lessons = [lesson_dict(r, texts.get(r.replaces or "")) for r in rows]
+    by_id = {r.id: r for r in rows}
+    lessons = [lesson_dict(r, by_id.get(r.replaces or "")) for r in rows]
     return {"settings": load_settings(ctx), "state": load_state(ctx), "pending_cases": pending_cases(ctx), "lessons": lessons,
             "proposed": sum(1 for x in lessons if x["status"] == "proposed"), "flagged": sum(1 for x in lessons if x["flagged"] and x["status"] == "active"),
             "stats": stats(ctx), "reasons": REASONS}
@@ -894,7 +911,8 @@ def edit_lesson(lesson_id: str, body: LessonEditIn, auth: tuple[AppContext, str]
         r = s.get(ReviewLesson, lesson_id)
         if r is None:
             raise ApiError(404, "LESSON_NOT_FOUND", "lesson not found")
-        _check_revision(r, body.revision)
+        pred = _pred(s, r)
+        _check_revision(r, body.revision, pred)
         text = scope = paths = None
         if body.text is not None:
             if not body.text.strip():
@@ -916,11 +934,12 @@ def edit_lesson(lesson_id: str, body: LessonEditIn, auth: tuple[AppContext, str]
         if "status" in changes and body.status == "off" and r.status in UNAPPROVED:
             raise ApiError(409, "BAD_TRANSITION", f"a {r.status} lesson was never approved: accept it (or reject it) instead "
                            "of switching it off")
-        if approving and body.revision is None and ((r.kind or "prompt") != "prompt" or (kind or "prompt") != "prompt"):
-            # you approve the classification you saw: a re-distillation may have changed it since
-            raise ApiError(409, "REVISION_REQUIRED", "approving a classified lesson needs the revision you saw",
-                           {"revision": lesson_revision(r)})
-        old = s.get(ReviewLesson, r.replaces) if approving and r.replaces else None
+        if approving and body.revision is None and (r.replaces or (r.kind or "prompt") != "prompt" or (kind or "prompt") != "prompt"):
+            # you approve what you saw: the classification (a re-distillation may have changed it since) and, for a
+            # revision, the lesson it replaces
+            raise ApiError(409, "REVISION_REQUIRED", "approving a classified lesson or a revision needs the revision you saw",
+                           {"revision": lesson_revision(r, pred)})
+        old = pred if approving else None
         if old is not None:
             _not_enforced(old, "replace the lesson it enforces")
         if (changes & {"text", "scope", "paths", "kind"}) and r.enforcement == "generated":
@@ -942,15 +961,19 @@ def edit_lesson(lesson_id: str, body: LessonEditIn, auth: tuple[AppContext, str]
             if approving:
                 r.kind_reviewed = True  # approving a lesson approves its kind
                 if old is not None:  # an accepted revision replaces its lesson
-                    old.status = "off"
-                    r.used_count, r.confirmed_count = old.used_count, old.confirmed_count
-                    r.evidence = json.dumps(_paths(old.evidence) + _paths(r.evidence))
+                    if old.status == "active":
+                        old.status = "off"
+                    if not r.inherited:  # its counts and cases, once (not again when it is rejected and accepted again)
+                        r.used_count = (r.used_count or 0) + (old.used_count or 0)
+                        r.confirmed_count = (r.confirmed_count or 0) + (old.confirmed_count or 0)
+                        r.evidence = json.dumps(list(dict.fromkeys(_paths(old.evidence) + _paths(r.evidence))))
+                        r.inherited = True
             r.status = body.status
             if body.status != "active":
                 r.flagged = None
         r.updated_at = _now()
         s.flush()
-        return lesson_dict(r)
+        return lesson_dict(r, pred)
 
 
 @router.delete("/review-learning/lessons/{lesson_id}")
@@ -1105,7 +1128,9 @@ def _fence(text: str, lang: str = "") -> str:
     ticks = "```"
     while ticks in text:
         ticks += "`"
-    return f"{ticks}{lang}\n{text.rstrip()}\n{ticks}"
+    # verbatim (indentation, blank and trailing lines): only a final newline is the fence's own
+    body = text[:-1] if text.endswith("\n") else text
+    return f"{ticks}{lang}\n{body}\n{ticks}"
 
 
 MAX_DRAFT = 60000
@@ -1119,25 +1144,26 @@ def _bad(why: str) -> ApiError:
     return ApiError(502, "BAD_ANSWER", f"the model's draft is unusable: {why} (nothing was stored; try again)")
 
 
-def _text(v: Any, name: str, limit: int, required: bool = True) -> str:
-    """A string field of the model's answer: refused (never cut) when it is missing, not a string or too long."""
+def _text(v: Any, name: str, limit: int, required: bool = True, verbatim: bool = False) -> str:
+    """A string field of the model's answer: refused (never cut) when it is missing, not a string or too long.
+    `verbatim` (code, examples): returned as written; it is stripped only to see whether it is empty."""
     if v is None and not required:
         return ""
     if not isinstance(v, str) or (required and not v.strip()):
         raise _bad(f"{name} must be a non-empty string")
     if len(v) > limit:
         raise _bad(f"{name} is longer than {limit} characters")
-    return v.strip()
+    return v if verbatim else v.strip()
 
 
-def _texts(v: Any, name: str, n: int, size: int, required: bool = True) -> list[str]:
+def _texts(v: Any, name: str, n: int, size: int, required: bool = True, verbatim: bool = False) -> list[str]:
     if v is None and not required:
         return []
     if not isinstance(v, list) or (required and not v):
         raise _bad(f"{name} must be a non-empty list of strings")
     if len(v) > n:
         raise _bad(f"{name} has more than {n} entries")
-    return [_text(x, f"each of {name}", size) for x in v]
+    return [_text(x, f"each of {name}", size, verbatim=verbatim) for x in v]
 
 
 def _lang(v: Any) -> str:
@@ -1161,9 +1187,9 @@ def render_draft(lesson: Any, data: Any) -> str:
     for f in raw:
         if not isinstance(f, dict):
             raise _bad("each file must be an object")
-        files.append((_text(f.get("path"), "a file's path", 200), _lang(f.get("language")), _text(f.get("code"), "a file's code", MAX_CODE)))
-    pos = _texts(data.get("positive"), "positive", MAX_EXAMPLES, MAX_EXAMPLE)
-    neg = _texts(data.get("negative"), "negative", MAX_EXAMPLES, MAX_EXAMPLE)
+        files.append((_text(f.get("path"), "a file's path", 200), _lang(f.get("language")), _text(f.get("code"), "a file's code", MAX_CODE, verbatim=True)))
+    pos = _texts(data.get("positive"), "positive", MAX_EXAMPLES, MAX_EXAMPLE, verbatim=True)
+    neg = _texts(data.get("negative"), "negative", MAX_EXAMPLES, MAX_EXAMPLE, verbatim=True)
     steps = _texts(data.get("validation"), "validation", MAX_STEPS, MAX_STEP, required=False)
     tools = _text(data.get("tooling"), "tooling", MAX_TOOLING)
     handoff = _text(data.get("handoff"), "handoff", MAX_HANDOFF)
@@ -1245,7 +1271,7 @@ async def lesson_enforcement(lesson_id: str, body: EnforcementIn, auth: tuple[Ap
             r = s.get(ReviewLesson, lesson_id)
             if r is None:
                 raise ApiError(404, "LESSON_NOT_FOUND", "lesson not found")
-            _check_revision(r, body.revision)
+            _check_revision(r, body.revision, _pred(s, r))
             _enforceable(r, "generate")
             if lesson_id in _generating:
                 raise ApiError(409, "GENERATING", "a draft for this lesson is being written")
@@ -1261,16 +1287,18 @@ async def lesson_enforcement(lesson_id: str, body: EnforcementIn, auth: tuple[Ap
             row = s.get(ReviewLesson, lesson_id)
             if row is None:
                 raise ApiError(404, "LESSON_NOT_FOUND", "lesson not found")
-            _check_revision(row, body.revision)  # edited while the draft was written: it is for the old lesson
+            pred = _pred(s, row)
+            _check_revision(row, body.revision, pred)  # edited while the draft was written: it is for the old lesson
             row.draft, row.enforcement = draft, "generated"
             row.updated_at = _now()
             s.flush()
-            return lesson_dict(row)
+            return lesson_dict(row, pred)
     with ctx.db.write() as s:
         r = s.get(ReviewLesson, lesson_id)
         if r is None:
             raise ApiError(404, "LESSON_NOT_FOUND", "lesson not found")
-        _check_revision(r, body.revision)
+        pred = _pred(s, r)
+        _check_revision(r, body.revision, pred)
         if lesson_id in _generating:
             raise ApiError(409, "GENERATING", "a draft for this lesson is being written")
         if body.action == "reset":
@@ -1300,4 +1328,4 @@ async def lesson_enforcement(lesson_id: str, body: EnforcementIn, auth: tuple[Ap
             r.enforcement_evidence = _evidence(r.enforcement_evidence, body.action, body.evidence)
         r.updated_at = _now()
         s.flush()
-        return lesson_dict(r)
+        return lesson_dict(r, pred)

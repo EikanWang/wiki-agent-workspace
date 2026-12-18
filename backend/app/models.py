@@ -137,6 +137,7 @@ class ReviewLesson(Base):
     rationale: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
     evidence: Mapped[str] = mapped_column(Text, nullable=False, default="[]", server_default="[]")  # JSON case ids
     replaces: Mapped[str | None] = mapped_column(String(36), nullable=True)  # a proposed revision of this lesson
+    inherited: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")  # took over its counts once
     used_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     confirmed_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     contradicted_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
