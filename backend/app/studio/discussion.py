@@ -233,6 +233,15 @@ def _load_items(db, row) -> list[dict[str, Any]]:
 IMAGE_EXT = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}
 
 
+def _marker(n: int, text: str, digest: str) -> str:
+    """The marker around document input `n` in the prompt: one its own text does not hold."""
+    tag, salt = f"INPUT {n} {digest[:8]}", 0
+    while tag in text:
+        salt += 1
+        tag = f"INPUT {n} {hashlib.sha256(f'{salt}:{digest}'.encode()).hexdigest()[:8]}"
+    return tag
+
+
 def _input_file(n: int, item: dict[str, Any]) -> str:
     """The file name an image input is attached to the turn as: its position, then its own name (made safe)."""
 
@@ -976,7 +985,7 @@ def build_prompt(db, actor: str, msg_id: str) -> tuple[str, dict[str, Any]]:
                 images.append((f, it["data"]))
                 parts.append(f"Input {n}: {it['name']} ({it['mediaType']}): the image attached to this turn as the file {f}.")
             else:
-                tag = f"INPUT {n} {it['digest'][:8]}"  # (a marker the document's own text does not hold)
+                tag = _marker(n, it["text"], it["digest"])
                 parts += [f"Input {n}: {it['name']} ({it['mediaType']}): a document, in full between <<<{tag} and {tag}>>>:",
                           f"<<<{tag}", it["text"], f"{tag}>>>"]
     meta = loads(ans["meta"]) or {}

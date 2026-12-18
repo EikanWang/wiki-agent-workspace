@@ -13,8 +13,18 @@ export const MIXED_LIMITS = { items: 32, imageBytes: 5 * 1024 * 1024, docBytes: 
 export const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"];
 
 export const isImage = (i: MixedItem): i is { name: string; mediaType: string; data_url: string } => "data_url" in i;
+/** The application/* types of plain-text formats the server takes as documents (mixed_inputs.TEXT_APPLICATION). */
+const TEXT_APPLICATION = new Set([
+  "application/yaml", "application/x-yaml", "application/toml", "application/x-toml", "application/javascript",
+  "application/x-javascript", "application/ecmascript", "application/typescript", "application/x-typescript",
+  "application/x-sh", "application/x-shellscript", "application/sql", "application/x-sql", "application/csv",
+  "application/x-ndjson", "application/ndjson", "application/x-jsonlines", "application/graphql",
+  "application/x-python", "application/x-python-code", "application/x-tex", "application/x-latex",
+  "application/x-httpd-php", "application/x-perl", "application/x-ruby", "application/x-subrip",
+]);
 /** Whether a media type is a document the server takes (UTF-8 text). */
-export const isDocType = (t: string) => /^text\/[\w.+-]+$/.test(t) || t === "application/json" || t === "application/xml" || /^application\/[\w.-]+\+(json|xml)$/.test(t);
+export const isDocType = (t: string) => /^text\/[\w.+-]+$/.test(t) || t === "application/json" || t === "application/xml"
+  || /^application\/[\w.-]+\+(json|xml|yaml)$/.test(t) || TEXT_APPLICATION.has(t);
 const utf8 = new TextEncoder();
 /** The bytes an item weighs (a picture decoded, a document as UTF-8). */
 export const itemBytes = (i: MixedItem) => isImage(i) ? base64Bytes(i.data_url.slice(i.data_url.indexOf(",") + 1)) : utf8.encode(i.text).length;
@@ -27,20 +37,28 @@ export const base64Bytes = (b: string) => {
 export const totalBytes = (items: MixedItem[]) => items.reduce((n, i) => n + itemBytes(i), 0);
 
 const EXT: Record<string, string> = {
-  txt: "text/plain", text: "text/plain", md: "text/markdown", markdown: "text/markdown", csv: "text/csv", tsv: "text/tab-separated-values",
-  html: "text/html", htm: "text/html", yaml: "text/yaml", yml: "text/yaml", json: "application/json", xml: "application/xml",
+  txt: "text/plain", text: "text/plain", log: "text/plain", md: "text/markdown", markdown: "text/markdown", csv: "text/csv", tsv: "text/tab-separated-values",
+  html: "text/html", htm: "text/html", css: "text/css", yaml: "text/yaml", yml: "text/yaml", toml: "text/x-toml", ini: "text/plain", cfg: "text/plain", conf: "text/plain",
+  env: "text/plain", properties: "text/plain", rst: "text/x-rst", adoc: "text/plain", tex: "text/x-tex", srt: "text/plain", vtt: "text/vtt",
+  json: "application/json", jsonl: "text/plain", ndjson: "text/plain", geojson: "application/geo+json", xml: "application/xml",
+  svg: "application/xml", xsd: "application/xml", xsl: "application/xml", xslt: "application/xml", rss: "application/rss+xml", atom: "application/atom+xml",
+  js: "text/javascript", mjs: "text/javascript", cjs: "text/javascript", ts: "text/x-typescript", tsx: "text/x-typescript", jsx: "text/javascript",
+  py: "text/x-python", rb: "text/x-ruby", go: "text/x-go", rs: "text/x-rust", java: "text/x-java", kt: "text/x-kotlin", c: "text/x-c", h: "text/x-c",
+  cpp: "text/x-c++", hpp: "text/x-c++", cs: "text/x-csharp", php: "text/x-php", pl: "text/x-perl", swift: "text/x-swift", lua: "text/x-lua",
+  sh: "text/x-shellscript", bash: "text/x-shellscript", zsh: "text/x-shellscript", sql: "text/x-sql", graphql: "text/plain", diff: "text/x-diff", patch: "text/x-diff",
   png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp",
 };
-/** A file's media type: the browser's, else from its extension (browsers often leave .md, .yaml, … untyped). */
+/** A file's media type: the browser's when the server takes it, else from its extension (browsers often leave .md,
+ * .yaml, … untyped, and give some text files a type of another kind: .ts as video/mp2t, .svg as image/svg+xml). */
 const typeOf = (f: File) => {
   const t = (f.type || "").toLowerCase().split(";")[0].trim();
   if (t && (IMAGE_TYPES.includes(t) || isDocType(t))) return t;
   return EXT[(f.name.split(".").pop() ?? "").toLowerCase()] ?? t;
 };
-const ACCEPT = [...IMAGE_TYPES, "text/*", "application/json", "application/xml", ".json", ".xml", ".md", ".txt", ".csv", ".yaml", ".yml"].join(",");
+const ACCEPT = [...IMAGE_TYPES, "text/*", "application/json", "application/xml", ...TEXT_APPLICATION, ...Object.keys(EXT).map((e) => `.${e}`)].join(",");
 
 const size = (n: number) => n >= 1024 * 1024 ? `${Math.round((n / 1024 / 1024) * 10) / 10} MiB` : n >= 1024 ? `${Math.round((n / 1024) * 10) / 10} KiB` : `${n} B`;
-const LIMIT_TEXT = `up to ${MIXED_LIMITS.items} items: PNG, JPEG or WebP pictures of at most ${size(MIXED_LIMITS.imageBytes)}, UTF-8 text, JSON or XML documents of at most ${size(MIXED_LIMITS.docBytes)}, ${size(MIXED_LIMITS.totalBytes)} in all`;
+const LIMIT_TEXT = `up to ${MIXED_LIMITS.items} items: PNG, JPEG or WebP pictures of at most ${size(MIXED_LIMITS.imageBytes)}, UTF-8 text, JSON, XML, YAML, code or other plain-text documents of at most ${size(MIXED_LIMITS.docBytes)}, ${size(MIXED_LIMITS.totalBytes)} in all`;
 
 /** The namespace the browser puts its own <parsererror> report in (learnt once from a document that cannot parse):
  * a document's own element of that name, in its own (or no) namespace, is content, not an error. */
@@ -55,13 +73,39 @@ export const wellFormedXml = (text: string) => {
   return !(ns ? doc.getElementsByTagNameNS(ns, "parsererror") : doc.getElementsByTagName("parsererror")).length;
 };
 
-/** Why a document's text cannot go as `mediaType` (null: it can). */
+// what the server refuses in any document (mixed_inputs): control characters other than tab and line ends, and
+// UTF-16 halves without their pair (they have no UTF-8 form)
+const CONTROL = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const JSON_DEPTH = 200;
+const XML_DECL = /^\uFEFF?<\?xml\s[^>]*?\bencoding\s*=\s*(["'])([^"']*)\1/;
+const XML_SUBSET = /<!DOCTYPE[^[>]*\[([\s\S]*?)\]\s*>/i;
+/** How deep a JSON text's arrays and objects nest (brackets inside strings do not count). */
+const jsonDepth = (text: string) => {
+  let depth = 0, level = 0, inStr = false, esc = false;
+  for (const ch of text) {
+    if (inStr) { if (esc) esc = false; else if (ch === "\\") esc = true; else if (ch === '"') inStr = false; }
+    else if (ch === '"') inStr = true;
+    else if (ch === "[" || ch === "{") depth = Math.max(depth, ++level);
+    else if (ch === "]" || ch === "}") level -= 1;
+  }
+  return depth;
+};
+
+/** Why a document's text cannot go as `mediaType` (null: it can): the server's checks, made before it is sent. */
 function docProblem(name: string, mediaType: string, text: string): string | null {
   if (utf8.encode(text).length > MIXED_LIMITS.docBytes) return `${name} is larger than ${size(MIXED_LIMITS.docBytes)}.`;
+  if (CONTROL.test(text)) return `${name} contains control characters.`;
+  if (LONE_SURROGATE.test(text)) return `${name} is not valid UTF-8 text.`;
   if (mediaType === "application/json" || mediaType === "text/json" || mediaType.endsWith("+json")) {
-    try { JSON.parse(text); } catch (e) { return `${name} is not valid JSON (${e instanceof Error ? e.message : String(e)}).`; }
+    if (jsonDepth(text) > JSON_DEPTH) return `${name} is not valid JSON (it nests deeper than ${JSON_DEPTH} levels).`;
+    try { JSON.parse(text.replace(/^\uFEFF/, "")); } catch (e) { return `${name} is not valid JSON (${e instanceof Error ? e.message : String(e)}).`; }
   }
   if (mediaType === "application/xml" || mediaType.endsWith("+xml") || mediaType === "text/xml") {
+    const enc = XML_DECL.exec(text)?.[2].trim().toLowerCase();
+    if (enc && !["utf-8", "utf8", "us-ascii", "ascii"].includes(enc)) return `${name} declares the encoding ${enc}: an XML input is UTF-8.`;
+    if ((enc === "us-ascii" || enc === "ascii") && !/^[\x00-\x7f]*$/.test(text.replace(/^\uFEFF/, ""))) return `${name} declares the encoding ${enc} but has non-ASCII characters.`;
+    if (/<!ENTITY/i.test(XML_SUBSET.exec(text)?.[1] ?? "")) return `${name} declares XML entities, which are not accepted.`;
     if (!wellFormedXml(text)) return `${name} is not well-formed XML.`;
   }
   return null;
@@ -120,7 +164,10 @@ const FORMATS = [
   { mediaType: "application/json", label: "JSON", ext: "json" },
   { mediaType: "application/xml", label: "XML", ext: "xml" },
   { mediaType: "text/markdown", label: "Markdown", ext: "md" },
+  { mediaType: "text/yaml", label: "YAML", ext: "yaml" },
+  { mediaType: "text/csv", label: "CSV", ext: "csv" },
 ];
+const FORMAT_EXT = /\.(txt|json|xml|md|yaml|csv)$/;
 
 interface Props {
   items: MixedItem[];
@@ -270,7 +317,7 @@ export function MixedInputs({ items, onChange, disabled, onBusy, pasteTarget, on
   const setFormat = (mediaType: string) => setEntry((e) => {
     if (!e) return e;
     const f = FORMATS.find((x) => x.mediaType === mediaType);
-    const name = f && /\.(txt|json|xml|md)$/.test(e.name) ? e.name.replace(/\.(txt|json|xml|md)$/, `.${f.ext}`) : e.name;
+    const name = f && FORMAT_EXT.test(e.name) ? e.name.replace(FORMAT_EXT, `.${f.ext}`) : e.name;
     return { ...e, mediaType, name };
   });
   const closeEntry = () => { editing.current = false; setEntry(null); setEntryError(null); };
@@ -344,7 +391,7 @@ export function MixedInputs({ items, onChange, disabled, onBusy, pasteTarget, on
           title={full ? `At most ${MIXED_LIMITS.items} items` : entry ? "Finish or cancel the input you are writing first" : `Add files: ${LIMIT_TEXT}. You can also drop or paste them.`}>Add files…</button>
         <input ref={input} type="file" multiple hidden accept={ACCEPT} disabled={disabled} data-testid="mixed-choose-input"
           onChange={(e) => { const files = Array.from(e.target.files ?? []); e.target.value = ""; add(files); }} />
-        <button type="button" className="btn small" disabled={disabled || full || !!entry} onClick={() => openEntry(null)} data-testid="mixed-write" title="Write a text, JSON or XML input">Write input…</button>
+        <button type="button" className="btn small" disabled={disabled || full || !!entry} onClick={() => openEntry(null)} data-testid="mixed-write" title="Write a text, JSON, XML, Markdown, YAML or CSV input">Write input…</button>
         {pending > 0 && <span className="muted" data-testid="mixed-reading">Reading files…</span>}
         {entry && <span className="muted" data-testid="mixed-entry-open">Add or cancel the input you are writing before sending.</span>}
         {items.length > 0 && <span className="muted" data-testid="mixed-summary">{items.length} input{items.length === 1 ? "" : "s"} · {size(total)}</span>}

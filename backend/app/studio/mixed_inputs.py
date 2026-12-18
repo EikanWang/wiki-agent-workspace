@@ -1,10 +1,12 @@
 """The mixed inputs of a Studio message or run: an ordered list of UTF-8 documents and pictures, checked before
 anything is stored or sent.
 
-- A document is `{name, mediaType, text}`: `text/*`, `application/json`, `application/xml` or an
-  `*/*+json` / `*/*+xml` type (text or application) (an optional UTF-8 or ASCII `charset` parameter; ASCII, there or in an XML declaration, requires ASCII text), at most `DOC_BYTES` of
-  UTF-8. JSON and XML documents must parse: JSON strictly (no NaN / Infinity), XML with expat without a DTD's
-  entity declarations or external entities, so nothing is expanded or fetched.
+- A document is `{name, mediaType, text}`: `text/*`, `application/json`, `application/xml`, an `*/*+json` /
+  `*/*+xml` / `*/*+yaml` type (text or application), or one of the `TEXT_APPLICATION` types of plain-text formats
+  (YAML, TOML, scripts, SQL, CSV, NDJSON, …), with an optional UTF-8 or ASCII `charset` parameter (ASCII, there or
+  in an XML declaration, requires ASCII text), at most `DOC_BYTES` of UTF-8. JSON and XML documents must parse:
+  JSON strictly (no NaN / Infinity; a leading byte order mark is allowed), XML with expat without a DTD's entity
+  declarations or external entities, so nothing is expanded or fetched. Other documents are kept as text.
 - A picture is `{name, mediaType, data_url}`: a `data:image/png|jpeg|webp;base64,` URL of at most `IMAGE_BYTES`
   whose bytes decode as that format with Pillow (fully, not only the header) and at most `IMAGE_PIXELS` pixels.
 - At most `ITEMS` items and `TOTAL_BYTES` decoded bytes together. Names are cleaned (no control characters or path
@@ -43,6 +45,15 @@ _NAME_DROP = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u
 _XML_DECL = re.compile(r"<\?xml\s[^>]*?\bencoding\s*=\s*([\"'])([^\"']*)\1")
 ASCII_NAMES = ("us-ascii", "ascii")
 UTF8_NAMES = ("utf-8", "utf8") + ASCII_NAMES
+# application/* types whose documents are plain UTF-8 text (taken as text, not parsed)
+TEXT_APPLICATION = frozenset({
+    "application/yaml", "application/x-yaml", "application/toml", "application/x-toml", "application/javascript",
+    "application/x-javascript", "application/ecmascript", "application/typescript", "application/x-typescript",
+    "application/x-sh", "application/x-shellscript", "application/sql", "application/x-sql", "application/csv",
+    "application/x-ndjson", "application/ndjson", "application/x-jsonlines", "application/graphql",
+    "application/x-python", "application/x-python-code", "application/x-tex", "application/x-latex",
+    "application/x-httpd-php", "application/x-perl", "application/x-ruby", "application/x-subrip",
+})
 _DOC_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
@@ -100,7 +111,7 @@ def document_kind(mt: str) -> str | None:
         return "json"
     if mt in ("application/xml", "text/xml") or (major in ("application", "text") and minor.endswith("+xml")):
         return "xml"
-    if major == "text":
+    if major == "text" or mt in TEXT_APPLICATION or (major == "application" and minor.endswith("+yaml")):
         return "text"
     return None
 
@@ -129,7 +140,7 @@ def _check_json(text: str) -> str | None:
     if depth > JSON_DEPTH:
         return f"JSON nests deeper than {JSON_DEPTH} levels"
     try:
-        json.loads(text, parse_constant=constant)
+        json.loads(text[1:] if text.startswith("\ufeff") else text, parse_constant=constant)
     except (ValueError, RecursionError) as exc:
         return f"not valid JSON: {exc}"
     return None
@@ -255,7 +266,7 @@ def parse_items(raw: Any) -> list[dict[str, Any]]:
         else:
             kind = document_kind(mt)
             if kind is None:
-                raise _err("a document is text/*, JSON or XML", "unsupported_media_type", i, "mediaType")
+                raise _err("a document is text/*, JSON, XML or another plain-text format", "unsupported_media_type", i, "mediaType")
             text = item["text"]
             if not isinstance(text, str):
                 raise _err("a document's text is a string", "invalid_document", i, "text")

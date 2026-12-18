@@ -895,3 +895,38 @@ async def test_a_project_is_removed_once_its_discussions_answers_are_interrupted
     discussion.LOST.add("att-1")  # (its result could not be recorded)
     assert host.session.read(discussion.answering, p) is False
     await h.ok("post", f"/projects/{p}/remove", {"confirm": p})
+
+
+async def test_repeated_inputs_of_every_kind_reach_the_agent_each_in_its_own_place(api, settings, monkeypatch):
+    written = _written(monkeypatch)
+    h, p, root = await _blank(api, settings)
+    start = await _working_copy(h, root)
+    t = await _thread(h, root)
+    _files()
+    _queue(REPLY)
+    same = doc("same.md", "# Same\n")
+    items = [image("a.png", PNG, "image/png"), same, image("a.png", PNG, "image/png"),
+             doc("cfg.yaml", "steps: [a, b]\n", "application/x-yaml"), same,
+             doc("tree.xml", "<tree><leaf/></tree>", "application/xml"), image("b.webp", WEBP, "image/webp"),
+             doc("data.json", '[{"k": 1}]', "application/json"), image("a.png", PNG, "image/png")]
+    view, a, _ = await _send(h, t, "", start, items)
+    assert a["status"] == "done", a
+    files = _files()
+    assert [Path(f).name for f in files] == ["01-a.png", "03-a.png", "07-b.webp", "09-a.png"]
+    assert [written[f] for f in files] == [PNG, PNG, WEBP, PNG]
+    prompt = (_state() / "opencode_last_prompt").read_text()
+    assert "The message comes with 9 inputs, in this order" in prompt
+    heads = [f"Input {n}: {i['name']} ({i['mediaType']})" for n, i in enumerate(items, 1)]
+    at = [prompt.index(s) for s in heads]
+    assert at == sorted(at)
+    assert prompt.count("# Same\n") == 2 and "steps: [a, b]" in prompt
+    assert view["messages"][-2]["items"] == [{"name": i["name"], "mediaType": i["mediaType"]} for i in items]
+
+
+def test_a_documents_marker_is_one_its_text_does_not_hold():
+    digest = "ab" * 32
+    assert discussion._marker(3, "plain", digest) == f"INPUT 3 {digest[:8]}"
+    tricky = f"text with INPUT 3 {digest[:8]}>>> inside"
+    tag = discussion._marker(3, tricky, digest)
+    assert tag.startswith("INPUT 3 ") and tag not in tricky
+    assert discussion._marker(3, tricky, digest) == tag  # (the same for every retry of the turn)

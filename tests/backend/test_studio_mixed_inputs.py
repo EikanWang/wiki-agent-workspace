@@ -214,3 +214,49 @@ def test_picture_size_and_pixel_limits():
     assert len(buf.getvalue()) < mi.IMAGE_BYTES
     _fails([{"mediaType": "image/png", "data_url": _url("image/png", buf.getvalue())}], "image_too_large",
            "items[0].data_url")
+
+
+def test_any_combination_and_count_of_repeated_kinds_keeps_order_and_content():
+    png, jpg, webp = (_url(mt, _picture(f)) for mt, f in (("image/png", "PNG"), ("image/jpeg", "JPEG"), ("image/webp", "WEBP")))
+    kinds = [
+        {"name": "t.txt", "mediaType": "text/plain", "text": "plain"},
+        {"name": "p.png", "mediaType": "image/png", "data_url": png},
+        {"name": "d.json", "mediaType": "application/json", "text": '{"k": [1]}'},
+        {"name": "d.xml", "mediaType": "application/xml", "text": "<r k='1'/>"},
+        {"name": "j.jpg", "mediaType": "image/jpeg", "data_url": jpg},
+        {"name": "c.yaml", "mediaType": "application/x-yaml", "text": "a: 1\n"},
+        {"name": "w.webp", "mediaType": "image/webp", "data_url": webp},
+    ]
+    for k in range(1, mi.ITEMS + 1):  # every count, each kind repeated, in rotating orders
+        items = [dict(kinds[(i * 3 + k) % len(kinds)]) for i in range(k)]
+        out = mi.parse_items(items)
+        assert [(o["name"], o["mediaType"]) for o in out] == [
+            (i["name"], "application/x-yaml" if i["name"] == "c.yaml" else i["mediaType"]) for i in items]
+        assert all(("data" in o) == ("data_url" in i) for o, i in zip(out, items))
+        assert all(o.get("text") == i.get("text") for o, i in zip(out, items) if "text" in i)
+    only = mi.parse_items([kinds[1]] * mi.ITEMS)
+    assert len(only) == mi.ITEMS and len({o["data"] for o in only}) == 1
+
+
+@pytest.mark.parametrize("mt", [
+    "application/yaml", "application/x-yaml", "application/vnd.example+yaml", "application/toml",
+    "application/javascript", "application/x-sh", "application/sql", "application/csv", "application/x-ndjson",
+    "application/typescript", "application/x-python", "text/x-typescript", "application/x-tex; charset=utf-8",
+])
+def test_other_plain_text_formats_are_documents(mt):
+    out = mi.parse_items([{"name": "", "mediaType": mt, "text": "a: 1\n{not: json\n<not xml"}])
+    assert out == [{"name": "document-1.txt", "mediaType": mt.split(";")[0], "text": "a: 1\n{not: json\n<not xml"}]
+
+
+@pytest.mark.parametrize("mt", ["application/pdf", "application/octet-stream", "application/zip",
+                                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                "image/svg+xml", "application/x-yaml; charset=latin-1"])
+def test_binary_and_unknown_application_types_stay_refused(mt):
+    _fails([{"mediaType": mt, "text": "x"}], "unsupported_media_type", "items[0].mediaType")
+
+
+def test_a_json_document_may_start_with_a_byte_order_mark():
+    out = mi.parse_items([{"mediaType": "application/json", "text": '\ufeff{"a": 1}'}])
+    assert out[0]["text"] == '\ufeff{"a": 1}'
+    _fails([{"mediaType": "application/json", "text": "\ufeff"}], "invalid_document", "items[0].text")
+    _fails([{"mediaType": "application/json", "text": '{"a": 1}\ufeff'}], "invalid_document", "items[0].text")
