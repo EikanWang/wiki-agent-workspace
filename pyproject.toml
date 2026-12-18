@@ -21,6 +21,7 @@ dependencies = [
   "mammoth>=1.6",
   "python-pptx>=1.0",
   "pypdf>=5.0",
+  "Pillow>=10.0",
 ]
 
 [project.optional-dependencies]
