@@ -7,12 +7,12 @@ written. The session's CLI then gets one message that lists every input in its p
 
 - a picture is written to a file (on the session's machine for a remote session) and attached to the turn the way
   the provider takes pictures (OpenCode `--file`, Codex `--image`, Claude Code reads the path the message names);
-- a document is given in full in the message between markers its text does not hold, when the whole message stays
-  small enough to be one command-line argument (`INLINE_BYTES`; for a remote session, as it is after the two layers
-  of shell quoting that carry it over ssh, `INLINE_BYTES_REMOTE`; Codex reads the message on stdin, so always). A
-  larger message gives every document as a file instead (OpenCode `--file`, the others read the path it names).
-  Whatever the inputs (pictures only too), a message still too long to be that argument (`SEND_BYTES`,
-  `SEND_BYTES_REMOTE`, measured the same way) is refused before anything is written (`fits`).
+- a document is given in full in the message between markers its text does not hold, when the command that runs
+  the turn stays within the system's limits (`argv_fits`) with it there; else every document is given as a file
+  (OpenCode `--file`, the others read the path it names). Codex reads the message on stdin, so always inline.
+  The command checked is the real one, with the files' real paths, before anything is written (monitor.py,
+  `_send_command`): for a remote session, the ssh command whose one argument carries the whole remote command, the
+  message quoted twice in it. A message too long even so (pictures only, none, or documents as files) is refused.
 
 The text of the message may be empty when it has inputs: it then says so.
 """
@@ -20,26 +20,27 @@ The text of the message may be empty when it has inputs: it then says so.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
-import shlex
 from typing import Any
 
-# the message as one argv entry (Linux limits one to 128 KiB). A remote session's command is one argv entry of ssh
-# and of the remote shell: the message quoted twice (development.targets.SshTarget.spawn_argv quotes the argv into a
-# script, then the script), with room left for the rest of that command
-INLINE_BYTES = 96 * 1024
-INLINE_BYTES_REMOTE = 96 * 1024
-# the most a message can take at all: one argv entry (MAX_ARG_STRLEN, with its NUL); remotely, with room for the
-# rest of the ssh command (PATH, cd, env, the CLI's options and the files' paths)
-SEND_BYTES = 128 * 1024 - 1
-SEND_BYTES_REMOTE = 120 * 1024
-# a generous path for a file not written yet
-_PROBE_PATH = "/" + "x" * 200
+# Linux: one argument (or variable) of a new program at most MAX_ARG_STRLEN bytes, its NUL included; all of them,
+# with the pointers to them, within ARG_MAX (here, less a margin)
+MAX_ARG_STRLEN = 32 * 4096
+_ARG_MAX_MARGIN = 4096
 
 
-def remote_size(message: str) -> int:
-    """The bytes `message` takes in a remote session's command line (quoted as an argument, then within the script)."""
-    return len(shlex.quote(shlex.quote(message)).encode("utf-8"))
+def argv_fits(argv: list[str], env: dict[str, str] | None = None) -> bool:
+    """Whether a program can be started with `argv` and `env` (None: this process's environment)."""
+    env = dict(os.environ) if env is None else env
+    strings = [a.encode("utf-8", "surrogateescape") for a in argv] + [f"{k}={v}".encode("utf-8", "surrogateescape") for k, v in env.items()]
+    if any(len(b) + 1 > MAX_ARG_STRLEN for b in strings):
+        return False
+    try:
+        arg_max = os.sysconf("SC_ARG_MAX")
+    except (ValueError, OSError):
+        arg_max = 2 * 1024 * 1024
+    return sum(len(b) + 1 + 8 for b in strings) + 16 <= arg_max - _ARG_MAX_MARGIN
 NO_TEXT = "(no text: see the inputs below)"
 EXT = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
 
@@ -108,32 +109,3 @@ def compose(text: str, items: list[dict[str, Any]], paths: dict[str, str] | None
             tag = _tag(n, it["text"])
             parts += [f"{head}: a document, in full between <<<{tag} and {tag}>>>:", f"<<<{tag}", it["text"], f"{tag}>>>"]
     return "\n".join(parts)
-
-
-def size(message: str, remote: bool) -> int:
-    """The bytes `message` takes in the command line of a local or remote session."""
-    return remote_size(message) if remote else len(message.encode("utf-8"))
-
-
-def _probe(text: str, items: list[dict[str, Any]], inline: bool, pictures: int, provider: str) -> str:
-    """The message as it will be, the files' paths not known yet (each given a generous one)."""
-    if items:
-        return compose(text, items, {f: _PROBE_PATH for f, _ in files_of(items, inline)})
-    if pictures and provider == "claude":  # the older pictures: Claude Code gets their paths appended (monitor._send_argv)
-        return text + "\n\n" + "\n".join(f"[Attached image: {_PROBE_PATH}]" for _ in range(pictures))
-    return text
-
-
-def fits_inline(text: str, items: list[dict[str, Any]], provider: str, remote: bool) -> bool:
-    """Whether the documents can be given in the message itself (Codex: always, it reads the message on stdin)."""
-    if provider == "codex" or not any("data" not in it for it in items):
-        return True
-    return size(_probe(text, items, True, 0, provider), remote) <= (INLINE_BYTES_REMOTE if remote else INLINE_BYTES)
-
-
-def fits(text: str, items: list[dict[str, Any]], provider: str, remote: bool, inline: bool = False, pictures: int = 0) -> bool:
-    """Whether the message can be sent at all: with its inputs (documents inline or as files, per `inline`), or the
-    older `pictures` (their count), it is small enough to be one command-line argument (Codex: always, stdin)."""
-    if provider == "codex":
-        return True
-    return size(_probe(text, items, inline, pictures, provider), remote) <= (SEND_BYTES_REMOTE if remote else SEND_BYTES)

@@ -1175,14 +1175,36 @@ async def _remote_argv(ctx: AppContext, machine: str, provider: str, argv: list[
     t = remote.target(ctx, machine)
     try:
         env_file = await envfwd.push(t)
-        if provider == "opencode":
-            cfg = await t.expand(f"{t.host.work_dir.rstrip('/')}/opencode/opencode.json") if t.host.work_dir.startswith(("~", "/")) else ""
-            if cfg:
-                argv = ["sh", "-c", 'if [ -f "$1" ]; then OPENCODE_CONFIG=$1; export OPENCODE_CONFIG; fi; shift; exec "$@"', "_", cfg, *argv]
+        cfg = await _remote_config(t, provider)
     except TargetError as exc:
         raise ApiError(502 if exc.code == "DEV_HOST_UNREACHABLE" else 400, exc.code, exc.message)
+    return _remote_wrap(t, provider, argv, cwd, cfg, env_file, tty)
+
+
+async def _remote_config(t: Any, provider: str) -> str:
+    """The opencode settings the machine's setup copied there (their path; "": none)."""
+    if provider != "opencode" or not t.host.work_dir.startswith(("~", "/")):
+        return ""
+    return await t.expand(f"{t.host.work_dir.rstrip('/')}/opencode/opencode.json")
+
+
+def _remote_wrap(t: Any, provider: str, argv: list[str], cwd: str, cfg: str, env_file: str | None, tty: bool = False) -> list[str]:
+    if cfg:
+        argv = ["sh", "-c", 'if [ -f "$1" ]; then OPENCODE_CONFIG=$1; export OPENCODE_CONFIG; fi; shift; exec "$@"', "_", cfg, *argv]
     out, _, _ = t.spawn_argv(argv, cwd, {"PWD": cwd}, ssh_opts=["-tt"] if tty else None, env_file=env_file)
     return out
+
+
+async def _remote_env_file(t: Any) -> str | None:
+    """A path as long as the one `envfwd.push` will give the machine's forwarded environment (None: none forwarded),
+    for measuring the command before anything is written there."""
+    from .machines import envfwd
+
+    if not envfwd.collect(t.host):
+        return None
+    wd = t.host.work_dir
+    base = await t.expand(wd) if wd == "~" or wd.startswith(("~/", "/")) else wd
+    return f"{base.rstrip('/')}/run/env-{'0' * 16}.sh"
 
 
 async def _remote_cwd(ctx: AppContext, machine: str, directory: str | None) -> str:
@@ -1195,23 +1217,24 @@ async def _remote_cwd(ctx: AppContext, machine: str, directory: str | None) -> s
         raise ApiError(502, getattr(exc, "code", "DEV_HOST_UNREACHABLE"), getattr(exc, "message", str(exc)))
 
 
-def _local_files(ctx: AppContext, files: list[tuple[str, bytes]]) -> list[str]:
-    """Files of a message (its pictures, its documents too large to go inline) on this server: their paths."""
+REMOTE_ATTACHMENTS = "~/.cache/wiki-agent-workspace/attachments"
+
+
+def _local_dir(ctx: AppContext) -> str:
+    """Where the files of a new message go on this server (not made yet)."""
+    return str(ctx.settings.snapshots_dir / "attachments" / f"monitor-{new_id()}")
+
+
+def _write_local(d: str, files: list[tuple[str, bytes]]) -> list[str]:
     if not files:
         return []
-    d = ctx.settings.snapshots_dir / "attachments" / f"monitor-{new_id()}"
-    d.mkdir(parents=True, exist_ok=True)
+    Path(d).mkdir(parents=True, exist_ok=True)
     out = []
     for name, raw in files:
-        f = d / name
+        f = Path(d) / name
         f.write_bytes(raw)
         out.append(str(f))
     return out
-
-
-def _local_images(ctx: AppContext, pictures: list[tuple[bytes, str]]) -> list[str]:
-    """The pasted pictures as files of this server (the provider is given their paths)."""
-    return _local_files(ctx, [(f"image-{n}.{ext}", raw) for n, (raw, ext) in enumerate(pictures, 1)])
 
 
 async def _remote_files(ctx: AppContext, machine: str, files: list[tuple[str, bytes]]) -> list[str]:
@@ -1222,18 +1245,21 @@ async def _remote_files(ctx: AppContext, machine: str, files: list[tuple[str, by
 
     t = remote.target(ctx, machine)
     try:
-        d = await t.expand(f"~/.cache/wiki-agent-workspace/attachments/monitor-{new_id()}")
-        out = []
-        for name, raw in files:
-            f = f"{d}/{name}"
-            script = f"mkdir -p {shlex.quote(d)} && umask 077 && cat > {shlex.quote(f)}"
-            rc, _, err = await t.run(["sh", "-c", script], timeout=120, stdin=raw)
-            if rc != 0:
-                raise ApiError(502, "ATTACHMENT_COPY_FAILED", f"could not copy {name} to {machine}: {err.strip()[:300]}")
-            out.append(f)
-        return out
+        return await _write_remote(t, machine, await t.expand(f"{REMOTE_ATTACHMENTS}/monitor-{new_id()}"), files)
     except TargetError as exc:
         raise ApiError(502 if exc.code == "DEV_HOST_UNREACHABLE" else 400, exc.code, exc.message)
+
+
+async def _write_remote(t: Any, machine: str, d: str, files: list[tuple[str, bytes]]) -> list[str]:
+    out = []
+    for name, raw in files:
+        f = f"{d}/{name}"
+        script = f"mkdir -p {shlex.quote(d)} && umask 077 && cat > {shlex.quote(f)}"
+        rc, _, err = await t.run(["sh", "-c", script], timeout=120, stdin=raw)
+        if rc != 0:
+            raise ApiError(502, "ATTACHMENT_COPY_FAILED", f"could not copy {name} to {machine}: {err.strip()[:300]}")
+        out.append(f)
+    return out
 
 
 async def _remote_images(ctx: AppContext, machine: str, pictures: list[tuple[bytes, str]]) -> list[str]:
@@ -1241,24 +1267,50 @@ async def _remote_images(ctx: AppContext, machine: str, pictures: list[tuple[byt
     return await _remote_files(ctx, machine, [(f"image-{n}.{ext}", raw) for n, (raw, ext) in enumerate(pictures, 1)])
 
 
-async def _message_files(ctx: AppContext, provider: str, machine: str | None, text: str, items: list[dict[str, Any]],
-                         pictures: list[tuple[bytes, str]]) -> tuple[str, dict[str, Any]]:
-    """The message the CLI gets and its files (`images`, `files`, `listed` for `_send_argv`), written where the
-    session runs: the mixed inputs in their order (monitor_items), or the older pasted pictures."""
-    inline = mitems.fits_inline(text, items, provider, bool(machine))
-    # every message, whatever its inputs (pictures only, none, documents inline or as files), before anything is written
-    if not mitems.fits(text, items, provider, bool(machine), inline, len(pictures)):
+async def _send_command(ctx: AppContext, provider: str, sid: str, machine: str | None, text: str, items: list[dict[str, Any]],
+                        pictures: list[tuple[bytes, str]], cwd: str, version: str | None, exe: str | None,
+                        controls: dict[str, Any], env: dict[str, str] | None) -> tuple[list[str], bytes | None]:
+    """The command that runs the turn and its stdin; the message's files written where the session runs (the mixed
+    inputs in their order, monitor_items, or the older pasted pictures). The documents go inline when the command
+    allows it, else as files; the command is checked as it will run (the files' paths, for a remote session the ssh
+    command around it) before anything is written, and a message too long even so is refused."""
+    from .development.targets import TargetError
+
+    t = remote.target(ctx, machine) if machine else None
+    try:
+        d = await t.expand(f"{REMOTE_ATTACHMENTS}/monitor-{new_id()}") if t else _local_dir(ctx)
+        cfg, env_file = (await _remote_config(t, provider), await _remote_env_file(t)) if t else ("", None)
+    except TargetError as exc:
+        raise ApiError(502 if exc.code == "DEV_HOST_UNREACHABLE" else 400, exc.code, exc.message)
+
+    def plan(inline: bool) -> tuple[list[tuple[str, bytes]], list[str], bytes | None, bool]:
+        if items:
+            files = mitems.files_of(items, inline)  # (in item order)
+            paths = {name: f"{d}/{name}" for name, _ in files}
+            message = mitems.compose(text, items, paths)
+            ctl: dict[str, Any] = {"images": [paths[mitems.file_name(n, it)] for n, it in enumerate(items, 1) if "data" in it],
+                                   "files": [paths[name] for name, _ in files], "listed": True}
+        else:
+            files = [(f"image-{n}.{ext}", raw) for n, (raw, ext) in enumerate(pictures, 1)]
+            message, ctl = text, {"images": [f"{d}/{name}" for name, _ in files]}
+        argv, stdin = _send_argv(ctx, provider, sid, message, cwd, version, exe, **controls, **ctl)
+        ok = mitems.argv_fits(_remote_wrap(t, provider, argv, cwd, cfg, env_file), None) if t else mitems.argv_fits(argv, env)
+        return files, argv, stdin, ok
+
+    files, argv, stdin, ok = plan(True)
+    if not ok and any("data" not in it for it in items):
+        files, argv, stdin, ok = plan(False)
+    if not ok:  # (before anything is written)
         raise bad_request("the message is too long to be sent" + (" with its inputs" if items or pictures else "") + ": shorten its text",
                           "MESSAGE_TOO_LONG")
-    if not items:
-        images = await _remote_images(ctx, machine, pictures) if machine else _local_images(ctx, pictures)
-        return text, {"images": images}
-    files = mitems.files_of(items, inline)
-    written = await _remote_files(ctx, machine, files) if machine else _local_files(ctx, files)
-    paths = {name: p for (name, _), p in zip(files, written)}
-    images = [paths[mitems.file_name(n, it)] for n, it in enumerate(items, 1) if "data" in it]
-    # (`files_of` lists them in item order)
-    return mitems.compose(text, items, paths), {"images": images, "files": written, "listed": True}
+    if t:
+        try:
+            await _write_remote(t, machine or "", d, files)
+        except TargetError as exc:
+            raise ApiError(502 if exc.code == "DEV_HOST_UNREACHABLE" else 400, exc.code, exc.message)
+        return await _remote_argv(ctx, machine or "", provider, argv, cwd), stdin
+    _write_local(d, files)
+    return argv, stdin
 
 
 @router.post("/monitor/session/{provider}/{sid}/send", status_code=202)
@@ -1289,19 +1341,14 @@ async def send(provider: str, sid: str, body: SendIn, machine: str | None = Mach
         if tool and not tool.get("ok"):
             raise ApiError(503, "PROVIDER_UNAVAILABLE", f"{provider} is not installed on {machine} (as of its last probe)")
         cwd = await _remote_cwd(ctx, machine, snap.directory)
-        message, files = await _message_files(ctx, provider, machine, body.text, items, pictures)
-        controls.update(files)
-        argv, stdin = _send_argv(ctx, provider, sid, message, cwd, str(tool.get("version") or "") or None, remote.bin_of(ctx, machine, provider),
-                                 **controls)
-        argv = await _remote_argv(ctx, machine, provider, argv, cwd)
+        argv, stdin = await _send_command(ctx, provider, sid, machine, body.text, items, pictures, cwd, str(tool.get("version") or "") or None,
+                                          remote.bin_of(ctx, machine, provider), controls, None)
         lcwd, lenv = None, None
     else:
         cwd = snap.directory if snap.directory and Path(snap.directory).is_dir() else str(Path.home())
         version = (await ctx.providers.capabilities("opencode")).version if provider == "opencode" else None
-        message, files = await _message_files(ctx, provider, None, body.text, items, pictures)
-        controls.update(files)
-        argv, stdin = _send_argv(ctx, provider, sid, message, cwd, version, **controls)
         lcwd, lenv = cwd, agent_env(None, cwd)
+        argv, stdin = await _send_command(ctx, provider, sid, None, body.text, items, pictures, cwd, version, None, controls, lenv)
     st: dict[str, Any] = {"state": "running", "started_at": _iso(time.time()), "rc": None, "output": "", "busy_warning": snap.turn_open}
     _sending[key] = st
 
