@@ -8,6 +8,10 @@
 <header><a href="index.html">Wiki Agent Workspace / User guide</a></header>
 <main>
 Part of <a href="pr-development.html">PR Development</a><h1 id="the-agent-panel">The agent panel</h1>
+<blockquote>
+<p><strong>Example: Check the impact of a rename.</strong> In the workspace's agent panel, ask “Where is <code>add</code> used? List its callers without changing files.” Open a listed caller and verify the import before planning the rename.</p>
+</blockquote>
+<p><a class="screenshot" href="images/editor.png"><img src="images/editor.png" alt="Ask mode with a question about callers of add in the lower right"><span>Ask mode with a question about callers of add in the lower right · Open full size</span></a></p>
 <p>Choose what to do — <strong>Implement</strong>, <strong>Ask</strong>, <strong>Fix</strong>, <strong>Write tests</strong>, <strong>Explain</strong>, <strong>Verify against wiki</strong>, and for a
 PR <strong>Address review comments</strong> / <strong>Fix failing CI</strong> — and describe it. Each request is a <em>task</em>; <em>continue task N</em>
 adds to the latest one (the agent keeps its context), otherwise a new task starts. Requests made in the editor appear

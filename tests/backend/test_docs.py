@@ -18,6 +18,8 @@ def test_html_feature_guides_are_current(tmp_path):
     assert {p.name for p in guide.glob("*.html")} == {p.name for p in tmp_path.glob("*.html")}
     for page in tmp_path.glob("*.html"):
         assert page.read_bytes() == (guide / page.name).read_bytes(), "Run scripts/build_guide.py"
+        if page.name != "index.html":
+            assert "<strong>Example:" in page.read_text("utf-8"), page.name
 
 
 def test_relative_links_in_docs_resolve():

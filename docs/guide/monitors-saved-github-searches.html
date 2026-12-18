@@ -8,7 +8,10 @@
 <header><a href="index.html">Wiki Agent Workspace / User guide</a></header>
 <main>
 Part of <a href="reviews-github.html">Reviews (GitHub)</a><h1 id="monitors-saved-github-searches">Monitors (saved GitHub searches)</h1>
-<p id="topic-3"><strong>Monitors</strong> (next to <strong>Review queue</strong> at the top of the Reviews sidebar) follows pull requests and issues of a
+<blockquote>
+<p><strong>Example: Follow incoming bugs.</strong> In <strong>Monitors → Add a rule…</strong>, enter your repository and <code>is:open is:issue label:bug</code>. Name it <code>Open bugs</code>. Open the rule today and again after someone comments on a matching issue. Look for the <strong>updated</strong> marker.</p>
+</blockquote>
+<p id="topic-8"><strong>Monitors</strong> (next to <strong>Review queue</strong> at the top of the Reviews sidebar) follows pull requests and issues of a
 repository that match a rule of yours, independent of the review queue, its badge and Deferred. <strong>＋ Add a rule…</strong>:
 the repository (<code>owner/repository</code>), a GitHub search (<code>is:open label:bug -author:@me</code>; add <code>is:pr</code> or <code>is:issue</code> for
 one kind) and an optional name. Rules are grouped by repository; click one to list what it matches (the most

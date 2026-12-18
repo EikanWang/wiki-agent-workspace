@@ -32,6 +32,19 @@ def page(title, body):
 
 def build(output):
     md = MarkdownIt('commonmark', {'html': False}).enable(['table', 'strikethrough'])
+    def screenshot(renderer, tokens, idx, options, env):
+        token = tokens[idx]
+        source = token.attrGet('src')
+        if not source.startswith('guide/images/'):
+            return renderer.image(tokens, idx, options, env)
+        if not (DOCS / source).is_file():
+            raise FileNotFoundError(source)
+        path = escape(source.removeprefix('guide/'))
+        caption = escape(token.content)
+        return (f'<a class="screenshot" href="{path}"><img src="{path}" alt="{caption}">'
+                f'<span>{caption} · Open full size</span></a>')
+
+    md.add_render_rule('image', screenshot)
     tokens = md.parse((DOCS / 'USER_GUIDE.md').read_text(encoding='utf-8'))
     sections = {}
     destinations = {}
@@ -112,6 +125,8 @@ def build(output):
         cards.append('<section>' + items[0] + '<ul>' + ''.join(items[1:]) + '</ul></section>')
 
     pages['index.html'] = page('User guide', '''<h1>Find a feature</h1>
+<p>Each guide starts with a practical example. Select any screenshot to see it full size.
+Screenshots show a sample workspace.</p>
 <label hidden>Search by feature or control name
 <input type="search" placeholder="Try Upload, New chat or Diff review"></label>
 <p role="status"></p>

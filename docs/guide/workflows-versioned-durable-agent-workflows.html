@@ -8,7 +8,11 @@
 <header><a href="index.html">Wiki Agent Workspace / User guide</a></header>
 <main>
 Part of <a href="agent-systems-teams-of-agents.html">Agent systems (teams of agents)</a><h1 id="workflows-versioned-durable-agent-workflows">Workflows (versioned, durable agent workflows)</h1>
-<details><summary>On this page</summary><ul><li><a href="#data-flow-workflows-and-the-data-editor-schema-4">Data-flow workflows and the Data editor (schema 4)</a></li><li><a href="#the-component-library">The component library</a></li><li><a href="#topic-517">Component library</a></li><li><a href="#agents-placed-in-a-workflow-the-agent-stencil">Agents placed in a workflow (the Agent stencil)</a></li><li><a href="#composite-agents-a-workflow-called-as-an-agent">Composite Agents (a workflow called as an Agent)</a></li></ul></details>
+<details><summary>On this page</summary><ul><li><a href="#data-flow-workflows-and-the-data-editor-schema-4">Data-flow workflows and the Data editor (schema 4)</a></li><li><a href="#the-component-library">The component library</a></li><li><a href="#topic-525">Component library</a></li><li><a href="#agents-placed-in-a-workflow-the-agent-stencil">Agents placed in a workflow (the Agent stencil)</a></li><li><a href="#composite-agents-a-workflow-called-as-an-agent">Composite Agents (a workflow called as an Agent)</a></li></ul></details>
+<blockquote>
+<p><strong>Example: Trace a data dependency.</strong> In <strong>Workflows</strong>, add the <strong>Profile analysis (native, schema 4)</strong> template. Open its design and follow the connection from the input profile to the analysis step. Select the step and inspect the input mapping before editing it.</p>
+</blockquote>
+<p><a class="screenshot" href="images/workflow.png"><img src="images/workflow.png" alt="Profile analysis in the Designer with connected inputs and processing steps"><span>Profile analysis in the Designer with connected inputs and processing steps · Open full size</span></a></p>
 <p>Choose <strong>Agent Studio → Workflows</strong> to see your workflows: definitions made of agents, tasks, waits, bounded
 loops and an end node, run by a durable engine that survives server restarts. The format, the engine and the live
 configuration are described in <a href="../WORKFLOWS.md">WORKFLOWS.md</a>.</p>
@@ -379,7 +383,7 @@ changed <code>requiredIds</code> and the first differing value, <code>visible.co
 </li>
 </ul>
 <h2 id="the-component-library">The component library</h2>
-<p id="topic-517"><strong>Component library</strong> (under the Skill packages in the sidebar) lists what this host can put into a workflow:
+<p id="topic-525"><strong>Component library</strong> (under the Skill packages in the sidebar) lists what this host can put into a workflow:
 Skills, Agents, workflows, data types, examples, models, tools and stencils. See
 <a href="../WORKFLOWS.md#the-component-library">WORKFLOWS.md</a> for the rules and the API.</p>
 <ul>

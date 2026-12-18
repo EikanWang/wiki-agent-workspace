@@ -21,6 +21,10 @@ Contents: [Signing in](#signing-in) · [Window layout](#window-layout) · [Folde
 
 ## Signing in
 
+> **Example: Open your wiki on a second computer.** Visit the address your installer supplied. Enter your access token in the sign-in form and submit it. Your workspace opens. Reload the tab to check that the browser remembers your session.
+
+![Sign-in options and the empty access token field](guide/images/sign-in.png)
+
 **Continue with GitHub** works out of the box when the server's `gh` CLI is logged in (its account is the
 server's owner): the first click takes you to GitHub's **Create GitHub App** page (one click, filled in), then to
 GitHub's sign-in/authorize page, then into the app. Only the owner's GitHub account can complete that first setup
@@ -33,6 +37,10 @@ GitHub name or email) ends it. Pushes and pull requests always use the server's 
 Git/GitHub credentials, whoever is signed in.
 
 ## Window layout
+
+> **Example: Give a wide table more room.** Fold the file tree and the discussions panel using the arrows on their dividers. Read across the table, then reopen the discussions panel to ask a question without leaving the document.
+
+![The file tree, document outline, reader and discussions panel side by side](guide/images/reader.png)
 
 ```
 ┌ top bar: Sidebar · ← → · ▣ workspace ▾ · folder · document session · Lock · Document | Terminal | Chats | Diff · Recent · Aa ┐
@@ -75,6 +83,10 @@ Git/GitHub credentials, whoever is signed in.
 
 ## Folders (multi-root)
 
+> **Example: Compare two documentation sets.** Open your product wiki, then use **＋ → Add folder** to add the server folder containing support notes. Expand both roots. You can now open their respective `README.md` files in separate tabs.
+
+![The folder picker lists directories on the server](guide/images/folder.png)
+
 One window can hold several wiki folders side by side, like VS Code's "Add folder to workspace". Each folder is an
 independent root: its own documents, discussions, agent sessions, locks, reviews, *Viewed* marks and Git
 state. Nothing is shared between folders except your login, terminals and preferences.
@@ -102,6 +114,10 @@ state. Nothing is shared between folders except your login, terminals and prefer
 
 ### Workspaces (named sets of folders)
 
+> **Example: Separate release work from research.** Choose **New workspace…**, name it `Release`, and pick the release notes folder. Open a checklist, switch to **Default**, then return to **Release**. The checklist tab belongs to that workspace.
+
+![The workspace menu shows the current workspace and New workspace](guide/images/workspace.png)
+
 Like VS Code windows: a **workspace** is a named set of folders with its own **document tabs** and **terminals**.
 The **▣ name ▾** menu in the top bar lists them:
 
@@ -120,6 +136,8 @@ The **▣ name ▾** menu in the top bar lists them:
   reload with a notice).
 
 ### Chats: talk with a project directly
+
+> **Example: Get oriented in a project.** Click the chat icon beside the project folder. Ask “Which documents explain checkout? Give me a reading order with file paths.” Follow a suggested link and check the section it points to.
 
 **Chats** (top bar, next to Terminal; or the **chat** icon on a project's row in the file tree) opens a page of its
 own: a bar with the **Project** (any folder of the window) and the **Chat** menu (*＋ New chat* or one of the
@@ -172,6 +190,10 @@ permissions. No scheduler, milestone tracking, or confirmed write actions are en
 
 ### Searching
 
+> **Example: Trace a checkout rule.** Press **Ctrl+Shift+F** (Mac: **⌘⇧F**) and enter `checkout`. Choose the hit under `architecture.md` to jump to the passage, then use **Ctrl+F** (Mac: **⌘F**) to find other mentions in that file.
+
+![Contents search for checkout with matching lines in the sidebar](guide/images/search.png)
+
 - **Search above the Wiki tree** looks through every open folder: **Names** (file and folder names; `*.docx`
   works) or **Contents** (the text in Markdown, text, Word, PowerPoint, Visio and PDF files; at least 2
   characters). **Aa** matches case, **ab** whole words only. Hover a folder (or a root folder) and click its search icon
@@ -185,12 +207,18 @@ permissions. No scheduler, milestone tracking, or confirmed write actions are en
 
 ### Creating files and folders
 
+> **Example: Start a release log.** Hover over your wiki root, choose **New file**, and enter `releases/april/checklist.md`. Press Enter. The tree gains the missing folders and the new checklist opens for editing.
+
+![A nested path entered in the new file field in the wiki tree](guide/images/new-file.png)
+
 Hover a folder (or a root folder) in the tree: **＋🗎** creates a file, **＋🗀** a folder, with a name box right
 in the tree (Enter creates, Esc cancels). A path such as `notes/2026/today.md` creates the folders on the way. A new
 Markdown or text file opens in the editor (a Markdown file starts with a heading from its name). Existing names,
 locked folders and paths through links that leave the folder are refused, with the reason under the name box.
 
 ### Uploading from your computer
+
+> **Example: Attach a design brief.** Hover over `releases/april`, choose **↥ → Upload files…** and select `brief.pdf` on your laptop. When the upload finishes, open the PDF from that folder to check the first page.
 
 Files on the computer you browse from can be uploaded into a folder of the wiki tree, of **Local files** (also a
 folder on a machine) and of a **PR Development** worktree (its explorer):
@@ -207,6 +235,8 @@ folder on a machine) and of a **PR Development** worktree (its explorer):
   in the wiki) are refused, as are locked wiki folders.
 
 ## Local files
+
+> **Example: Read a build log outside the wiki.** Open **Local files**, browse to your project's build directory on the server and open `build.log`. Use **Chat with the agent** on the file and ask “Which error appears first? Quote the line.” Compare the quote with the log.
 
 **Local files** (the folder icon of the activity bar) browses and edits any folder or file on the server, like a file
 manager — no wiki features (discussions, locks, versions), just the files. **📂** (**Open a folder…**) adds a folder
@@ -259,6 +289,8 @@ The agent's sessions live on the machine, so **Continue a session…** / **🔗*
 (`agents.opencode.mode = "cli"`), as for PR Development on a machine.
 
 ## Reviews (GitHub)
+
+> **Example: Resolve a question before reviewing a PR.** Open a pull request from **Review queue**. On a thread about a missing test choose **Ask agent…** and ask “Which changed lines would the suggested test exercise?” Check the answer against the diff before replying on GitHub.
 
 When you sign in with **Continue with GitHub** as the account the server's `gh` CLI is logged in as (the server's
 owner), the activity bar gets **Reviews** (a pull-request icon with the number of PRs the list shows with your
@@ -771,6 +803,8 @@ in titles only, and edit each list of repositories, labels and keywords (**Save 
 
 ### Monitors (saved GitHub searches)
 
+> **Example: Follow incoming bugs.** In **Monitors → Add a rule…**, enter your repository and `is:open is:issue label:bug`. Name it `Open bugs`. Open the rule today and again after someone comments on a matching issue. Look for the **updated** marker.
+
 **Monitors** (next to **Review queue** at the top of the Reviews sidebar) follows pull requests and issues of a
 repository that match a rule of yours, independent of the review queue, its badge and Deferred. **＋ Add a rule…**:
 the repository (`owner/repository`), a GitHub search (`is:open label:bug -author:@me`; add `is:pr` or `is:issue` for
@@ -780,6 +814,10 @@ their count shows on the rule and on the **Monitors** tab. A PR opens as a tab h
 rule, **×** deletes it, **↻** refreshes every rule.
 
 ## PR Development
+
+> **Example: Investigate a failing PR.** Paste its GitHub URL into **Discuss a PR** and open the associated workspace. Choose **Ask** and enter “Which changed function could explain the failing checkout test?” Use the cited files to start your review.
+
+![The price check branch open in PR Development with the editor and agent panel visible](guide/images/editor.png)
 
 Next to reading (Files) and reviewing (Reviews), **PR Development** (the `</>` icon of the activity bar) is where you
 write code with the agent — a new pull request, or changes to an existing one. Each piece of work is a
@@ -795,6 +833,10 @@ write code with the agent — a new pull request, or changes to an existing one.
   agent panel folds it (the **Agent** strip at the right edge, or **Agent** in the toolbar, shows it again).
 
 ### Creating one
+
+> **Example: Isolate a price fix.** Choose **New development workspace → New branch**. Enter `feature/price-check`, select your server checkout and a reference wiki, then choose **Create**. Verify the branch name above the editor before making changes.
+
+![New branch setup with the checkout and reference wiki selected](guide/images/new-branch.png)
 
 **Discuss a PR** in the PR Development sidebar accepts `owner/repo#123` or a GitHub PR URL. Open its existing
 workspace (choose one if there are several), or complete the prefilled workspace setup. The agent opens on a new
@@ -862,6 +904,10 @@ in a tab (description, comments, **Analyze root cause**); the search stays in th
   Python projects (`pytest`).
 
 ### The editor
+
+> **Example: Inspect a helper.** In the **Web editor**, open `lib.py` from the explorer and locate `add`. Open its test file in another tab. Switch between the two to compare the implementation with the expected return value.
+
+![The explorer highlights lib.py and the Web editor shows the add function](guide/images/editor.png)
 
 Each workspace has one of two editors (switch with the **Web editor / VS Code** menu in its toolbar):
 
@@ -975,6 +1021,10 @@ agent changed reload in the editor.
 
 ### The agent panel
 
+> **Example: Check the impact of a rename.** In the workspace's agent panel, ask “Where is `add` used? List its callers without changing files.” Open a listed caller and verify the import before planning the rename.
+
+![Ask mode with a question about callers of add in the lower right](guide/images/editor.png)
+
 Choose what to do — **Implement**, **Ask**, **Fix**, **Write tests**, **Explain**, **Verify against wiki**, and for a
 PR **Address review comments** / **Fix failing CI** — and describe it. Each request is a *task*; *continue task N*
 adds to the latest one (the agent keeps its context), otherwise a new task starts. Requests made in the editor appear
@@ -991,6 +1041,8 @@ worktree), so the button offers no agent systems. Each answer shows the agent, m
 
 ### Chat about a project, a folder or a file
 
+> **Example: Narrow a testing question.** Start a chat on the `tests` folder and ask “Which tests cover rounding?” Then open a relevant file and ask in its file chat “What inputs does this fixture supply?” Return to the folder chat for the broader investigation.
+
 - **Wiki** — 💬 on a folder or file of the tree starts a chat about it (Chats page; the root folder's 💬 is the
   whole project); a document's discussions panel is the chat about that file.
 - **PR Review** — *Ask about this PR* (the project), *Ask about a folder / file…*, a file's *Ask agent*, or lines.
@@ -1004,6 +1056,8 @@ skills chip (see [Skills](#skills)). PR Development also gets those of every ope
 (repositories' local checkouts and PR repositories' wikis).
 
 ### Skills
+
+> **Example: Check which writing rules apply.** Open **N skills** in a release notes discussion. Look for your team's release writing skill and inspect its source folder. If it is missing, check the project's reference folders before requesting a draft.
 
 Skills are the `SKILL.md` files (any depth) under `.opencode/skills`, `.claude/skills`, `.agents/skills` and
 `.codex/skills`. Which ones an agent turn gets depends on where you ask:
@@ -1056,6 +1110,10 @@ chat's turns. The skills are chosen separately ([Skills of a chat](#skills-of-a-
 runs on a machine (and PR Development) has no chip: there the CLI's own files cannot be turned off.
 
 ### Terminal, build & test, changes, pull request
+
+> **Example: Check a Python fix before publishing.** In a workspace with pytest installed, run `python -m pytest tests/test_prices.py` in the terminal. After the tests pass, open **Changes** and check that only the fix and its tests are included before committing.
+
+![Build and test controls below the workspace editor](guide/images/build.png)
 
 - **Terminal** — shells in the worktree (on an SSH host: an ssh login that starts there), as tabs (**+** for
   another). They are tmux sessions: they keep running when the page reloads and are listed in the Terminal view too.
@@ -1127,6 +1185,8 @@ runs on a machine (and PR Development) has no chip: there the CLI's own files ca
 uncommitted or unpushed work).
 
 ## Machines
+
+> **Example: Confirm the build host.** Choose **New terminal on a machine…** and select a configured build machine. Run `hostname` and compare the result with the expected host before starting a long build.
 
 The **Machines** icon of the activity bar lists the computers the app works on: **This server**, and SSH machines —
 those of `[[development.hosts]]` in the config file (shown read-only) and those added here. A machine can be used
@@ -1228,6 +1288,8 @@ machine is reached through it.
 
 ### The agent on a machine
 
+> **Example: Check space for a build.** Open the build machine's chat and ask “How much free disk space is on the filesystem containing my home directory? Show the command and result. Make no changes.” Compare the available space with your build's requirements.
+
 Right of each machine's page (not bastions) is a chat with an agent that **drives the machine**: ask it to check
 something, install, build, test or run a program, find a file — it runs the commands and reports what it ran and what
 came out. The pane can be resized, and either side folded from its bar like the other split pages (**›** folds the
@@ -1264,6 +1326,8 @@ opened as a new folder of the list (✕ closes it again; nothing is deleted). A 
 still opens that page. **Back** returns to the chat.
 
 ## Agent sessions (recent conversations)
+
+> **Example: Resume yesterday's investigation.** Open **Agent sessions** and find the card whose topic mentions checkout. Check its project and source badge, then open it. Read your last question before adding “Which test would catch this regression?”
 
 The **Agent sessions** button of the activity bar (speech bubbles) lists every recent agent conversation of the
 window, newest first: discussions of Wiki pages, Chats **with their side questions**, Local files and Machines chats,
@@ -1304,6 +1368,10 @@ is kept for your account; at least one part stays ticked.
 
 ## Agent systems (teams of agents)
 
+> **Example: Review a release announcement.** In **Agent Studio → Teams**, select **Writer and critic** and choose **+ New**. Inspect the two roles. The writer produces a draft and the critic can return it for revision before you receive it.
+
+![The Writer and critic team with a review link between the two agents](guide/images/team.png)
+
 The separate **Agent systems** activity has retired. Choose **Agent Studio → Teams** to find saved teams
 such as WIKI READER. Their settings, skills and run history stay in place; no import or Studio project is
 required. The picker also opens **Workflows**, **Skill packages** and **Component library**. Studio
@@ -1323,6 +1391,10 @@ To rename a system, hover over it in the list and click **✎** (or double-click
 rename it in the name field at the top of the open system.
 
 ### Designing
+
+> **Example: Give the critic a checklist.** Select the critic in **Design** and add “Flag any release claim without a supporting change reference” to its instructions. Wait for **saved**, then reopen the node to verify the rule.
+
+![Design canvas with the team inspector on the right](guide/images/team.png)
 
 The **Design** tab shows the agents as boxes and their links as arrows. Drag a box to move it; drag from its **●** to
 another agent to link them, with the kind chosen in **New links**. Changes are saved as you go ("saved" at the top
@@ -1413,6 +1485,8 @@ and **Delete the system** (refused while another system uses it as a module).
 
 ### Modules (teams inside a team)
 
+> **Example: Reuse an editorial team.** In a separate release team, choose **+ Module** and select your saved **Writer and critic** system. Give the module the role “Review release copy” and connect the lead to it with a delegation link. The parent canvas now shows one box for the editorial team.
+
 A **module** is another of your agent systems placed in this one as a single box (▣, double border): from outside it
 works like one agent, inside it is a whole team with its own workflow. Click **+ Module**, then pick in the inspector
 which system it runs, its name and role (what the other agents are told), and optionally **Turns inside it per run, at
@@ -1434,6 +1508,10 @@ edits there change every system that uses it. A run takes a copy of the whole tr
 editing a module during a run does not change that run.
 
 ### Deploying and following a run
+
+> **Example: Follow an editorial review.** In **Deploy & runs**, give the writer and critic this task: “Draft two sentences announcing faster checkout. The only confirmed change is a smaller receipt page.” Start the run and inspect the critic's feedback. Check that the final copy avoids unsupported speed claims.
+
+![The Deploy and runs tab with the team task field across the top](guide/images/runs.png)
 
 In **Agent Studio → Teams**, select a team and open **▶ Deploy & runs**. Type the task and
 click **▶ Run** (Ctrl+Enter). Pending team edits save before launch. If saving fails, check the **Unsaved**
@@ -1460,6 +1538,8 @@ still going when the server restarts is shown as *interrupted*. Finished runs ca
 
 ### A Studio project as the answerer of a discussion
 
+> **Example: Ask a saved reader workflow.** With WIKI READER configured and frozen, select the cache policy and choose **Agent Studio projects → WIKI READER**. Ask “When can a displayed price be stale?” Match the answer in the discussion to the workflow run in Studio.
+
 In the agent dropdown for a wiki passage, a whole document or a Wiki chat, choose **Agent Studio projects →
 ▣ WIKI READER · wiki-reader** (the suffix is the Studio workspace). Sending a question starts a run of the latest
 frozen workflow. Its text answer appears in the discussion. Replies use the same workflow until you switch agents.
@@ -1482,6 +1562,8 @@ The menu lists frozen workflows with a **Text** `question` input, an optional **
 project. Use a regular agent for images, file edits or interactive workflows.
 
 ### An agent system as the answerer of a discussion
+
+> **Example: Get a team verdict on wording.** Select a release paragraph and pick your **Writer and critic** team in the agent menu. Ask “Rewrite this for customers and check every factual claim against the quote.” The team's final answer appears in the same discussion.
 
 In a **wiki discussion** (a question about a passage, a page or a picture of a document), in a **folder chat**
 (Chats) and in a **Local files** or **Machines** chat (with their side questions), the agent menu of the model picker also lists your agent systems (▣ *name*). Pick
@@ -1525,6 +1607,8 @@ doing all of it itself. Tick **delegate before answering** for it when it must a
   app refuses an agent system there).
 
 ### Validate & Improve
+
+> **Example: Test a missing detail.** Save the design and open **Validate**. Ask for a case where the notes mention faster checkout but give no timing measurements. Set the expectation that the answer contains no invented percentages. Run the case and compare the output with that expectation.
 
 Choose **Validate** in the project Designer's side panel, in **Task Forces** (then pick a saved team), or in
 **Workflows** on a saved workflow. Each has its own conversation, case library and improvement history. Check the version
@@ -1587,6 +1671,10 @@ Under **History → Scheduled checks**, choose an interval and mode for recurrin
 use paid models. They leave proposed changes for you to review. Check History for skipped checks and results.
 
 ### Workflows (versioned, durable agent workflows)
+
+> **Example: Trace a data dependency.** In **Workflows**, add the **Profile analysis (native, schema 4)** template. Open its design and follow the connection from the input profile to the analysis step. Select the step and inspect the input mapping before editing it.
+
+![Profile analysis in the Designer with connected inputs and processing steps](guide/images/workflow.png)
 
 Choose **Agent Studio → Workflows** to see your workflows: definitions made of agents, tasks, waits, bounded
 loops and an end node, run by a durable engine that survives server restarts. The format, the engine and the live
@@ -2045,6 +2133,10 @@ and declared returns. See [WORKFLOWS.md](WORKFLOWS.md#composition) for the rules
   switch its callers first.
 
 ## Agent Studio (design, run and debug typed agent workflows)
+
+> **Example: Plan a release notes workflow.** In **Projects**, create `Release notes`. In the Designer, start with **Add input** for the change summary. Select **End** and inspect the result settings. Use **Validate** to identify anything still needed before the workflow can run.
+
+![The Release notes project with the node palette, starter End node and inspector](guide/images/studio.png)
 
 **Agent Studio** uses the three linked boxes icon in the activity bar. The section picker is beside its title. **Projects** has its own Library
 for each project. The other four sections (Teams, Workflows, Skill packages, Component library) are shared by every
@@ -2758,6 +2850,10 @@ Capability packs and a project's source documents are installed by the operator 
 
 ### Task Forces
 
+> **Example: Rehearse a handoff.** In a practice project, open **Task Forces → Designer → Add example team**. Launch a local mission with the objective “Review the checkout release checklist.” Follow the three engineering reports into QA. The local example demonstrates routing with sample responses.
+
+![The example engineering team with manager, engineers and QA in the organization chart](guide/images/forces.png)
+
 Open **Agent Studio → Projects**, select a project and choose **Task Forces**. On an existing Studio workspace,
 use **Settings → Update** if Studio asks to update the workspace. Task Forces is available to the local owner.
 
@@ -2945,6 +3041,8 @@ guidance leaves earlier launches intact.
 
 ## Agents (monitor)
 
+> **Example: Check an ongoing test run.** While an agent is testing a change, open **Agents** and locate its session by project. Compare its current activity with your request. Open the conversation to check the full test output before accepting the result.
+
 The **Agents** icon of the activity bar watches OpenCode, Codex and Claude Code sessions — also those you started in
 a terminal or another tool — and tells you when one needs you.
 
@@ -2978,6 +3076,8 @@ Sessions are read where the agents keep them: `opencode session list` / `opencod
 
 ### Picking up work across several agents
 
+> **Example: Return after lunch.** In **By status**, answer a blocked agent under **Needs you**, then inspect a completed task under **Ready for review**. Acknowledge the reviewed update and check that its finished session moves to **Idle**.
+
 Open **Agents → By status** to decide where to spend your attention. Start with **Needs you** for questions or problems,
 check **Ready for review** for finished sessions with new updates, and leave **Working** sessions to run.
 Once you acknowledge the updates, a finished session moves to **Idle**. Unavailable sessions appear under
@@ -3009,6 +3109,8 @@ schedule agents. Notes stay separate from the agent conversation and survive aut
 
 ## After a reload or closing the browser
 
+> **Example: Resume reading after a browser restart.** Open two documents, scroll to the checklist in the second one and close the tab. Reopen the workspace in the same browser. Check the active document and reading position before continuing.
+
 The window comes back as you left it: the folders and document tabs, the active document with its reading
 position and open discussion, the **Terminal** or **Diff** view (and which diff), an open **PR tab** with its
 *Overview* / *Files* sub-tab, and where long views were scrolled (PR overview and files, the diff, the file tree,
@@ -3023,6 +3125,10 @@ sub-tab, the open PR), even if another tab or device of your account went elsewh
 browser opened again, starts where you were last in any tab.
 
 ## Reading documents
+
+> **Example: Find the release steps.** Open `architecture.md` and choose **Release checklist** in the outline. Compare the checklist with the **Checkout** section by selecting each heading. The reader jumps to the chosen section in the same tab.
+
+![Product catalog document with Checkout and Release checklist in the outline](guide/images/reader.png)
 
 - **Tabs**: every document you open gets a tab above the reader (like the terminal tabs); opening one that is
   already open switches to it, and a new tab opens right after the current one. Click a tab to switch (also across
@@ -3067,6 +3173,10 @@ browser opened again, starts where you were last in any tab.
 
 ## Asking about a passage
 
+> **Example: Check a cache policy.** In **Discuss**, select “The service caches responses for 30 minutes.” Ask “How could a price change affect checkout during those 30 minutes?” Press Enter. Click the highlighted sentence to reopen the answer later.
+
+![A question about the highlighted cache policy, ready to send](guide/images/question.png)
+
 1. In *Discuss* mode select a few words, a sentence or several lines. After a short pause the question box appears
    next to the selection (the copy icon on the quote copies it; Ctrl/⌘+C works too).
 2. Type the question, pick a session (default: the document's session) and press **Enter**.
@@ -3098,6 +3208,10 @@ nothing, and never become *orphaned* when the file changes; replies stay about t
 
 ## Discussions panel
 
+> **Example: Follow up on a risk.** Reopen the discussion on the cache policy. In its reply box ask “Which step in the release checklist would catch that?” Send it and check that the reply stays with the original quote and question.
+
+![The Discussions panel beside the document with a question ready to send](guide/images/html.png)
+
 Every question and answer — in discussions, chats, PR Development tasks, diff comments and the Agents monitor —
 shows its date and time in **UTC+8** (e.g. `2026-11-12 15:03:21 UTC+8`): when you asked, and when the answer started.
 
@@ -3116,6 +3230,10 @@ shows its date and time in **UTC+8** (e.g. `2026-11-12 15:03:21 UTC+8`): when yo
   places it cites, to pick one first. Ctrl/⌘-click keeps the browser's own behaviour.
 
 ### HTML answers (the MD | HTML switches)
+
+> **Example: Compare two prices visually.** Choose **HTML** in the document question box. Ask “Show a table comparing the catalog price with the checkout price before and after a price change. Use $20 and $25.” Send it and check the two prices in the rendered answer.
+
+![HTML selected beside the question about catalog and checkout prices](guide/images/html.png)
 
 Answers come in one of two forms: **Markdown** (text, the default) or **HTML** (a page shown in the conversation).
 
@@ -3200,6 +3318,10 @@ ask for an HTML answer: the agent writes the page to an `.html` file and gives y
 *Outside Wiki Agent Workspace*, says how; the app does not send that section).
 
 ## Agent preferences
+
+> **Example: Customize commit drafts.** Open **Account → Agent preferences…** and find **Commit messages**. Add “Use one imperative sentence” to the instructions. Next time you choose **Draft with agent**, check the suggested message before committing.
+
+![Agent preferences lists tasks including Commit messages on the left](guide/images/preferences.png)
 
 Open the account menu and choose **Agent preferences…** to decide which agent runs a task. For example, you can
 use a review team for pull requests, a single agent with higher reasoning for investigations and a faster model
@@ -3288,6 +3410,10 @@ session…**, that session's). How the answer is chosen:
 
 ## Agent sessions and models
 
+> **Example: Try a different model for a new topic.** Start a new session, choose an available model and ask “Summarize the checkout rules in three bullets.” Switch back to the earlier session to continue the original investigation with its own history.
+
+![The Account menu includes Default agent and model](guide/images/account.png)
+
 - **Default agent and model** (account menu → **Default agent and model…**): the agent, model and reasoning level
   every **new** session starts with — wiki discussions and chats, Local files and PR Development chats, reviews,
   previews, commit messages, … unless an **Agent preferences** feature or project scope chooses another for that
@@ -3350,6 +3476,8 @@ session…**, that session's). How the answer is chosen:
 
 ### Several API keys
 
+> **Example: Recognize a provider quota change.** If your administrator configured two keys and the first reaches its quota, check the turn's activity for the switch to key 2. If work already started, inspect what finished before asking the agent to continue.
+
 You can give the agents several API keys; when the provider rejects the one in use (not authorized, expired token,
 quota, billing, throttling), the **server** switches to the next one by itself — a broken key cannot run an agent,
 so nothing here depends on the agent. If the agent had not answered or acted yet, the turn runs again with the new
@@ -3407,6 +3535,10 @@ With key files, also:
 
 ## Editing a file yourself
 
+> **Example: Add a release check.** Open `architecture.md`, choose **Edit**, and add “Check the final receipt total” to the checklist. Save with **Ctrl+S** (Mac: **⌘S**). Return to reading mode and confirm the new bullet appears once.
+
+![The Markdown source editor with Save and Done above the document](guide/images/edit.png)
+
 **✎ Edit** in the document header (Markdown and any text/source file; Word, PowerPoint and PDF are read-only) opens an editor
 in place of the rendered view.
 
@@ -3422,6 +3554,10 @@ in place of the rendered view.
   asks first.
 
 ## Editing through the agent
+
+> **Example: Simplify a policy safely.** Choose **Preview change** and ask “Rewrite the cache policy in plain language. Keep the 30-minute limit.” Review the diff and choose **Apply** only if the limit and meaning are intact.
+
+![Preview change with a request to preserve the cache limit](guide/images/preview.png)
 
 - Ask explicitly ("please change …") in a discussion; the agent edits with its own configured permissions. The
   banner, **View diff** and the version history show exactly what changed. Nothing is committed automatically.
@@ -3443,12 +3579,20 @@ in place of the rendered view.
 
 ## Locks
 
+> **Example: Keep approved notes unchanged.** Lock the release notes folder before asking for a summary. Check for the lock icon and keep any draft in a separate folder. The lock covers app edits; terminal commands can still change the original files.
+
+![A locked architecture document with its lock badge and editing controls disabled](guide/images/lock.png)
+
 `🔒` next to a file/folder in the tree, or **Lock** in the top bar (also for a whole folder root). A lock makes the
 path read-only *for the app and app-driven agents*: preview Apply, relink, history deletion and commits are refused;
 the agent is told the path is locked (Codex runs read-only, Antigravity in plan mode); if a change happens anyway during a turn it is reported
 as a *lock violation* for you to review. Your terminal is never restricted.
 
 ## Diff review
+
+> **Example: Check a new document.** After adding `architecture.md`, open **Diff** against HEAD in your Git workspace. Expand the file and check the green additions for the cache policy and release checklist. A new file should appear entirely as additions.
+
+![The new architecture document appears as green additions](guide/images/diff.png)
 
 Open with **Diff** in the top bar (the current document), `±` on a changed file/folder, or `±` on a folder root (all
 uncommitted changes of that folder).
@@ -3471,6 +3615,10 @@ uncommitted changes of that folder).
 
 ## Reviews (stash, then submit)
 
+> **Example: Send two corrections together.** Select the cache limit and add “Cite the configuration setting” to the review. Add “Include a receipt check” on the checklist. Open **Review (2)**, verify both comments and submit. Inspect each verdict and any resulting file changes.
+
+![A comment on the cache policy line ready to add to the review](guide/images/review.png)
+
 Like a GitHub pull-request review:
 
 1. **Add to review** stashes comments; dashed markers show them in the diff and **Review (n)** in the header counts
@@ -3483,6 +3631,10 @@ Like a GitHub pull-request review:
    the tray's *Last review* summarises the outcome.
 
 ## Committing, pushing, pull requests
+
+> **Example: Commit only the policy change.** Open **Diff → Commit…** and tick only `architecture.md`. Enter `Document checkout price confirmation` and commit. Check that unrelated edits remain in the diff. Use **Push** separately when you are ready to publish.
+
+![Commit panel with one file selected and a message describing the change](guide/images/commit.png)
 
 **Commit…** in the Diff header:
 
@@ -3501,12 +3653,18 @@ Like a GitHub pull-request review:
 
 ## Recent work
 
+> **Example: Reopen a checklist.** After reading several documents, choose **Recent** and find `checklist.md`. If two entries share the name, check the folder before opening the release version.
+
+![Recent work with a filter above the list of documents](guide/images/recent.png)
+
 **Recent** lists documents you worked on in **all folders**, newest first (folder name shown when you have several):
 where you were, discussions and the last message. Opening an entry switches to that folder and restores the
 document, position and open discussion. Filter by text; **hide** entries (history kept, *show hidden* to see them),
 or **delete** a document's app history (discussions, versions, position — the file itself is untouched).
 
 ## Terminal
+
+> **Example: Check a branch before editing.** Open a terminal in a Git folder and run `git status --short --branch`. The first line identifies the branch. Check any following lines for existing changes before starting your edit.
 
 Real shells in tmux on the server, in as many tabs as you like; new terminals start in the active folder. Closing the
 browser only detaches; reattach later and everything is still running, even across server restarts. **tmux
@@ -3543,6 +3701,10 @@ page — Ctrl+T, Ctrl+W, Ctrl+N, Ctrl+Tab and similar open/close tabs and window
 
 ## Repo Insights
 
+> **Example: Catch up on a dependency.** Select a repository and open **Daily**. Pick a day with new entries and read **What's new**. Choose one linked pull request and compare its description with the summary before sharing it.
+
+![Daily summary with new items highlighted and a discussion panel on the right](guide/images/insights.png)
+
 The chart icon in the activity bar. It shows what happened in GitHub repositories over a day, week, month, quarter, year or any dates.
 
 - **Repositories** (left): pytorch/pytorch, vllm, transformers, sglang, flashinfer, cutlass, triton by default; add any `owner/repo`; drag one (or `Alt+↑` / `Alt+↓`) to reorder them.
@@ -3574,6 +3736,8 @@ The chart icon in the activity bar. It shows what happened in GitHub repositorie
   (*Made by …*; never a key).
 
 ## AI Radar
+
+> **Example: Save a paper for later.** Open **Daily new** and find a paper related to your work. Check the original abstract, star the item and open **Starred** to find it again when preparing your reading list.
 
 The 📡 icon in the activity bar: what is new in AI and deep learning. It fetches papers (arXiv, Hugging Face Daily
 Papers), trending Hugging Face models and datasets (Spaces too, if you turn them on), GitHub releases of the main
@@ -3660,6 +3824,10 @@ interests. A **•** on the icon means a new digest.
 
 ## To-do list
 
+> **Example: Schedule a release check.** Enter `Verify checkout prices on staging`, choose the release date under **Due** and add the task. Search for `checkout` to find it. Mark it complete after comparing the catalog and receipt prices.
+
+![The to-do list with a checkout verification task and due date controls](guide/images/todo.png)
+
 The checklist icon in the activity bar: the new things of Repo Insights and AI Radar you want to follow up, and your
 own to-dos. Its red badge counts the to-dos that are overdue.
 
@@ -3722,6 +3890,8 @@ regardless of current filters. Completing or rescheduling an item for today or l
 
 ## Keyboard
 
+> **Example: Compare repeated terms.** In the reader, press **Ctrl+F** (Mac: **⌘F**) and type `checkout`. Press Enter to advance, Shift+Enter to go back and Esc to return to the document at the chosen match.
+
 | Where | Key | Action |
 | --- | --- | --- |
 | Anywhere (not a terminal / code editor) | Ctrl/⌘+Shift+F | Search the contents of every open folder |
@@ -3742,6 +3912,10 @@ regardless of current filters. Completing or rescheduling an item for today or l
 IME composition (e.g. Chinese input) never sends on Enter.
 
 ## Mobile
+
+> **Example: Check a policy on your phone.** Choose the file under **Wiki**, then select the cache policy in **Document**. Tap **Ask**, enter your question and send it. Read the answer under **Discussion** and tap **Document** to return to the passage.
+
+![The phone reader with Wiki, Document and Discussion tabs along the bottom](guide/images/mobile.png)
 
 The layout switches to bottom tabs (Wiki · Document · Discussion · Terminal · Chats); with Reviews in the sidebar
 and a pull request open they read Reviews · PR #123 · Discussion (n), and each shows its pane full screen. Select text natively and use the

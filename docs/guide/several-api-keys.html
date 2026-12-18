@@ -8,6 +8,9 @@
 <header><a href="index.html">Wiki Agent Workspace / User guide</a></header>
 <main>
 Part of <a href="agent-sessions-and-models.html">Agent sessions and models</a><h1 id="several-api-keys">Several API keys</h1>
+<blockquote>
+<p><strong>Example: Recognize a provider quota change.</strong> If your administrator configured two keys and the first reaches its quota, check the turn's activity for the switch to key 2. If work already started, inspect what finished before asking the agent to continue.</p>
+</blockquote>
 <p>You can give the agents several API keys; when the provider rejects the one in use (not authorized, expired token,
 quota, billing, throttling), the <strong>server</strong> switches to the next one by itself — a broken key cannot run an agent,
 so nothing here depends on the agent. If the agent had not answered or acted yet, the turn runs again with the new
@@ -37,7 +40,7 @@ environment it was started with).</p>
 one in use and the failed ones with their error (and <em>readable by others</em> for a key file that is not 0600); <strong>Use</strong>
 puts a key in use by hand (for key files: runs the switch command, and shows its error if it refuses), <strong>Reset</strong>
 clears the results and goes back to key 1. It works while no agent can run.</p>
-<p id="topic-25"><strong>Switch automatically when a key fails</strong> is on by default. Changes take effect immediately and survive restarts.
+<p id="topic-30"><strong>Switch automatically when a key fails</strong> is on by default. Changes take effect immediately and survive restarts.
 Turn it off to keep the current key after a provider rejection. A switch already in progress can still finish,
 but the server will skip the automatic retry. You can still switch manually, including with <strong>Find a working key</strong>.</p>
 <p>Each file shows the last result since startup or reset. <em>Switch accepted</em> means the switch command accepted that

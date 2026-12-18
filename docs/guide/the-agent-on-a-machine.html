@@ -8,6 +8,9 @@
 <header><a href="index.html">Wiki Agent Workspace / User guide</a></header>
 <main>
 Part of <a href="machines.html">Machines</a><h1 id="the-agent-on-a-machine">The agent on a machine</h1>
+<blockquote>
+<p><strong>Example: Check space for a build.</strong> Open the build machine's chat and ask “How much free disk space is on the filesystem containing my home directory? Show the command and result. Make no changes.” Compare the available space with your build's requirements.</p>
+</blockquote>
 <p>Right of each machine's page (not bastions) is a chat with an agent that <strong>drives the machine</strong>: ask it to check
 something, install, build, test or run a program, find a file — it runs the commands and reports what it ran and what
 came out. The pane can be resized, and either side folded from its bar like the other split pages (<strong>›</strong> folds the
@@ -34,7 +37,7 @@ Switching mode continues the conversation in a new agent session (the earlier on
 asked to start long jobs detached (tmux, nohup) and check on them, and to say what it will run before anything
 destructive; its own permission rules apply as usual. An unreachable machine shows up as the ssh error in the
 agent's answer.</p>
-<p id="topic-24"><strong>Links to the machine's folders and files open there.</strong> In a chat on a machine (this pane, or a Local files chat
+<p id="topic-29"><strong>Links to the machine's folders and files open there.</strong> In a chat on a machine (this pane, or a Local files chat
 of a folder on a machine) a link of the answer to an absolute path — <code>/local_disk/…/spec-v0.md</code>, or a folder — is
 the machine's: a click opens it in <strong>Local files</strong>, over ssh. A file opens in the editor (a <code>#L120</code> line part is
 ignored for now); a folder is unfolded and highlighted in the sidebar's tree — in the open folder that holds it, or

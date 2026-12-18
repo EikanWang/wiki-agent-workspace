@@ -8,6 +8,10 @@
 <header><a href="index.html">Wiki Agent Workspace / User guide</a></header>
 <main>
 <h1 id="locks">Locks</h1>
+<blockquote>
+<p><strong>Example: Keep approved notes unchanged.</strong> Lock the release notes folder before asking for a summary. Check for the lock icon and keep any draft in a separate folder. The lock covers app edits; terminal commands can still change the original files.</p>
+</blockquote>
+<p><a class="screenshot" href="images/lock.png"><img src="images/lock.png" alt="A locked architecture document with its lock badge and editing controls disabled"><span>A locked architecture document with its lock badge and editing controls disabled · Open full size</span></a></p>
 <p><code>🔒</code> next to a file/folder in the tree, or <strong>Lock</strong> in the top bar (also for a whole folder root). A lock makes the
 path read-only <em>for the app and app-driven agents</em>: preview Apply, relink, history deletion and commits are refused;
 the agent is told the path is locked (Codex runs read-only, Antigravity in plan mode); if a change happens anyway during a turn it is reported

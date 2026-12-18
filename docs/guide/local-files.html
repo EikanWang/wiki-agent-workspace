@@ -8,8 +8,11 @@
 <header><a href="index.html">Wiki Agent Workspace / User guide</a></header>
 <main>
 <h1 id="local-files">Local files</h1>
-<details><summary>On this page</summary><ul><li><a href="#topic-3">Local files</a></li><li><a href="#topic-6">Folders on a machine</a></li><li><a href="#topic-9">Chat with the agent</a></li><li><a href="#topic-24">Reference wiki</a></li><li><a href="#topic-27">On a machine</a></li></ul></details>
-<p id="topic-3"><strong>Local files</strong> (the folder icon of the activity bar) browses and edits any folder or file on the server, like a file
+<details><summary>On this page</summary><ul><li><a href="#topic-8">Local files</a></li><li><a href="#topic-11">Folders on a machine</a></li><li><a href="#topic-14">Chat with the agent</a></li><li><a href="#topic-29">Reference wiki</a></li><li><a href="#topic-32">On a machine</a></li></ul></details>
+<blockquote>
+<p><strong>Example: Read a build log outside the wiki.</strong> Open <strong>Local files</strong>, browse to your project's build directory on the server and open <code>build.log</code>. Use <strong>Chat with the agent</strong> on the file and ask “Which error appears first? Quote the line.” Compare the quote with the log.</p>
+</blockquote>
+<p id="topic-8"><strong>Local files</strong> (the folder icon of the activity bar) browses and edits any folder or file on the server, like a file
 manager — no wiki features (discussions, locks, versions), just the files. <strong>📂</strong> (<strong>Open a folder…</strong>) adds a folder
 to the list, the box below opens a file by its path; open folders stay there for every browser; ✕ closes one
 (nothing is deleted); <code>.*</code> shows hidden files. Hover a folder for
@@ -25,12 +28,12 @@ account (lines you changed show <em>Not committed yet</em>); the note goes away 
 for folders on a machine too (git runs there). <strong>Direct links:</strong> <code>http://&lt;server&gt;:&lt;port&gt;/&lt;absolute path&gt;</code>, e.g.
 <code>http://10.112.100.55:8765/hw-documents/xe-has/HashingTraining/Specs/CRI/CRI_SOC_HASH.xlsx</code>, opens that file here
 (after logging in if needed).</p>
-<p id="topic-6"><strong>Folders on a machine:</strong> <strong>🖥</strong> in the header picks a machine of the <a href="machines.html#machines">Machines</a> view and opens one of its
+<p id="topic-11"><strong>Folders on a machine:</strong> <strong>🖥</strong> in the header picks a machine of the <a href="machines.html#machines">Machines</a> view and opens one of its
 folders over ssh (a file path can be typed as <code>machine:/path</code>). It works like a folder of the server: browse, edit
 (a save is refused when the file changed there meanwhile), create, rename / move, delete, upload, images,
 workbooks and downloads, and open tabs follow changes. A machine that cannot be reached is shown as such and does
 not hold up the rest.</p>
-<p id="topic-9"><strong>Chat with the agent</strong> about any folder or file, like a wiki folder chat: hover it and click <strong>💬</strong> (or <strong>💬 Chat
+<p id="topic-14"><strong>Chat with the agent</strong> about any folder or file, like a wiki folder chat: hover it and click <strong>💬</strong> (or <strong>💬 Chat
 about this file</strong> above an open file). The chat opens to the right of the editor (drag the bar to resize, × closes
 it). The agent works in the opened folder that holds the path (a path outside every opened folder: in that folder, or
 the file's folder), reads the files to answer and links them, and edits them only when you ask — open tabs follow
@@ -44,11 +47,11 @@ selection</strong>; the quote, with its lines, goes with the chat's next (or fir
 of this app, or a linked provider session such as a conversation you had in a terminal — and the chat continues
 it, with what was discussed there. In an open chat, <strong>🔗</strong> does the same for the next message.</li>
 </ul>
-<p id="topic-24"><strong>Reference wiki:</strong> the 📖 menu in the chat's bar picks a wiki folder of this window (or <em>No reference wiki</em>). The
+<p id="topic-29"><strong>Reference wiki:</strong> the 📖 menu in the chat's bar picks a wiki folder of this window (or <em>No reference wiki</em>). The
 agent then searches and reads that wiki along with the files — as in PR Development — cites the pages it relies
 on, points out where the files and the wiki disagree, and never edits the wiki. Pick it before the first message or
 change it at any time in an open chat (the next message uses it); a new chat starts with your last choice.</p>
-<p id="topic-27"><strong>On a machine:</strong> chats about a folder or file on a machine (a folder opened with <strong>🖥</strong>) work the same way, and the
+<p id="topic-32"><strong>On a machine:</strong> chats about a folder or file on a machine (a folder opened with <strong>🖥</strong>) work the same way, and the
 agent runs <strong>on that machine</strong>: its own opencode / Codex (installed by <strong>Machines → Set up</strong>, with the variables of its
 <strong>Environment</strong>), over ssh, in the folder there — so it can build, run and test things on that machine and report the
 results. The chat's bar shows <em>on &lt;machine&gt;</em>. A reference wiki is copied there read-only

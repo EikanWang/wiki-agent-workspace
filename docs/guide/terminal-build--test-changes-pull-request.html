@@ -8,6 +8,10 @@
 <header><a href="index.html">Wiki Agent Workspace / User guide</a></header>
 <main>
 Part of <a href="pr-development.html">PR Development</a><h1 id="terminal-build--test-changes-pull-request">Terminal, build &amp; test, changes, pull request</h1>
+<blockquote>
+<p><strong>Example: Check a Python fix before publishing.</strong> In a workspace with pytest installed, run <code>python -m pytest tests/test_prices.py</code> in the terminal. After the tests pass, open <strong>Changes</strong> and check that only the fix and its tests are included before committing.</p>
+</blockquote>
+<p><a class="screenshot" href="images/build.png"><img src="images/build.png" alt="Build and test controls below the workspace editor"><span>Build and test controls below the workspace editor · Open full size</span></a></p>
 <ul>
 <li>
 <p><strong>Terminal</strong> — shells in the worktree (on an SSH host: an ssh login that starts there), as tabs (<strong>+</strong> for
@@ -81,7 +85,7 @@ model and instructions of the draft, default: your <em>PR Development</em> prefe
 failing CI</strong>, <strong>Verify against wiki</strong>.</p>
 </li>
 </ul>
-<p id="topic-34"><strong>⋯ → Archive</strong> stops the editor and hides the workspace; you may also remove its worktree (refused while it has
+<p id="topic-42"><strong>⋯ → Archive</strong> stops the editor and hides the workspace; you may also remove its worktree (refused while it has
 uncommitted or unpushed work).</p>
 <nav><span>← <a href="skills.html">Skills</a></span><span><a href="machines.html">Machines</a> →</span></nav>
 </main>

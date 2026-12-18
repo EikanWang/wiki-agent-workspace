@@ -8,7 +8,10 @@
 <header><a href="index.html">Wiki Agent Workspace / User guide</a></header>
 <main>
 Part of <a href="pr-development.html">PR Development</a><h1 id="skills">Skills</h1>
-<details><summary>On this page</summary><ul><li><a href="#topic-18">Reference folders</a></li><li><a href="#topic-38">N skills</a></li><li><a href="#skills-of-a-chat">Skills of a chat</a></li><li><a href="#agentsmd-of-a-chat">AGENTS.md of a chat</a></li><li><a href="#topic-50">N AGENTS.md</a></li></ul></details>
+<details><summary>On this page</summary><ul><li><a href="#topic-23">Reference folders</a></li><li><a href="#topic-43">N skills</a></li><li><a href="#skills-of-a-chat">Skills of a chat</a></li><li><a href="#agentsmd-of-a-chat">AGENTS.md of a chat</a></li><li><a href="#topic-55">N AGENTS.md</a></li></ul></details>
+<blockquote>
+<p><strong>Example: Check which writing rules apply.</strong> Open <strong>N skills</strong> in a release notes discussion. Look for your team's release writing skill and inspect its source folder. If it is missing, check the project's reference folders before requesting a draft.</p>
+</blockquote>
 <p>Skills are the <code>SKILL.md</code> files (any depth) under <code>.opencode/skills</code>, <code>.claude/skills</code>, <code>.agents/skills</code> and
 <code>.codex/skills</code>. Which ones an agent turn gets depends on where you ask:</p>
 <ul>
@@ -20,7 +23,7 @@ folders are not given, but you can tick them (below).</li>
 <li><strong>PR Development</strong> gets the <strong>skills of every connected folder and project</strong>: the worktree, its source checkout,
 the reference wiki, and every folder open in the window and their project roots.</li>
 </ul>
-<p id="topic-18"><strong>Reference folders</strong> give their skills only where they apply: a chat's own (<strong>Reference folders</strong> in its header)
+<p id="topic-23"><strong>Reference folders</strong> give their skills only where they apply: a chat's own (<strong>Reference folders</strong> in its header)
 to that chat alone, a wiki folder's (⧉) to that folder's discussions and chats, a repository's to its PRs (or, in
 Repo Insights, to its discussions and chats). Adding one to a chat does not change the skills of any other session.</p>
 <ul>
@@ -31,7 +34,7 @@ matching one first.</li>
 <li>On an <strong>SSH host</strong> they are copied there read-only (<code>&lt;work_dir&gt;/skills/…</code>, refreshed when they change) and loaded
 from the copies.</li>
 </ul>
-<p id="topic-38"><strong>N skills</strong> in the discussion panel, the chat header and the PR Development agent panel lists them.</p>
+<p id="topic-43"><strong>N skills</strong> in the discussion panel, the chat header and the PR Development agent panel lists them.</p>
 <h2 id="skills-of-a-chat">Skills of a chat</h2>
 <p>In a wiki page's discussion panel and in a chat's header, <strong>N skills</strong> lists the chat's own folders' skills (ticked)
 and, under <em>Other open and connected folders</em>, those of the other folders (unticked). Tick or untick a skill and the
@@ -45,7 +48,7 @@ Skills the CLI finds outside the listed folders (your global skills, its built-i
 Development, and a chat whose agent runs on a machine, have a read-only list: there every connected folder's skills
 are given.</p>
 <h2 id="agentsmd-of-a-chat">AGENTS.md of a chat</h2>
-<p id="topic-50"><strong>N AGENTS.md</strong> next to <strong>N skills</strong> — in a wiki page's discussion panel, and in the header of folder chats, Local
+<p id="topic-55"><strong>N AGENTS.md</strong> next to <strong>N skills</strong> — in a wiki page's discussion panel, and in the header of folder chats, Local
 files chats and Machines chats — lists the instruction files the agent gets in that chat. At first it gets what its
 CLI loads by itself, shown ticked: the global <code>AGENTS.md</code> and those of its working folder and that folder's project.
 The <code>AGENTS.md</code> / <code>CLAUDE.md</code> files of the skill, reference and open folders are listed unticked, and you can add one

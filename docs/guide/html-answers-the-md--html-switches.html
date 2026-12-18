@@ -8,6 +8,10 @@
 <header><a href="index.html">Wiki Agent Workspace / User guide</a></header>
 <main>
 Part of <a href="discussions-panel.html">Discussions panel</a><h1 id="html-answers-the-md--html-switches">HTML answers (the MD | HTML switches)</h1>
+<blockquote>
+<p><strong>Example: Compare two prices visually.</strong> Choose <strong>HTML</strong> in the document question box. Ask “Show a table comparing the catalog price with the checkout price before and after a price change. Use $20 and $25.” Send it and check the two prices in the rendered answer.</p>
+</blockquote>
+<p><a class="screenshot" href="images/html.png"><img src="images/html.png" alt="HTML selected beside the question about catalog and checkout prices"><span>HTML selected beside the question about catalog and checkout prices · Open full size</span></a></p>
 <p>Answers come in one of two forms: <strong>Markdown</strong> (text, the default) or <strong>HTML</strong> (a page shown in the conversation).</p>
 <ul>
 <li><strong>Each conversation has its form.</strong> Next to <strong>Send</strong>, every box where you ask an agent has a small <strong>MD | HTML</strong>
@@ -77,11 +81,11 @@ ordinary HTML file: open it as you would any file an agent wrote.)</li>
 stay Markdown whatever the switch says. Later questions in the same conversation get the content of earlier
 pages as text, so you can go on with &quot;make step 3 smaller&quot; in either form.</li>
 </ul>
-<p id="topic-83"><strong>HTML files of the wiki.</strong> An <code>.html</code> file of a wiki folder (a distilled page, for one) opens <strong>Rendered</strong>: the
+<p id="topic-91"><strong>HTML files of the wiki.</strong> An <code>.html</code> file of a wiki folder (a distilled page, for one) opens <strong>Rendered</strong>: the
 page in the same closed-off frame as an HTML answer, with the app's stylesheet and helpers, scrolling in the
 reader. Its relative links open those files of the folder; web links are shown above it for you to open.
 <strong>Source</strong> shows its HTML, where you select passages to ask about (as in any text file) and <strong>✎ Edit</strong> it.</p>
-<p id="topic-86"><strong>The instructions are a skill.</strong> What the agent is told about pages is the skill
+<p id="topic-94"><strong>The instructions are a skill.</strong> What the agent is told about pages is the skill
 <code>backend/app/agent_skills/html-answers/SKILL.md</code> in the app's folder, with the page's stylesheet and helper
 script (<code>base.css</code>, <code>base.js</code>) next to it. Edit it to change how pages are written; the next question in HTML mode
 uses the edit, with no restart. To get such pages outside the app too, copy the folder <code>html-answers</code> into a

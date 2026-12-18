@@ -11,6 +11,10 @@ nav span:last-child { text-align: right; }
 a { color: var(--accent); text-underline-offset: .18em; }
 summary { color: var(--accent); cursor: pointer; font-weight: 600; }
 :target { scroll-margin-top: 1rem; }
+blockquote { margin: 1.5rem 0; padding: .1rem 1.25rem; border-left: .25rem solid var(--accent); background: color-mix(in srgb, var(--accent) 6%, transparent); }
+blockquote strong:first-child { color: var(--accent); }
+.screenshot { display: block; text-align: center; font-size: .93rem; cursor: zoom-in; margin-bottom: 2rem; }
+.screenshot img { display: block; max-width: 100%; max-height: 65vh; margin: auto auto .5rem; border: 1px solid var(--line); border-radius: .45rem; box-sizing: border-box; }
 h1, h2 { line-height: 1.25; text-wrap: balance; }
 h1 { font-size: clamp(1.8rem, 5vw, 2.7rem); }
 input { display: block; font: inherit; padding: .6rem; margin-top: .4rem; width: min(100%, 34rem); }

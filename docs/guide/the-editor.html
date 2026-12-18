@@ -8,8 +8,12 @@
 <header><a href="index.html">Wiki Agent Workspace / User guide</a></header>
 <main>
 Part of <a href="pr-development.html">PR Development</a><h1 id="the-editor">The editor</h1>
+<blockquote>
+<p><strong>Example: Inspect a helper.</strong> In the <strong>Web editor</strong>, open <code>lib.py</code> from the explorer and locate <code>add</code>. Open its test file in another tab. Switch between the two to compare the implementation with the expected return value.</p>
+</blockquote>
+<p><a class="screenshot" href="images/editor.png"><img src="images/editor.png" alt="The explorer highlights lib.py and the Web editor shows the add function"><span>The explorer highlights lib.py and the Web editor shows the add function · Open full size</span></a></p>
 <p>Each workspace has one of two editors (switch with the <strong>Web editor / VS Code</strong> menu in its toolbar):</p>
-<p id="topic-6"><strong>Web editor</strong> (default) — a VS Code-like workbench in the page, nothing to install in the browser:</p>
+<p id="topic-14"><strong>Web editor</strong> (default) — a VS Code-like workbench in the page, nothing to install in the browser:</p>
 <ul>
 <li><strong>Explorer</strong> (the worktree, plus the reference wiki read-only; Git changes coloured; new file / folder, rename,
 delete, and <strong>±</strong> — the changes (diff) of that file or folder — on hover; ± in its header: all changes), <strong>Search</strong> across the worktree or the wiki (<code>Ctrl+Shift+F</code>; match case, regex, file filter),
@@ -97,7 +101,7 @@ picture and text go with the question); <strong>other files</strong> (archives, 
 and the agent is told what kind of file it is and inspects it with its tools.</li>
 <li>Not in the web editor: debugging and VS Code extensions — use the VS Code editor for those.</li>
 </ul>
-<p id="topic-113"><strong>VS Code</strong> — code-server (VS Code in the browser) through the app's login: it starts by itself (<strong>Stop editor</strong>
+<p id="topic-121"><strong>VS Code</strong> — code-server (VS Code in the browser) through the app's login: it starts by itself (<strong>Stop editor</strong>
 frees it; <strong>Open in tab</strong> shows it full-window, where more keyboard shortcuts work). <strong>Install language support</strong>
 (once per host) adds C/C++ (clangd: completion, go to definition, references,
 rename, diagnostics, clang-tidy; CodeLLDB: debugging) and Python (Python + basedpyright: completion and types;
