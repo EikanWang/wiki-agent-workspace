@@ -199,13 +199,19 @@ async def _process(*args: str, timeout: float, **kwargs: Any) -> tuple[int, str,
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            await proc.communicate()
+            # A child in another session can hold both writers indefinitely. Close our
+            # readers so the subprocess transport can finish reaping the leader.
+            try:
+                await asyncio.wait_for(proc.communicate(), 0.25)
+            except TimeoutError:
+                proc._transport.close()
+                await asyncio.wait_for(proc.wait(), 1)
         raise
     return proc.returncode or 0, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
 
 
 async def _git(cwd: str, *args: str, check: bool = True, timeout: float = GIT_TIMEOUT) -> tuple[int, str, str]:
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C",
+    env = {**os.environ, 'GIT_NO_REPLACE_OBJECTS': '1', "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C",
            "GIT_ALLOW_PROTOCOL": os.environ.get("GIT_ALLOW_PROTOCOL") or GIT_PROTOCOLS}
     try:
         rc, out, err = await _process("git", *args, cwd=cwd, env=env, timeout=timeout)
@@ -306,6 +312,9 @@ async def scoped_remote(repo: dict[str, Any]) -> str:
     """The checkout's remote for repo["slug"]: its configured URLs and the effective fetch / push URLs git uses after
     URL rewrites must all point at it."""
     r = _repo(repo)
+    _, grafts, _ = await _git(r['path'], 'rev-parse', '--git-path', 'info/grafts')
+    if (Path(r['path']) / grafts.strip()).exists():
+        raise EngineeringGitHubError('ENG_GH_COMMIT', 'Checkout contains legacy Git grafts; remove info/grafts or use a clean checkout')
     _, out, _ = await _git(r["path"], "remote")
     hits = []
     for name in out.split():
@@ -433,6 +442,19 @@ async def release_base(repo: dict) -> None:
         await _git(repo['path'], 'update-ref', '--no-deref', '-d', ref)
 
 
+async def prune_bases(path: str, live: set[str]) -> None:
+    """Only the private UUID namespace belongs to Engineering. Never follow symbolic refs."""
+    _, refs, _ = await _git(path, 'for-each-ref', '--format=%(refname)', 'refs/waw-engineering/bases/')
+    errors = []
+    for ref in set(refs.splitlines()) - live:
+        try:
+            await release_base(dict(path=path, base_ref=ref))
+        except ApiError as exc:
+            errors.append(exc.message)
+    if errors:
+        raise EngineeringGitHubError('ENG_GIT_FAILED', '; '.join(errors))
+
+
 async def validate_checkout(repo: dict, commits: set[str]) -> None:
     r = _repo(repo)
     await scoped_remote(r)
@@ -508,16 +530,20 @@ async def _find(r: dict, it: dict) -> dict | None:
     """Use the recorded/selected number or require exactly one marked PR across all branch history."""
     if it["pr_number"]:
         pr = await _rest_view(r, it["pr_number"])
-        if pr['number'] != it['pr_number'] or not _ours(pr, it):
-            raise EngineeringGitHubError('ENG_GH_NOT_OURS', f"PR #{pr['number']} {pr['url']} does not match this item's branch and marker; inspect GitHub and refresh")
-        return pr
-    rows = await _pages(_pulls_path(r, it["branch"]))
-    prs = [_rest_pr(x, r['slug']) for x in rows]
+        prs = [pr]
+    else:
+        rows = await _pages(_pulls_path(r, it['branch']))
+        prs = [_rest_pr(x, r['slug']) for x in rows]
     if not prs:
         return None
-    if len(prs) != 1 or not _ours(prs[0], it):
-        seen = ', '.join(f"#{p['number']} {p['url']} ({p['state']})" for p in prs)
-        raise EngineeringGitHubError('ENG_GH_AMBIGUOUS', f"Cannot identify the PR for {it['branch']}: {seen}. Check the marker and refresh with the intended PR number")
+    if len(prs) != 1 or not _ours(prs[0], it) or (it['pr_number'] and prs[0]['number'] != it['pr_number']):
+        candidates = [dict(pr_number=p['number'], pr_url=p['url'], pr_state=p['state'].lower(),
+                           head_sha=p['headRefOid'], pr_base=p['baseRefName'], marked=_ours(p, it))
+                      for p in sorted(prs, key=lambda row: row['number'])]
+        seen = ', '.join(f"#{p['pr_number']} {p['pr_url']} ({p['pr_state']}, head {p['head_sha']})" for p in candidates)
+        code = 'ENG_GH_NOT_OURS' if it['pr_number'] else 'ENG_GH_AMBIGUOUS'
+        raise EngineeringGitHubError(code, f"Cannot identify the PR for {it['branch']}: {seen}. Expected marker: {marker(it['id'])}",
+                                     {'candidates': candidates})
     return prs[0]
 
 
@@ -610,7 +636,7 @@ async def _writable(r: dict, it: dict, number: int, *, exact: bool = False) -> d
         r['_observe'](pr)
     _target(r, pr)
     if pr["state"] != "OPEN" or not _ours(pr, it):
-        raise EngineeringGitHubError("ENG_GH_NOT_OURS", "Pull request changed or closed; refresh it")
+        raise EngineeringGitHubError('ENG_GH_NOT_OURS', f"Pull request changed or closed; refresh it. Expected marker: {marker(it['id'])}")
     if _queued(pr):
         raise EngineeringGitHubError("ENG_GH_MERGE_QUEUED", "Queued to merge; refresh for confirmation")
     if exact:
@@ -651,10 +677,13 @@ async def publication(repo: dict, item: dict) -> dict:
     if _queued(pr):
         status['merge_queued'] = True
     expected = it['fingerprint'] if 'fingerprint' in it else fingerprint(r, it)
-    complete = (pr['baseRefName'] == r['base'] and pr['headRefOid'] == it['commit']
-                and (head == it['commit'] or (not head and status['pr_state'] in ('merged', 'closed')))
-                and _fingerprint(pr['title'], pr['body']) == expected
+    payload = _fingerprint(pr['title'], pr['body'])
+    verified = (pr['baseRefName'] == r['base'] and pr['headRefOid'] == it['commit']
+                and (head == it['commit'] or (not head and status['pr_state'] in ('merged', 'closed'))))
+    complete = (verified and payload == expected
                 and (pr['isDraft'] or pr['state'] != 'OPEN' or _queued(pr) or it['published_sha'] == it['commit']))
+    if verified and pr['state'] == 'MERGED' and expected and payload != expected:
+        status['changed_payload'] = payload
     return {**status, "remote_head": head, "pr_number": pr["number"], "pr_url": pr["url"], "complete": complete}
 
 
@@ -666,8 +695,8 @@ async def publish(repo: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
 
     Returns the confirmed publication observation and published_sha."""
     r, it = _repo(repo), _item(item)
-    await _verify_commit(r, it)
     remote = await scoped_remote(r)
+    await _verify_commit(r, it)
     pr = await _publication_pr(r, it)
     if pr:
         _target(r, pr)
@@ -897,7 +926,7 @@ async def _merge_checks(r: dict, it: dict, *, final=False) -> dict:
     _target(r, pr)
     n = int(pr["number"])
     if final and (pr['state'] != 'OPEN' or pr['isDraft'] or not _ours(pr, it)):
-        raise EngineeringGitHubError('ENG_GH_NOT_OURS', 'Pull request changed or closed; refresh it')
+        raise EngineeringGitHubError('ENG_GH_NOT_OURS', f"Pull request changed or closed; refresh it. Expected marker: {marker(it['id'])}")
     if st["pr_state"] == "merged":
         _same_head(st["head_sha"], it, n)
         return pr

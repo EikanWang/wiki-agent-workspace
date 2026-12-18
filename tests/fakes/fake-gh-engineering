@@ -140,7 +140,10 @@ def api(st, args, include):
         return respond(include, 200, st["comments"].get(m[1], [])[(pg - 1) * per: pg * per])
     if route == f"repos/{slug}/pulls":
         owner, _, branch = q["head"].partition(":")
-        rows = [rest_pr(st, p) for p in st["prs"] if p["headRefName"] == branch and owner == slug.split("/")[0]]
+        state = q.get('state', 'open')
+        rows = [rest_pr(st, p) for p in st['prs'] if p['headRefName'] == branch
+                and owner.lower() == p.get('headRepo', slug).split('/')[0].lower()
+                and (state == 'all' or state == ('open' if p['state'] == 'OPEN' else 'closed'))]
         return respond(include, 200, rows[(pg - 1) * per: pg * per])
     m = re.fullmatch(rf"repos/{slug}/pulls/(\d+)", route)
     if m:

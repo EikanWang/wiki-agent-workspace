@@ -320,13 +320,15 @@ its runs to a merged pull request.
 | `issue_closed` | BOOLEAN | Last confirmed issue closure. An open observation clears it; dispatch rechecks it at claim time. |
 | `publication_started` | BOOLEAN | A publication may have written remotely and has not been confirmed. Discover the marked PR before abandoning. |
 | `feedback_events` | TEXT (JSON) | Up to 128 pending `{id, key, text}` observations after removing events in mission history. Key hashes identity, original commit and content. Text retains up to 3,001 characters to detect overflow. |
-| `closed_from` | TEXT (JSON) | Status and detail before confirmed issue closure, restored on reopen. |
+| `feedback_omitted` | INTEGER | Number of observations omitted from the displayed feedback summary, zero for an untruncated summary. |
+| `closed_from` | TEXT (JSON) | Status, detail and reason code before confirmed issue closure, restored on reopen. |
+| `reason_code` | TEXT | Stable [queue reason](ENGINEERING_QUEUE.md#reason-codes) for the current detail, empty for ordinary progress. |
 | `held_from` | VARCHAR(10) | Status to resume on release. Closed PRs retain their identity until explicit abandonment. |
 | `detail` | TEXT | What is happening or why it waits. |
 | `attempt` | INTEGER | Runs launched so far, revisions included (never reset). |
 | `run_key` | VARCHAR(80) | The current attempt's identity `<id>:<attempt>`, stored before the launch and sent with it (idempotency key; a lost launch is re-sent with it). |
 | `mission_id` | TEXT | The current attempt's Agent Force mission (empty while launching). |
-| `missions` | TEXT (JSON) | Attempt history: `{attempt, run_key, project_id, mission_id, kind (run / revision), status, started_at, finished_at, detail, authority, events, candidate?}`. Authority is `owner` or the authorizing capability, events are selected feedback hashes, candidate is an unverified SHA. |
+| `missions` | TEXT (JSON) | Attempt history: `{attempt, run_key, project_id, mission_id, kind (run / revision), status, started_at, finished_at, detail, authority, events, candidate?, reselect?}`. Authority is `owner` or the authorizing capability, events are selected feedback hashes, candidate is an unverified SHA. `reselect` requests feedback selection on retry after confirmed non-delivery. |
 | `commit`, `base_sha`, `evidence` | TEXT | Last verified result. A failed candidate never replaces it. |
 | `branch` | TEXT | Work branch, retained across revisions after publication. |
 | `pr_number` | INTEGER, nullable | Its pull request. |
@@ -334,12 +336,12 @@ its runs to a merged pull request.
 | `pr_state` | VARCHAR(10) | `draft`, `open`, `merged`, `closed`, `conflict` (empty: none). |
 | `ci` | VARCHAR(10) | `pending`, `passed`, `failed`, `unknown`. |
 | `feedback` | TEXT | The pull request's actionable feedback, or what a queued revision addresses. |
-| `abandoned_prs` | TEXT (JSON) | Confirmed abandonment history: `{attempt, pr_number, pr_url, pr_state, head_sha, pr_base, detail}`. Preserved when starting over. |
+| `abandoned_prs` | TEXT (JSON) | Confirmed abandonment history: `{attempt, pr_number, pr_url, pr_state, head_sha, pr_base, detail, marked?}`. One row per candidate, `marked` reports a branch, repository and marker match. Preserved when starting over. |
 | `revised_head` | VARCHAR(64) | The pull request head when the last revision was queued. |
 | `head_sha` | VARCHAR(64) | The pull request's head commit at the last check. |
 | `published_sha` | VARCHAR(64) | The commit last published successfully (the run's `commit`); kept across revisions, apart from `head_sha`. |
 | `approved` | BOOLEAN | Approved at the last check. |
-| `intent` | TEXT (JSON) | Unresolved GitHub action (`{op: publish / ready / merge, step, key, repo, base, branch, expected_head, commit, pr_number, fingerprint, at}`). Step records a possible write; fingerprint identifies the publication title and body. |
+| `intent` | TEXT (JSON) | GitHub journal. Active action: `{op: publish / ready / merge, step, key, repo, base, branch, expected_head, commit, pr_number, fingerprint, at}`. Step records a possible write; fingerprint identifies the publication title and body. Optional `publication` retains the original proof after identification or absence, `confirmation` holds one latest PR, branch or candidate observation, `new_branch` marks a name collision. Only the active operation name is public. |
 | `checked_at` | DATETIME, nullable | Last check of the pull request (null: needs one before automatic merges and revisions). |
 | `created_at` | DATETIME | Added. |
 | `updated_at` | DATETIME | Last change. |

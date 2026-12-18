@@ -78,7 +78,8 @@ next `publish`: it is the lease for the push (see Safety), and a commit other th
   - push: a branch already at the commit is not pushed again; a failed push counts as done only when the branch is
     then seen at the commit, else `ENG_GH_PUSH`.
   - PR: without a recorded number list **every** PR from the branch across all states using REST. Missing
-    markers and multiple candidates raise `ENG_GH_AMBIGUOUS` with numbers and URLs. Only an empty list gives
+    markers and multiple candidates raise `ENG_GH_AMBIGUOUS` with the expected marker and sorted candidates
+    (`details.candidates`: number, URL, state, head, base and ownership match). Only an empty list gives
     `absent: true`. A recorded or explicitly selected number must identify this branch, repository and marker
     (`ENG_GH_NOT_OURS`). Closed PRs are never replaced. A merged PR must pass the same completion checks.
   - draft: on a revision the PR's draft state is read and set back to draft on every call, not only when this call
@@ -110,14 +111,21 @@ next `publish`: it is the lease for the push (see Safety), and a commit other th
   waits. Once the guard records the write step, a failed confirmation read of any HTTP status leaves the outcome
   unresolved. On timeout or cancellation send SIGTERM to the process group, allow two seconds for cleanup, then
   use SIGKILL on surviving group members even after the leader and its pipes exit. Never unlink another process's lock.
+  Bound the last pipe drain to 250 ms, close the transport and reap the leader even when a child left the group.
+- **Real history.** Every Git command in this adapter uses `GIT_NO_REPLACE_OBJECTS=1`. Refuse legacy
+  `info/grafts` in scoped checkouts, including during replacement validation and publication.
 - **Base refs.** Remove private fetch refs on unclaimed paths. Carry a claimed pin in the frozen launch input
   through replay and inspection; remove it on completion, initial launch rejection, refund or release.
+  Before scheduling fetches at startup, prune orphan UUID refs once per configured checkout, protecting the
+  union of all running snapshots across linked worktrees. Log failures and retry on the next startup.
 - **Publication recovery.** Read the marked PR and branch ref from GitHub even if the checkout disappeared.
   Publish returns the same observation as recovery plus `published_sha`. Check REST against GraphQL identity,
   state, draft flag, payload and refs. Contradictions raise `ENG_GH_CHANGED`. Compare the GraphQL title and body
   against the SHA-256 fingerprint of the original payload. Check both PR and branch SHA; only a closed or merged
   PR can have a deleted branch. A queued PR may already have left draft. Preserve ordinary prose and evidence:
   only closing commands followed by numeric issue references or GitHub issue URLs are neutralized.
+  For an otherwise verified merge with only a title/body difference, return `changed_payload` (observed
+  digest) with `complete: false`. This permits explicit owner acceptance after an identical reread.
 - **Feedback.** `feedback_events` carries `{id, head, text}` per actionable review, thread (latest reply),
   comment, failed check and base conflict. Reviews retain the reviewed commit; checks use their queried SHA.
   Thread `content` excludes rendered position. Comment authors use GraphQL `__typename` to identify bots.
@@ -127,8 +135,9 @@ next `publish`: it is the lease for the push (see Safety), and a commit other th
 
 | Code | Owner message template |
 | --- | --- |
-| `ENG_GH_AMBIGUOUS` | `Cannot identify the PR for {branch}: {candidates}. Check the marker and refresh with the intended PR number` (each candidate: `#{number} {url} ({state})`) |
-| `ENG_GH_NOT_OURS` | `PR #{number} {url} does not match this item's branch and marker; inspect GitHub and refresh` |
+| `ENG_GH_AMBIGUOUS`, `ENG_GH_NOT_OURS` | `Cannot identify the PR for {branch}: {candidates}. Expected marker: {marker}` (each candidate: `#{number} {url} ({state}, head {sha})`) |
+| `ENG_GH_NOT_OURS` during a write | `Pull request changed or closed; refresh it. Expected marker: {marker}` |
+| `ENG_GH_COMMIT` | `Checkout contains legacy Git grafts; remove info/grafts or use a clean checkout` |
 | `ENG_GH_CHANGED` | `PR #{number} {url} changed during confirmation ({fields or ownership}); inspect GitHub and refresh` |
 | `ENG_GH_CHANGED` | `PR #{number} {url} head {sha} disagrees with branch {sha or missing}; inspect GitHub and refresh` |
 | `ENG_GH_INCOMPLETE` | `Publication incomplete on PR #{number} {url}; inspect GitHub and refresh` |

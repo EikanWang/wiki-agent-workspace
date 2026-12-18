@@ -7,6 +7,7 @@ import asyncio
 import json
 import sys
 import types
+from pathlib import Path
 
 import pytest
 
@@ -828,7 +829,7 @@ async def test_queued_merge_stays_in_review(running_app, tmp_path, fake, monkeyp
     else:
         assert (await act(h, it, 'merge'))['status'] == 'review'
     row = await by_title(h, 'Queued merge')
-    assert row['status'] == 'review' and 'queued' in row['detail'] and not row['intent']
+    assert row['status'] == 'review' and row['reason_code'] == 'merge_queued' and not row['intent']
     fake.prs[it['id']] = {'pr_state': 'merged', 'head_sha': 'a'}
     assert (await act(h, it, 'refresh'))['status'] == 'merged'
 
@@ -1241,28 +1242,44 @@ async def test_owner_exit_matrix(running_app, tmp_path, fake, case):
         assert saved['detail'] == kept['detail']
 
 
-@pytest.mark.parametrize('answer', ['missing-key', 'absent', 'deleted', 'exists', 'unavailable'])
+@pytest.mark.parametrize('answer', ['missing-key', 'missing-key-exists', 'unknown-attempt', 'unknown-authority',
+                                   'absent', 'deleted', 'exists', 'unavailable'])
 async def test_launch_exit_matrix(running_app, tmp_path, fake, monkeypatch, answer):
     h = await start(running_app, tmp_path)
     repo = await add_repo(h, tmp_path)
     it = await task(h, repo, 'Reservation')
-    key = '' if answer == 'missing-key' else it['id'] + ':1'
-    set_item(h, it['id'], status='running', run_key=key, attempt=1, missions=json.dumps([dict(run_key=key)]))
+    key = '' if answer.startswith('missing-key') or answer == 'unknown-attempt' else it['id'] + ':1'
+    attempt = 0 if answer == 'unknown-attempt' else 1
+    entry = dict(run_key=it['id'] + ':1', attempt=attempt, status='launching')
+    set_item(h, it['id'], status='running', run_key=key, attempt=attempt, missions=json.dumps([entry]))
+    calls = []
 
     async def lookup(*args):
-        assert key
+        calls.append(args[1:])
         if answer == 'unavailable':
             raise TimeoutError
-        return dict(receipt=answer != 'absent', mission_id='found' if answer == 'exists' else '', project_id='p1')
+        return dict(receipt=answer not in ('absent', 'unknown-authority', 'missing-key'),
+                    mission_id='found' if answer.endswith('exists') else '', project_id='p1')
 
     monkeypatch.setattr(q.adapter('force'), 'lookup_attempt', lookup)
-    if answer in ('unavailable', 'exists'):
+    if answer == 'unknown-attempt':
+        assert 'Cannot establish' in str(await act(h, it, 'release-launch', status=409))
+        assert not calls and (await by_title(h, 'Reservation'))['status'] == 'running'
+        return
+    if answer == 'unknown-authority':
+        blocked = await act(h, it, 'refresh')
+        assert blocked['missions'][0]['status'] == 'recovery_blocked'
+        await tick(h)
+        assert len(calls) == 1 and not fake.launches
+    if answer == 'unavailable' or answer.endswith('exists'):
         await act(h, it, 'release-launch', status=503 if answer == 'unavailable' else 409)
         assert (await by_title(h, 'Reservation'))['status'] == 'running'
-        if answer == 'exists':
-            assert (await act(h, it, 'refresh'))['mission_id'] == 'found'
+        if answer.endswith('exists'):
+            row = await act(h, it, 'refresh')
+            assert row['mission_id'] == 'found' and row['missions'][0]['status'] == 'running'
         return
     row = await act(h, it, 'release-launch')
+    assert calls[-1] == (repo['id'], it['id'], 1)
     assert row['held_from'] == 'failed' and row['missions'][0]['status'] == 'released' and row['attempt'] == 1
     assert (await act(h, it, 'retry'))['status'] == 'queued'
 
@@ -1301,13 +1318,205 @@ async def test_frozen_publication_discovery(running_app, tmp_path, fake, monkeyp
     assert (await act(h, it, 'queue'))['status'] == ('review' if intent else 'verified')
 
 
+@pytest.mark.parametrize('change', ['merged', 'closed', 'head', 'base', 'queue', 'withdrawn', 'edited', 'received', 'stable'])
+async def test_first_execution_revision(running_app, tmp_path, fake, monkeypatch, change):
+    h = await start(running_app, tmp_path)
+    automatic = change in ('withdrawn', 'edited', 'stable')
+    it = await review(h, await add_repo(h, tmp_path, mode='maintenance' if automatic else 'manual'))
+    pr = fake.prs[it['id']] = dict(pr_state='open', head_sha='a', feedback='first')
+    if automatic:
+        await act(h, it, 'refresh')
+    else:
+        await act(h, it, 'revise', {'feedback': 'owner'})
+    calls = []
+    force = q.adapter('force')
+    launch = force.launch
+
+    async def lost(app, repo, item):
+        calls.append((repo, item))
+        if change == 'received':
+            await launch(app, repo, item)
+        raise TimeoutError
+
+    with monkeypatch.context() as mp:
+        mp.setattr(force, 'launch', lost)
+        await tick(h)
+    assert len(calls) == 1
+    pr.update({'head': {'head_sha': 'b'}, 'base': {'pr_base': 'other'}, 'queue': {'merge_queued': True},
+               'withdrawn': {'feedback': ''}, 'edited': {'feedback': 'replacement'}, 'stable': {}}.get(
+                   change, {'pr_state': 'closed' if change == 'received' else change}))
+    reads = []
+    fake.on_check = lambda *args: reads.append(args)
+    row = await act(h, it, 'refresh')
+    assert len(reads) == int(change != 'received')
+    if change in ('received', 'stable'):
+        assert row['mission_id'] and fake.launches == [calls[0][1]] and row['attempt'] == 2
+    else:
+        assert not fake.launches and row['attempt'] == 1 and not row['missions']
+        assert row['status'] == {'merged': 'merged', 'withdrawn': 'review'}.get(change, 'held')
+
+
+@pytest.mark.parametrize('initial', ['branch', 'absent', 'closed'])
+async def test_confirmation_requires_latest_read(running_app, tmp_path, fake, monkeypatch, initial):
+    h = await start(running_app, tmp_path)
+    it = await review(h, await add_repo(h, tmp_path))
+    answer = dict(absent=True, remote_head='a' if initial == 'branch' else None)
+    if initial == 'closed':
+        answer = dict(pr_state='closed', head_sha='a', pr_base='main')
+    else:
+        set_item(h, it['id'], status='held', held_from='verified', pr_number=None, pr_state='', published_sha='',
+                 publication_started=True, intent=json.dumps(dict(op='publish', step='create', fingerprint='proof')))
+
+    async def read(*args):
+        if error:
+            raise ApiError(409, 'ENG_GH_CHANGED', 'contradiction')
+        return answer
+
+    monkeypatch.setattr(q.adapter('github'), 'check_pr' if initial == 'closed' else 'publication', read)
+    error = False
+    await act(h, it, 'refresh')
+    if initial == 'absent':
+        answer.update(pr_number=10, pr_url='url', pr_state='draft', head_sha='a', pr_base='main', complete=True)
+        assert (await act(h, it, 'abandon'))['pr_number'] == 10
+        return
+    error = True
+    await act(h, it, 'refresh', status=409)
+    error = False
+    assert (await act(h, it, 'abandon'))['branch']
+    assert not (await act(h, it, 'abandon'))['branch']
+
+
+@pytest.mark.parametrize('failure', ['ENG_GH_CHANGED', 'ENG_GH_NOT_OURS', 'GH_RATE_LIMITED'])
+async def test_merge_acceptance_rechecks(running_app, tmp_path, fake, failure):
+    h = await start(running_app, tmp_path)
+    repo = await add_repo(h, tmp_path, mode='manual')
+    it = await review(h, repo)
+    dep = await task(h, repo, 'Dependent')
+    await act(h, dep, 'edit', {'depends_on': [it['id']]})
+    await act(h, it, 'hold')
+    fake.prs[it['id']] = dict(pr_state='merged', head_sha='a')
+
+    def fail(*args):
+        raise ApiError(409, failure, 'cannot confirm')
+
+    for action in ('refresh', 'queue'):
+        assert (await act(h, it, 'refresh'))['held_from'] == 'merged'
+        fake.on_check = fail
+        await act(h, it, action, status=409)
+        assert (await by_title(h, 'Review'))['held_from'] == 'review'
+        await act(h, it, 'queue', status=409)
+        fake.on_check = None
+    await act(h, it, 'refresh')
+    await tick(h)
+    assert not fake.launches
+    assert (await act(h, it, 'queue'))['status'] == 'merged'
+    await tick(h)
+    assert fake.launches[0]['id'] == dep['id']
+
+
+async def test_target_and_unknown_base_exits(running_app, tmp_path, fake):
+    h = await start(running_app, tmp_path)
+    it = await review(h, await add_repo(h, tmp_path, mode='manual'))
+    pr = fake.prs[it['id']] = dict(pr_state='open', head_sha='a', pr_base='other')
+    assert (await act(h, it, 'refresh'))['status'] == 'held'
+    pr['pr_base'] = 'main'
+    assert (await act(h, it, 'refresh'))['pr_base'] == 'main'
+    assert (await act(h, it, 'queue'))['status'] == 'review'
+    set_item(h, it['id'], verified_base='')
+    assert (await act(h, it, 'refresh'))['held_from'] == 'queued'
+    await act(h, it, 'queue')
+    await tick(h)
+    fake.finish(await by_title(h, 'Review'))
+    await tick(h)
+    assert (await by_title(h, 'Review'))['status'] == 'verified'
+    assert (await act(h, it, 'publish'))['published_sha'] == 'c0ffee1'
+
+
+async def test_reason_contract_and_omission_count(running_app, tmp_path, fake, monkeypatch):
+    contract = (Path(__file__).resolve().parents[2] / 'docs/ENGINEERING_QUEUE.md').read_text().split('### Reason codes')[1]
+    assert {line.split('`')[1] for line in contract.splitlines() if line.startswith('| `') and 'Meaning' not in line} == set(q.REASONS)
+    h = await start(running_app, tmp_path)
+    it = await review(h, await add_repo(h, tmp_path, mode='manual'))
+    assert it['reason_code'] == '' and it['feedback_omitted'] == 0 and it['issue_closed'] is False
+    events = [dict(id=i, head='a', text='review') for i in range(135)]
+    pr = fake.prs[it['id']] = dict(pr_state='open', pr_base='other', head_sha='a', feedback_events=events)
+    monkeypatch.setitem(q.REASONS, 'target_changed', 'New wording: {} → {}')
+    row = await act(h, it, 'refresh')
+    assert row['reason_code'] == 'target_changed' and row['detail'] == 'New wording: other → main'
+    assert row['feedback_omitted'] == 7 and db_item(h, it['id']).reason_code == 'target_changed'
+    assert (await by_title(h, 'Review'))['feedback_omitted'] == 7
+    pr.update(pr_base='main', feedback_events=[])
+    restored = await act(h, it, 'refresh')
+    assert restored['feedback_omitted'] == 0 and restored['reason_code'] == 'pr_restored'
+    assert (await act(h, it, 'queue'))['reason_code'] == ''
+
+
+async def test_issue_closure_retry_and_reopen(running_app, tmp_path, fake):
+    h = await start(running_app, tmp_path)
+    repo = await add_repo(h, tmp_path)
+    url = f"/api/v1/engineering/repos/{repo['id']}/sync"
+    issue = dict(number=1, title='Reopen')
+    fake.issues = [issue]
+    await h.api.post(url)
+    it = await by_title(h, 'Reopen')
+    set_item(h, it['id'], status='failed', branch='owned')
+    fake.issues = []
+    await h.api.post(url)
+    assert (await by_title(h, 'Reopen'))['issue_closed'] is True
+    assert (await act(h, it, 'retry', status=409))['error']['code'] == 'ISSUE_CLOSED'
+    assert (await by_title(h, 'Reopen'))['status'] == 'failed'
+    fake.issues = [issue]
+    await h.api.post(url)
+    assert (await by_title(h, 'Reopen'))['issue_closed'] is False
+    assert (await act(h, it, 'retry'))['status'] == 'queued'
+
+
+@pytest.mark.parametrize('op', ['ready', 'merge', 'publish', 'merge_queued'])
+async def test_edit_restrictions(running_app, tmp_path, fake, op):
+    h = await start(running_app, tmp_path)
+    it = await review(h, await add_repo(h, tmp_path))
+    queued = op == 'merge_queued'
+    set_item(h, it['id'], status='held', held_from='review', merge_queued=queued,
+             intent='' if queued else json.dumps(dict(op=op, step=op)))
+    result = await act(h, it, 'edit', {'priority': 'high'}, status=409)
+    assert result['error']['code'] == ('ENG_GH_MERGE_QUEUED' if queued else 'ITEM_BUSY')
+    assert (await by_title(h, 'Review'))['priority'] == 'medium'
+    await act(h, it, 'refresh')
+    assert (await act(h, it, 'edit', {'priority': 'high'}))['priority'] == 'high'
+
+
+@pytest.mark.parametrize('oversized', [False, True])
+async def test_feedback_fit_and_rejection(running_app, tmp_path, fake, oversized):
+    h = await start(running_app, tmp_path)
+    it = await review(h, await add_repo(h, tmp_path, mode='maintenance'))
+    old = [dict(id=str(i), text='x' * 3000 if oversized else 'standing', head='a') for i in range(128)]
+    if not oversized:
+        set_item(h, it['id'], missions=json.dumps([dict(mission_id='prior', events=list(map(q._event_key, old)))]))
+    event = dict(id='new', head='a', text='deliver this')
+    fake.prs[it['id']] = dict(pr_state='open', head_sha='a', feedback_events=old + [event])
+    summary = (await act(h, it, 'refresh'))['feedback']
+    assert 'deliver this' not in summary
+    if oversized:
+        assert '128 oversized' in summary
+    fake.launch_error = 'rejected'
+    await tick(h)
+    assert fake.launches[-1]['feedback'] == event['text']
+    failed = await by_title(h, 'Review')
+    assert failed['missions'][-1]['events'] == [] and failed['status'] == 'failed'
+    fake.launch_error = None
+    await act(h, it, 'retry')
+    await tick(h)
+    assert len(fake.launches) == 2 and fake.launches[-1]['feedback'] == event['text']
+    assert q._event_key(event) in q._handled(db_item(h, it['id']))
+
+
 async def test_feedback_budget_and_history(running_app, tmp_path, fake, monkeypatch):
     h = await start(running_app, tmp_path)
     repo = await add_repo(h, tmp_path, mode='maintenance')
     it = await review(h, repo)
     iid = it['id']
     old = [dict(id=str(i), head='a', text=f'old {i}') for i in range(520)]
-    set_item(h, iid, pr_url='https://github.com/acme/app/pull/10', missions=json.dumps([dict(events=list(map(q._event_key, old)))]))
+    set_item(h, iid, pr_url='https://github.com/acme/app/pull/10', missions=json.dumps([dict(mission_id='old', events=list(map(q._event_key, old)))]))
     events = old + [dict(id='large', head='a', text='x' * 2990)]
     fake.prs[iid] = dict(pr_state='open', head_sha='a', feedback_events=events)
     fetched = []

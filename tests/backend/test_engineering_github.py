@@ -84,6 +84,9 @@ class World:
         self.write(st)
 
     def pr(self, **kw) -> None:
+        current = self.read()['prs'][0]
+        if current['state'] == 'OPEN' and kw.get('state') in ('CLOSED', 'MERGED'):
+            kw.setdefault('headRefOid', self.remote_head(current['headRefName']) or current['headRefOid'])
         if "checks" in kw:
             kw.setdefault("checks_for", self.remote_head(self.read()["prs"][0]["headRefName"]))
         self.update(lambda st: st["prs"][0].update(**kw))
@@ -406,6 +409,38 @@ async def test_guard_each_write_and_recover_push(world):
     assert steps[-2:] == ['ready', 'merge']
 
 
+async def test_cancel_escaped_pipe_holder(tmp_path):
+    path = tmp_path / 'escaped.sock'
+    ready = asyncio.get_running_loop().create_future()
+
+    async def connected(reader, writer):
+        ready.set_result((reader, writer))
+
+    program = f'''import os, socket, signal
+if os.fork():
+    signal.pause()
+else:
+    os.setsid()
+    s = socket.socket(socket.AF_UNIX)
+    s.connect({str(path)!r})
+    s.recv(1)'''
+    async with await asyncio.start_unix_server(connected, path):
+        job = asyncio.create_task(eg._process(sys.executable, '-c', program, timeout=60))
+        try:
+            reader, writer = await asyncio.wait_for(ready, 10)
+            job.cancel()
+            try:
+                done, _ = await asyncio.wait({job}, timeout=5)
+                assert done and job.cancelled() and not reader.at_eof()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+        finally:
+            if not job.done():
+                job.cancel()
+            await asyncio.gather(job, return_exceptions=True)
+
+
 async def test_cancel_reaps_redirected_group_member(tmp_path):
     path = tmp_path / 'child.sock'
     loop = asyncio.get_running_loop()
@@ -613,7 +648,69 @@ async def test_first_publish_completion_and_deleted_branch(world):
     assert err.value.code == 'ENG_GH_INCOMPLETE'
 
 
-@pytest.mark.parametrize('case', ['closed', 'closed-recovery', 'merged-other', 'queue', 'confirmation', 'changed-body', 'unmarked', 'multiple'])
+async def test_real_ancestry_only(world):
+    sibling = commit(world.path, 'sibling', 'base', 'sibling')
+    git(world.path, 'push', 'origin', 'main', 'work')
+    git(world.path, 'replace', '--graft', world.commit, sibling)
+    git(world.path, 'merge-base', '--is-ancestor', sibling, world.commit)
+    assert git(world.remote, 'merge-base', 'main', 'work') == world.base
+    repo = {**world.repo, '_verified': [(world.commit, sibling, 'waw/it-1')]}
+    for fn, arg in [(eg.validate_checkout, {world.commit, sibling}), (eg.publish, world.item(base_sha=sibling))]:
+        with pytest.raises(ApiError, match='not built on base'):
+            await fn(repo, arg)
+    assert not world.remote_head('waw/it-1')
+    (world.path / '.git/info/grafts').write_text(f'{world.commit} {sibling}\n')
+    for fn, arg in [(eg.validate_checkout, set()), (eg.publish, world.item())]:
+        with pytest.raises(ApiError, match='legacy Git grafts'):
+            await fn(world.repo, arg)
+
+
+async def test_startup_prunes_private_refs(world, running_app, settings, monkeypatch):
+    from backend.app import engineering_queue as q
+    from test_engineering import as_owner, set_item, task
+
+    monkeypatch.setattr(q, 'TICK', 3600)
+    monkeypatch.setattr(q, 'INSPECT_SECONDS', 3600)
+    h = await running_app(settings)
+    as_owner(h)
+    repo = q.create_repo(h.ctx, SLUG, str(world.path), 'main')
+    q.create_repo(h.ctx, 'acme/other', str(world.path), 'main')
+    it = await task(h, repo, 'Reserved')
+    prefix = 'refs/waw-engineering/bases/'
+    live, orphan, locked = [prefix + c * 32 for c in 'abc']
+    for ref in (live, orphan, locked, prefix + 'owner'):
+        git(world.path, 'update-ref', ref, world.base)
+    set_item(h, it['id'], status='running', attempt=1, launch_input=json.dumps([{**repo, 'base_ref': live}, it]))
+    await h.stop()
+    lock = world.path / '.git' / (locked + '.lock')
+    lock.touch()
+    h = await running_app(settings)
+    refs = lambda: set(git(world.path, 'for-each-ref', '--format=%(refname)', prefix).splitlines())
+    assert refs() == {live, locked, prefix + 'owner'}
+    await h.stop()
+    lock.unlink()
+    await running_app(settings)
+    assert refs() == {live, prefix + 'owner'}
+
+
+async def test_fake_closure_and_pull_filters(world):
+    await eg.publish(world.repo, world.item())
+    revised = world.revise('second')
+    git(world.path, 'push', 'origin', f'{revised}:refs/heads/waw/it-1')
+    world.pr(state='CLOSED')
+    git(world.path, 'push', 'origin', ':waw/it-1')
+    world.update(lambda st: st['prs'].append(dict(st['prs'][0], number=102, headRepo='fork/widgets', state='OPEN')))
+    path = f'repos/{SLUG}/pulls?head=acme:waw/it-1'
+    assert await eg._pages(path) == []
+    assert [p['number'] for p in await eg._pages(path.replace('acme:', 'fork:'))] == [102]
+    for state in ('closed', 'all'):
+        row, = await eg._pages(path + '&state=' + state)
+        assert row['number'] == 101 and row['head']['sha'] == revised
+
+
+@pytest.mark.parametrize('case', ['closed', 'closed-recovery', 'merged-other', 'queue', 'confirmation', 'changed-body',
+                                  'unmarked', 'multiple', 'detach-one', 'detach-many', 'preflight', 'preflight-abandon',
+                                  'restored', 'accept-edits'])
 async def test_real_publication_identity_and_recovery(world, running_app, monkeypatch, case):
     from backend.app import engineering_queue as q
     from test_engineering import act, as_owner, by_title, set_item, task
@@ -627,6 +724,17 @@ async def test_real_publication_identity_and_recovery(world, running_app, monkey
     it = await task(h, repo, 'Widget')
     set_item(h, it['id'], status='verified', branch='waw/it-1', verified_base='main', base_sha=world.base,
              commit=world.commit, evidence='tests passed')
+    if case.startswith('preflight'):
+        await eg.publish(repo, world.item())
+        world.pr(state='CLOSED', body='other work')
+        git(world.path, 'push', 'origin', ':waw/it-1')
+        await act(h, it, 'publish', status=409)
+        row = await by_title(h, 'Widget')
+        assert row['status'] == 'held' and not row['intent'] and not row['publication_pending']
+        assert 'Branch name taken' in row['detail'] and not world.remote_head('waw/it-1')
+        row = await act(h, it, 'queue' if case == 'preflight' else 'abandon')
+        assert not row['branch'] and (row['status'] == 'queued' or row['held_from'] == 'backlog')
+        return
     if case == 'closed':
         await eg.publish(repo, await by_title(h, 'Widget'))
         world.pr(state='CLOSED')
@@ -663,16 +771,50 @@ async def test_real_publication_identity_and_recovery(world, running_app, monkey
         monkeypatch.setattr(eg, '_create', interrupted)
         await act(h, it, 'publish', status=409 if case == 'queue' else 429)
         assert (await by_title(h, 'Widget'))['intent'] == 'publish'
-        if case in ('unmarked', 'multiple'):
+        if case in ('restored', 'accept-edits'):
+            from test_engineering import Fake
+            fake = Fake()
+            monkeypatch.setitem(sys.modules, 'backend.app.engineering_force', fake.modules()[0])
+            q.update_repo(h.ctx, repo['id'], dict(project_id='p1', team_id='t1', mode='manual'))
+            dep = await task(h, repo, 'Dependent')
+            await act(h, dep, 'edit', {'depends_on': [it['id']]})
+            world.pr(title='edited', state='MERGED')
+            row = await act(h, it, 'refresh')
+            assert row['held_from'] == 'merged' and 'description was changed' in row['detail'] and not row['published_sha']
+            if case == 'restored':
+                world.pr(title='Widget')
+                row = await act(h, it, 'refresh')
+                assert row['published_sha'] == world.commit and row['held_from'] == 'merged'
+            else:
+                world.pr(title='edited again')
+                assert (await act(h, it, 'queue'))['status'] == 'held'
+            await q.tick(h.app)
+            assert not fake.launches
+            row = await act(h, it, 'queue')
+            assert row['status'] == 'merged' and row['published_sha'] == world.commit
+            await q.tick(h.app)
+            assert fake.launches[0]['id'] == dep['id']
+            return
+        if case in ('unmarked', 'multiple', 'detach-one', 'detach-many'):
             body = world.read()['prs'][0]['body']
-            if case == 'unmarked':
+            if case in ('unmarked', 'detach-one'):
                 world.pr(body='stripped')
             else:
                 world.update(lambda st: st['prs'].append(dict(st['prs'][0], number=102, url='copied', state='CLOSED')))
-            await act(h, it, 'abandon', status=409)
+            if case.startswith('detach'):
+                world.pr(state='CLOSED')
+                git(world.path, 'push', 'origin', ':waw/it-1')
+            await act(h, it, 'abandon')
             kept = await by_title(h, 'Widget')
             assert kept['publication_pending'] and kept['branch'] and kept['status'] == 'held' and '#101' in kept['detail']
             assert not kept['pr_number'] and kept['commit'] == world.commit
+            assert eg.marker(it['id']) in kept['detail'] and world.commit in kept['detail']
+            if case.startswith('detach'):
+                row = await act(h, it, 'abandon')
+                assert row['held_from'] == 'backlog' and not row['branch']
+                assert [p['pr_number'] for p in row['abandoned_prs']] == ([101] if case == 'detach-one' else [101, 102])
+                assert all(p['head_sha'] == world.commit and p['pr_state'] == 'closed' for p in row['abandoned_prs'])
+                return
             world.pr(body=body)
             row = await act(h, it, 'refresh', {'pr_number': 101})
             assert row['pr_number'] == 101 and row['held_from'] == 'review'

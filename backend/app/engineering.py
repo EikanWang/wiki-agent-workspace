@@ -112,7 +112,7 @@ def add_task(rid: str, body: Any = Body(None), auth: tuple[AppContext, str] = De
 
 
 @router.post("/repos/{rid}/dispatch")
-def dispatch(rid: str, body: Any = Body(None), auth: tuple[AppContext, str] = Depends(require_owner_mutating)):
+async def dispatch(rid: str, request: Request, body: Any = Body(None), auth: tuple[AppContext, str] = Depends(require_owner_mutating)):
     """Bulk dispatch: queue the listed items (`ids`), or every backlog item of the repository."""
     ctx = auth[0]
     b = _body(body)
@@ -128,7 +128,7 @@ def dispatch(rid: str, body: Any = Body(None), auth: tuple[AppContext, str] = De
     queued, skipped = [], []
     for iid in pick:
         try:
-            queued.append(q.queue_item(ctx, iid)["id"])
+            queued.append((await q.queue_item(request.app, iid))['id'])
         except ApiError as exc:
             skipped.append({"id": iid, "code": exc.code, "message": exc.message})
     return {"queued": queued, "skipped": skipped}
@@ -142,7 +142,7 @@ async def item_action(iid: str, action: str, request: Request, body: Any = Body(
     if action not in ACTIONS:
         raise ApiError(404, "NOT_FOUND", f"unknown action {action}")
     if action == "queue":
-        return q.queue_item(ctx, iid)
+        return await q.queue_item(app, iid)
     if action == "hold":
         return q.hold_item(ctx, iid)
     if action == "retry":
