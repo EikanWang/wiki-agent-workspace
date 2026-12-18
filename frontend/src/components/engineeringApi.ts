@@ -15,6 +15,8 @@ export interface Repo {
 }
 export interface Candidate { pr_number: number; pr_url: string; pr_state: string; head_sha: string; pr_base: string; marked?: boolean }
 export interface Item {
+  actions: Action[]; observation: string; candidates: Candidate[]; marker: string;
+  attempts_left: number; feedback_oversized: number;
   reason_code: string; issue_closed: boolean; feedback_omitted: number;
   launching: boolean; publication_pending: boolean;
   abandoned_prs: (Candidate & { attempt: number; detail: string })[];
@@ -63,7 +65,7 @@ export const ACTION_LABEL: Record<Action, string> = {
   queue: "Queue", hold: "Hold", retry: "Retry", publish: "Publish", refresh: "Refresh", merge: "Merge", revise: "Request revision", edit: "Save triage",
 };
 
-/** Whether the action applies to the item in its current state (the server decides in the end). */
+/** Presentation only. Admission comes exclusively from the server. */
 export const releases = (i: Item) => i.status === "held" && ["verified", "review", "merged"].includes(i.held_from);
 export const issueBlocked = (i: Item) => i.status === "closed" || i.issue_closed;
 export const disputedIdentity = (i: Item) => ["identity_unconfirmed", "candidate_confirmation"].includes(i.reason_code);
@@ -73,33 +75,7 @@ export const unlanded = (i: Item) => !done(i.status) && !!(["running", "verified
   || i.publication_pending || i.branch || i.pr_number || i.commit || i.intent);
 export const missingLaunch = (i: Item) => i.status === "running" && !i.mission_id;
 export const verifiedHead = (i: Item) => !!i.commit && i.commit === i.published_sha && i.commit === i.head_sha;
-export function can(item: Item, action: Action, repo?: Repo): boolean {
-  if (item.launching || item.reason_code === "attempt_unknown") return false;
-  if (item.publication_pending) return action === "refresh" || action === "abandon";
-  if (action === "refresh") return item.status !== "merged" && (item.pr_number != null || item.status === "running" || item.reason_code === "publication_absent");
-  if (action === "abandon" && disputedIdentity(item) && item.status === "held" && item.held_from !== "merged" && unlanded(item) && (!item.intent || item.intent === "publish")) return true;
-  if (item.intent) return false;
-  if (action === "release-launch") return missingLaunch(item);
-  if (item.merge_queued) return false;
-  if (action === "edit") return true;
-  if (item.status === "held" && item.held_from === "merged") return action === "queue";
-  if (item.reason_code === "confirmation_pending" || (item.reason_code === "github_error" && ["closed", "merged"].includes(item.pr_state))) return false;
-  if (action === "abandon") return item.status !== "running" && unlanded(item)
-    && (!item.pr_number || (item.status === "held" && ["closed", "merged"].includes(item.pr_state)));
-  if (["closed", "merged"].includes(item.pr_state) || baseMismatch(item, repo)) return false;
-  const budget = !repo || item.attempt < repo.max_attempts;
-  const review = item.status === "review" && item.pr_number != null && verifiedHead(item);
-  switch (action) {
-    case "queue": return releases(item) || (budget && !issueBlocked(item) && ["backlog", "held", "failed"].includes(item.status));
-    case "hold": return !done(item.status) && item.status !== "running" && item.status !== "held";
-    case "retry": return budget && !issueBlocked(item) && (item.status === "failed" || (item.status === "held" && item.held_from === "failed"));
-    case "publish": return item.status === "verified" && !!item.branch;
-    case "ready": return review && item.pr_state === "draft";
-    case "merge": return review && item.pr_state === "open" && item.ci === "passed" && !item.feedback && (repo?.mode !== "automatic" || item.approved);
-    case "revise": return budget && ["verified", "review", "failed", "held"].includes(item.status) && !!(item.branch || item.pr_number)
-      && !["merged", "closed"].includes(item.pr_state);
-  }
-}
+export const can = (item: Item, action: Action) => item.actions.includes(action);
 
 export const done = (s: Status) => s === "merged" || s === "closed";
 export const active = (s: Status) => s === "queued" || s === "running";
@@ -162,8 +138,12 @@ export const replaceCheckout = (id: string, path: string) => api<Repo>("POST", `
 export const syncRepo = (id: string) => api<unknown>("POST", `/engineering/repos/${encodeURIComponent(id)}/sync`, {});
 export const addTask = (id: string, b: { title: string; body: string }) => api<unknown>("POST", `/engineering/repos/${encodeURIComponent(id)}/tasks`, { ...b, queue: false });
 export const removeRepo = (id: string) => api<unknown>("DELETE", `/engineering/repos/${encodeURIComponent(id)}`);
-export const dispatch = (id: string, ids: string[]) => api<{ queued: string[]; skipped: { id: string; code: string; message: string }[] }>(
-  "POST", `/engineering/repos/${encodeURIComponent(id)}/dispatch`, { ids });
+export function dispatch(id: string, batch: Item[]) {
+  const observation = Object.fromEntries(batch.filter(i => i.observation).map(i => [i.id, i.observation]));
+  return api<{ queued: string[]; released: string[]; merged: string[]; statuses: Record<string, Status | null>;
+    skipped: { id: string; code: string; message: string }[] }>("POST", `/engineering/repos/${encodeURIComponent(id)}/dispatch`,
+    { ids: batch.map(i => i.id), observation });
+}
 export const usage = (id: string) => api<{ items: Record<string, Usage> }>("GET", `/engineering/repos/${encodeURIComponent(id)}/usage`);
 export const projects = () => api<Projects>("GET", "/engineering/projects");
 export const createTeam = (body: { project_id: string; name?: string; provider?: string; model?: string }) => api<Team>("POST", "/engineering/teams", body);

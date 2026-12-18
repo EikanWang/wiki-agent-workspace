@@ -1,7 +1,7 @@
 /* Engineering: the owner's workspace from backlog to reviewed change (DESIGN.md "Engineering", docs/ENGINEERING.md).
    One server state (GET /engineering: repositories, backlog items, Studio teams) is read on open, then again while
-   shown (sooner while work is queued or running) and after every change. The views only decide which actions to
-   offer; the server checks every one. Actions that start agents, write to GitHub or widen automation ask first. */
+   shown (sooner while work is queued or running) and after every change. The server lists admitted actions and
+   checks every one. Actions that start agents, write to GitHub or widen automation ask first. */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { ApiError } from "../api";
@@ -9,11 +9,12 @@ import { EngineeringTriage, type WithItems } from "../EngineeringTriage";
 import { confirmAction } from "./Confirm";
 import { usePersistentState } from "../persist";
 import {
-  BASE_RE, baseMismatch, type Candidate, createTeam, dispatch, disputedIdentity, issueBlocked, missingLaunch, projects, type Projects, releases, removeRepo, replaceCheckout, unlanded, usage, type Usage, verifiedHead,
+  BASE_RE, type Candidate, createTeam, dispatch, disputedIdentity, missingLaunch, projects, type Projects, releases, removeRepo, replaceCheckout, unlanded, usage, type Usage,
   ACTION_LABEL, type Action, act, active, addTask, blockers, byPriority, can, ciTone, clip, connect, done, draftTask, type Item, itemRef,
   load, MODE_RANK, MODES, type Mode, modeLabel, PRIORITIES, type Priority, type Repo, type RepoSettings, saveRepo, schedulePatch, shortSha, SLUG_RE, STATUSES,
   STATUS_LABEL, type State, type Status, stale, stats, syncRepo, type Team, teamKey, teamOf,
 } from "./engineeringApi";
+import { attemptLimit, nextStep } from "./engineeringNotices";
 import "./Engineering.css";
 
 const SECTIONS = [
@@ -91,7 +92,7 @@ function useEngineering(shown: boolean) {
       if (n === seq.current) setLoading(false);
     }
   }, [install]);
-  const busyWork = !!state?.items.some((i) => active(i.status) || i.intent || i.publication_pending);
+  const busyWork = !!state?.items.some((i) => !i.actions.length || active(i.status) || i.intent || i.publication_pending);
   useEffect(() => {
     if (!shown) return;
     void reload();
@@ -107,9 +108,8 @@ function useEngineering(shown: boolean) {
   return { state, error, loadedAt, reload, settle, latest, uncertain, awaiting, confirmItems };
 }
 
-type Notice = { tone: "ok" | "error" | "warn"; text: string; candidates?: Candidate[]; key?: string };
+type Notice = { tone: "ok" | "error" | "warn"; text: string };
 interface Ctx {
-  candidateNotice: Notice | null;
   state: State;
   repos: Repo[];
   items: Item[];
@@ -166,8 +166,9 @@ export default function EngineeringView({ shown, onOpenStudio }: { shown: boolea
       return true;
     } catch (e) {
       if (key.startsWith("item:")) settle([key.slice(5)]);
-      const candidates = e instanceof ApiError && Array.isArray(e.details?.candidates) ? e.details.candidates : undefined;
-      setNotice({ tone: "error", text: errText(e), candidates, key });
+      const marker = e instanceof ApiError && e.details?.marker;
+      const text = errText(e);
+      setNotice({ tone: "error", text: text + (typeof marker === "string" && !text.includes(marker) ? ` Expected marker: ${marker}` : "") });
       return false;
     } finally {
       release([key]);
@@ -179,6 +180,7 @@ export default function EngineeringView({ shown, onOpenStudio }: { shown: boolea
     if (!acquire(keys)) return;
     const failed: string[] = [];
     let okCount = 0;
+    let released = 0, merged = 0;
     if (operation !== "dispatch") {
       for (const i of list) {
         try { await write(i.id, () => operation(i)); okCount++; } catch (e) { failed.push(`${itemRef(i)}: ${errText(e)}`); }
@@ -195,45 +197,42 @@ export default function EngineeringView({ shown, onOpenStudio }: { shown: boolea
               continue;
             }
             const ids = batch.map(i => i.id);
-            const result = await dispatch(id, ids).finally(() => settle(ids));
-            // Dispatch returns an ID even when the acceptance read changed the hold.
-            const accepting = batch.filter((i) => i.held_from === "merged" && result.queued.includes(i.id));
-            okCount += result.queued.length - accepting.length;
+            const result = await dispatch(id, batch).finally(() => settle(ids));
+            okCount += result.queued.length;
+            released += result.released.length;
+            merged += result.merged.length;
             for (const skip of result.skipped) {
               const item = batch.find((i) => i.id === skip.id);
-              failed.push(`${item ? itemRef(item) : skip.id}: ${skip.message || skip.code}`);
-            }
-            if (accepting.length) {
-              const after = await reload();
-              for (const old of accepting) {
-                const now = after?.items.find((i) => i.id === old.id);
-                if (now?.status === "merged") okCount++;
-                else if (now?.status === "held") failed.push(`${itemRef(old)}: Nothing changed yet. Held: ${now.detail}`);
-                else failed.push(`${itemRef(old)}: Refresh to check whether the merge was accepted.`);
-              }
+              const status = result.statuses[skip.id];
+              const prefix = status === null ? "Deleted. " : status === "held" ? "Nothing changed yet. Held: " : "";
+              failed.push(`${item ? itemRef(item) : skip.id}: ${prefix}${skip.message || skip.code}`);
             }
           } catch (e) { failed.push(`${batch.map(itemRef).join(", ")}: ${errText(e)}`); }
         }
       }
     }
     release(keys);
-    setNotice(failed.length
-      ? { tone: "error", text: `${label} ${okCount} of ${list.length}. ${failed.join("; ")}` }
-      : { tone: "ok", text: `${label} ${okCount} item${okCount === 1 ? "" : "s"}.` });
+    if (operation === "dispatch") {
+      const counts = `Queued ${okCount}. Released ${released}. Merged ${merged}.`;
+      setNotice({ tone: failed.length ? "warn" : "ok", text: counts + (failed.length ? ` Skipped: ${failed.join("; ")}` : "") });
+    } else {
+      setNotice(failed.length
+        ? { tone: "error", text: `${label} ${okCount} of ${list.length}. ${failed.join("; ")}` }
+        : { tone: "ok", text: `${label} ${okCount} item${okCount === 1 ? "" : "s"}.` });
+    }
     void reload();
   }, [acquire, latest, release, reload, settle, write]);
 
   const known = state?.repos.some((r) => r.id === repoFilter);
   const filter = known ? repoFilter : "";
   const ctx: Ctx | null = useMemo(() => state && {
-    candidateNotice: notice?.candidates ? notice : null,
     state,
     repos: filter ? state.repos.filter((r) => r.id === filter) : state.repos,
     items: filter ? state.items.filter((i) => i.repo_id === filter) : state.items,
     repoOf: (id: string) => state.repos.find((r) => r.id === id),
     busy: (k: string) => busyKeys.has(k) || (k.startsWith("item:") && uncertain.has(k.slice(5))),
     run, bulk, reload, confirmItems, withItems, go: setSection, onOpenStudio,
-  }, [state, filter, busyKeys, uncertain, run, bulk, reload, confirmItems, withItems, setSection, onOpenStudio, notice]);
+  }, [state, filter, busyKeys, uncertain, run, bulk, reload, confirmItems, withItems, setSection, onOpenStudio]);
 
   const current = SECTIONS.some((s) => s.id === section) ? section : "overview";
   const attention = state ? attentionOf(state.repos, state.items, state.teams).length : 0;
@@ -335,26 +334,26 @@ function teamLabel(t: Team) {
 }
 const rehearsalWarning = "Rehearsal (simulated): the team changes no code, so this run cannot produce a verified commit or a PR.";
 
-function attemptLimit(item: Item, repo?: Repo) {
-  if (item.attempt >= 20) return "All 20 attempts used. No further attempts are possible.";
-  if (repo && item.attempt >= repo.max_attempts) return "Attempt limit reached. Raise Attempts per item in Automation to start another attempt.";
-  return "";
+function actionLabel(item: Item, action: Action) {
+  if (action !== "queue" || !releases(item)) return ACTION_LABEL[action];
+  return item.held_from === "merged" ? "Release to accept merge" : "Release";
 }
 
 /** The confirmation an action needs before it runs (null: none). */
 function confirmFor(action: Action, item: Item, repo: Repo | undefined, teams: Team[]): Parameters<typeof confirmAction>[0] | null {
   const where = repo ? repo.slug : "the repository";
-  const limit = attemptLimit(item, repo);
+  const limit = attemptLimit(item);
   if (action === "queue" && releases(item)) return {
-    title: `Release ${itemRef(item)}?`, confirmLabel: "Release", danger: false,
+    title: `Release ${itemRef(item)}?`, confirmLabel: actionLabel(item, action), danger: false,
     message: item.held_from === "merged" ? mergeConfirmation(item)
       : `Restores ${item.held_from} status without starting another attempt. Automation may resume.`,
   };
   switch (action) {
     case "abandon": {
-      if (item.reason_code === "candidate_confirmation" || (disputedIdentity(item) && item.pr_number)) return {
+      if (item.candidates.length || (disputedIdentity(item) && item.pr_number)) return {
         title: `Detach candidate PRs from ${itemRef(item)}?`, confirmLabel: "Abandon", danger: true,
-        message: `${item.detail}\n\nInspect every candidate. Engineering rechecks GitHub and detaches only an unchanged, previously observed set. This releases conflict keys and records the PRs in attempt history without changing GitHub. The item stays held and attempts stay counted.`,
+        message: [item.detail, ...item.candidates.map(pr => `#${pr.pr_number} ${pr.pr_state}, head ${pr.head_sha}, base ${pr.pr_base}${ownership(pr)}`),
+          "Inspect every candidate. Engineering rechecks GitHub and detaches only an unchanged, previously observed set. This clears the operation and releases conflict keys without changing GitHub. Dependent items stay blocked. The item stays held and attempts stay counted."].join("\n"),
       };
       const disputed = item.pr_state === "merged";
       const explanation = !item.pr_number
@@ -365,10 +364,10 @@ function confirmFor(action: Action, item: Item, repo: Repo | undefined, teams: T
       return {
         title: item.publication_pending ? `Abandon unresolved publication of ${itemRef(item)}?` : !item.pr_number ? `Abandon unpublished work on ${itemRef(item)}?` : disputed ? `Abandon disputed merge of PR #${item.pr_number}?` : `Abandon PR #${item.pr_number}?`,
         confirmLabel: "Abandon", danger: true,
-        message: (item.pr_number ? `Last observation: ${item.pr_state}, head ${item.head_sha || "unknown"}, base ${item.pr_base || "unknown"}. ` : "")
+        message: (item.pr_number ? `Last observation: ${item.pr_state}, head ${item.head_sha || "unknown"}, base ${item.pr_base || "unknown"}. ` : item.observation ? `${item.detail}\n\n` : "")
           + explanation + (item.pr_number || item.publication_pending ? " A new or changed observation keeps the work on hold. Inspect the result before choosing Abandon again to confirm. Without enough evidence, nothing is abandoned." : "")
           + " Attempt history and the attempt count are kept. Abandoned items stay held. "
-          + (limit || "The next Queue starts over with a new branch and, after verification and publication, a new PR."),
+          + (limit || (item.issue_closed ? "Reopen the issue on GitHub and sync before starting over." : "The next Queue starts over with a new branch and, after verification and publication, a new PR.")),
       };
     }
     case "release-launch":
@@ -376,7 +375,7 @@ function confirmFor(action: Action, item: Item, repo: Repo | undefined, teams: T
         title: `Release launch of attempt ${item.attempt} for ${itemRef(item)}?`, confirmLabel: "Release launch", danger: true,
         message: "Engineering gives up this launch only if Studio confirms there is no mission."
           + " It frees the slot and holds the item. The attempt stays counted. History and diagnostics are kept. Existing work and PRs keep their conflict protection. "
-          + (limit || "Retry starts the next attempt."),
+          + (limit || (item.issue_closed ? "Reopen the issue on GitHub and sync before starting over." : "Retry starts the next attempt.")),
       };
     case "refresh":
       return missingLaunch(item) ? {
@@ -390,7 +389,7 @@ function confirmFor(action: Action, item: Item, repo: Repo | undefined, teams: T
         message: (repo && teamOf(repo, teams)?.rehearsal ? rehearsalWarning : `The team of ${where} will work on it in its own worktree of ${repo?.path || "the checkout"}. Its text is sent to the team's model provider.`)
           + (action === "queue" && item.source === "github" ? " Queue overrides automatic selection and label filters only. Closed, locked or transferred issues cannot start." : "")
           + (item.reason_code === "branch_taken" ? " This starts a fresh attempt on a new branch." : "")
-          + (action === "retry" ? ` This starts attempt ${item.attempt + 1}${repo?.max_attempts ? ` of ${repo.max_attempts}` : ""}.` : ""),
+          + (action === "retry" ? ` Attempts remaining: ${item.attempts_left}.` : ""),
         confirmLabel: ACTION_LABEL[action], danger: false,
       };
     case "publish":
@@ -416,7 +415,8 @@ function confirmFor(action: Action, item: Item, repo: Repo | undefined, teams: T
 }
 
 function mergeConfirmation(item: Item) {
-  return (item.reason_code === "merge_description_changed" ? "The title or body was changed on GitHub. The merged commit is the verified one. " : "")
+  return (item.reason_code === "merge_description_changed" ? "The title or body was changed on GitHub. The merged commit is the verified one. " : `${item.detail} `)
+    + `Last observation: ${item.pr_state}, head ${item.head_sha || "unknown"}, base ${item.pr_base || "unknown"}. `
     + `Engineering rechecks PR #${item.pr_number} on GitHub and accepts the verified merge only if the observation is unchanged. Dependent items may start. No new attempt is used.`;
 }
 
@@ -425,18 +425,21 @@ function ownership(pr: Candidate) {
 }
 
 function ItemActions({ ctx, item, actions }: { ctx: Ctx; item: Item; actions: Action[] }) {
-  const candidates = ctx.candidateNotice?.key === `item:${item.id}` ? ctx.candidateNotice.candidates : undefined;
+  const { candidates } = item;
   const [number, setNumber] = useState("");
-  useEffect(() => setNumber(""), [item.id, item.publication_pending, item.branch, item.attempt]);
+  useEffect(() => setNumber(""), [item.id, item.publication_pending, item.branch, item.attempt, item.observation]);
   const invalid = item.publication_pending && !!number && (!/^\d+$/.test(number) || !Number.isSafeInteger(+number) || +number < 1);
-  const shown = actions.filter((a) => can(item, a, ctx.repoOf(item.repo_id)));
-  const label = (a: Action) => a === "queue" && releases(item) ? "Release" : ACTION_LABEL[a];
+  const shown = actions.filter((a) => can(item, a));
+  const label = (a: Action) => actionLabel(item, a);
   if (!shown.length) return null;
   const run = async (a: Action) => {
+    const { observation } = item;
     const c = confirmFor(a, item, ctx.repoOf(item.repo_id), ctx.state.teams);
     if (c && !(await ctx.confirmItems([item], c))) return;
-    const selection = a === "refresh" && item.publication_pending && number ? { pr_number: +number } : {};
+    const selection = a === "refresh" && item.publication_pending && number ? { pr_number: +number }
+      : (a === "queue" || a === "abandon") && observation ? { observation } : {};
     await ctx.run(`item:${item.id}`, () => act(item.id, a, selection), (result): string | Notice => {
+      if (["observation_changed", "observation_stale"].includes(result.reason_code)) return { tone: "warn", text: `${itemRef(item)} · Nothing changed yet. Held: ${result.detail}` };
       if (a === "abandon") {
         if (result.reason_code === "abandoned" && !unlanded(result)) return `Abandoned work on ${itemRef(item)}.`;
         return { tone: "warn", text: `Nothing was abandoned. ${result.pr_number ? `Kept PR #${result.pr_number}. ` : ""}${result.detail}`
@@ -450,12 +453,12 @@ function ItemActions({ ctx, item, actions }: { ctx: Ctx; item: Item; actions: Ac
   };
   return (
     <div className="eng-actions">
-      {candidates?.map(pr => <div className="small" key={pr.pr_number}>
+      {candidates.map(pr => <div className="small" key={pr.pr_number}>
         {githubUrl(pr.pr_url) ? <a href={pr.pr_url} target="_blank" rel="noreferrer">#{pr.pr_number}</a> : `#${pr.pr_number}`} · {pr.pr_state} · head {pr.head_sha} · base {pr.pr_base}{ownership(pr)}
-        {item.publication_pending && <button className="btn small" onClick={() => setNumber(String(pr.pr_number))}>Use #{pr.pr_number} for Refresh</button>}
+        {item.publication_pending && shown.includes("refresh") && <button className="btn small" disabled={ctx.busy(`item:${item.id}`)} onClick={() => setNumber(String(pr.pr_number))}>Use #{pr.pr_number} for Refresh</button>}
       </div>)}
-      {(item.publication_pending || disputedIdentity(item)) && <div className="small">Expected marker: <code>{`<!-- waw-engineering-item: ${item.id.replace(/[^A-Za-z0-9._:-]/g, "_")} -->`}</code></div>}
-      {item.publication_pending && <label className="eng-field">PR number for Refresh (optional)
+      {(item.publication_pending || item.pr_number || candidates.length > 0) && <div className="small">Expected marker: <code>{item.marker}</code></div>}
+      {item.publication_pending && shown.includes("refresh") && <label className="eng-field">PR number for Refresh (optional)
         <input inputMode="numeric" value={number} aria-invalid={invalid} onChange={(e) => setNumber(e.target.value.trim())} data-testid={`eng-pr-number-${item.id}`} />
         {invalid && <span className="eng-error">Enter a positive PR number.</span>}
       </label>}
@@ -467,92 +470,12 @@ function ItemActions({ ctx, item, actions }: { ctx: Ctx; item: Item; actions: Ac
   );
 }
 
-function nextStep(item: Item, repo?: Repo) {
-  if (item.status === "merged") return;
-  const limit = attemptLimit(item, repo);
-  const code = item.reason_code;
-  if (item.launching) return "Launching in Studio. Wait for the launch to finish.";
-  if (code === "attempt_unknown") return "Repair the reservation before checking Studio.";
-  if (code === "candidate_confirmation") return "Inspect every candidate before choosing Abandon again. To identify your PR instead, restore the marker only on your own PR and choose Refresh.";
-  if (item.publication_pending) {
-    if (code === "absence_unconfirmed") return "Choose Refresh to check GitHub again.";
-    if (code === "branch_only") return "Inspect the branch on GitHub. Choose Refresh or confirm the same observation with Abandon.";
-    return "Publication unresolved. Inspect GitHub and choose Refresh. Restore the marker only on your own PR and select its number if needed.";
-  }
-  if (item.status === "closed") return "Reopen the issue on GitHub, then choose Sync issues in Repositories.";
-  if (missingLaunch(item)) {
-    if (code === "studio_unavailable") return "Restore Studio access, then choose Refresh.";
-    if (!item.run_key || code === "snapshot_missing") return "Inspect Studio, then choose Refresh to find the mission by attempt or Release launch if there is none.";
-    if (code === "recovery_blocked" || code === "replay_failed") return "Automatic replay has stopped. Inspect Studio, then choose Refresh to retry or attach. Choose Release launch only after confirming absence.";
-    if (repo?.paused) return "Refresh can find an existing mission while paused. Resume in Automation to retry the same launch, or choose Release launch if there is none.";
-    return "The slot and conflict keys remain reserved. Inspect Studio, then choose Refresh to recover the same attempt. If recovery fails and there is no mission, choose Release launch.";
-  }
-  if (item.intent && !item.pr_number) return "Wait for the GitHub operation to finish, then refresh the workspace.";
-  if (item.intent) return `GitHub: ${ACTION_LABEL[item.intent]} in progress or interrupted. Once the action stops, choose Refresh on this item to reconcile with GitHub before making changes.`;
-  if (item.merge_queued) return "Merge pending. Refresh to check whether GitHub has merged the PR.";
-  if (code === "mission_read_failed") return "Restore Studio access, then choose Refresh.";
-  if (item.status === "running") return "Choose Refresh to inspect the mission.";
-  if (code === "confirmation_pending" || (code === "github_error" && item.pr_state === "merged")) return "Choose Refresh to confirm the merge again.";
-  if (code === "github_error" && item.pr_state === "closed") return "Choose Refresh to confirm the closed PR again.";
-  if (code === "merge_description_changed" && item.held_from === "merged") return "Inspect the edited title and body on GitHub before choosing Release.";
-  if (item.held_from === "merged") return "Choose Release to accept the verified merge and unblock dependent items.";
-  if (code === "identity_unconfirmed") return "Inspect the PR and its marker on GitHub, then choose Refresh.";
-  if (code === "closed_head_changed") return "Inspect the changed head on GitHub before choosing Abandon.";
-  if (item.status === "held" && item.pr_state === "closed") return "This closed PR still reserves conflict keys. Reopen it on GitHub and choose Refresh, or choose Abandon to release them.";
-  if (item.status === "held" && item.pr_state === "merged") return "Inspect the disputed merge on GitHub. Choose Abandon to release conflict keys without satisfying dependent items.";
-  if (baseMismatch(item, repo)) return `This PR targets ${item.pr_base || "an unknown base"}. Restore the base to ${repo?.base} on GitHub, then choose Refresh.`;
-  if ((issueBlocked(item) || code === "issue_unavailable") && !releases(item)) return "Check the issue location and access on GitHub. Reopen or unlock it if needed, then choose Sync issues in Repositories.";
-  if (limit && item.pr_number && !releases(item) && ["failed", "held"].includes(item.status)) return `${limit} Close the PR on GitHub, then choose Refresh and Abandon to release the work.`;
-  if (code === "base_unknown" && !limit) return "Choose Queue for fresh verification.";
-  if (code === "publication_refused") return "Correct the publication problem, then choose Release and Publish again.";
-  if (code === "publication_absent") return "Choose Release to restore verified status and publish, or Abandon to recheck GitHub and discard the work.";
-  if (code === "finished_read_failed" && !releases(item)) return "Inspect the PR and choose Refresh before Retry.";
-  if (code === "feedback_changed" || code === "automatic_merge_failed" || code === "finished_read_failed") return "Inspect the PR and choose Refresh before Release.";
-  if (["pr_read_failed", "github_error", "ready_failed", "merge_failed"].includes(code)) return "Resolve the GitHub problem, then choose Refresh.";
-  if (code === "revision_changed" || code === "revision_read_failed") return "Restore the PR and access on GitHub, then choose Refresh before Queue.";
-  if (code === "pr_restored" || code === "pr_reopened") return releases(item) ? "Choose Release to resume work." : "Choose Queue to resume work.";
-  if (code === "head_changed" || (item.status === "held" && item.held_from !== "verified" && stale(item))) return "Restore the published head on GitHub and choose Refresh, or close the PR and choose Refresh to abandon it.";
-  if (item.held_from === "verified" && item.pr_number) return "Inspect the branch and PR on GitHub. Choose Refresh to check again or Release to restore verified status and Publish again.";
-  if (code === "feedback_oversized" && limit) return "Correct the feedback on GitHub, then choose Refresh and Release.";
-  if (code === "feedback_oversized") return "Revise manually or correct the feedback on GitHub, then choose Refresh and Release.";
-  if (code === "feedback_exhausted") return "Check Attempts per item in Automation or finish the PR on GitHub.";
-  if (!verifiedHead(item) && (item.status === "review" || item.held_from === "review"))
-    return "The verified commit, published commit and PR head must match. Choose Refresh before continuing.";
-  if (releases(item)) return item.held_from === "verified" ? "Check GitHub, then Release to restore verified status and Publish again." : "Check GitHub, then choose Release to resume review.";
-  if (limit && !["running", "review", "verified"].includes(item.status)) return limit + (can(item, "abandon", repo)
-    ? " Choose Abandon to release the conflict keys and unlock settings for this work." : item.attempt >= 20 ? " Review the attempt history and finish the work manually." : "");
-  if (item.held_from === "failed" || item.status === "failed") return "Choose Retry to start the next attempt.";
-  switch (code) {
-    case "issue_labels": case "selection_changed": return "Review the labels, then choose Queue to override the filter.";
-    case "issue_read_failed": return "Restore GitHub access, then choose Queue.";
-    case "authority_changed": return "Choose Queue to authorize a new launch yourself.";
-    case "settings_changed": return "Review repository settings, then choose Queue.";
-    case "blocked": return "Check capacity, dependencies and conflicts, then choose Queue.";
-    case "dependency": return "Wait for the required items to merge.";
-    case "conflict": return "Land or abandon the conflicting work.";
-    case "budget": return "Check usage and token limits before choosing Queue.";
-    case "team_unavailable": return "Choose an available team in Teams before choosing Queue.";
-    case "branch_taken": return "Choose Queue for a fresh attempt on a new branch, or Abandon to discard this work.";
-    case "feedback_withdrawn": return "Review the PR on GitHub before requesting another revision.";
-    case "base_fetch_failed": return "No attempt was used. Check the remote branch and checkout access, then choose Queue.";
-  }
-  if (item.held_from === "backlog") return "Choose Queue to start a new attempt.";
-  if (item.status === "held") return "Resolve the hold reason, then choose Queue.";
-  if (item.status === "backlog") return "Choose Queue to schedule this item.";
-  if (item.status === "queued") return repo?.paused ? "Resume in Automation to allow dispatch." : "Choose Hold to stop dispatch.";
-  if (item.status === "verified") return item.branch ? "Choose Publish to send the verified work to GitHub." : "No branch to publish. Choose Abandon to release the work.";
-  if (item.status === "review" && item.pr_state === "draft") return "Choose Mark ready for review in Pull requests.";
-  if (item.status === "review" && can(item, "merge", repo)) return "Review the PR on GitHub before choosing Merge.";
-  if (item.status === "review" && item.pr_state === "conflict") return "Resolve the conflict on GitHub, then choose Refresh.";
-  if (item.status === "review") return `Refresh to check the verified head, passing CI${repo?.mode === "automatic" ? ", current approval" : ""} and resolved feedback before merging.`;
-}
-
 function ItemNotice({ item, repo }: { item: Item; repo?: Repo }) {
   const step = nextStep(item, repo);
   return step ? <div className="small warn">{step}</div> : null;
 }
 
-// A held observation can include URLs but no structured candidate list. Only linkify for display.
+// Links in diagnostics are for display only.
 function diagnostic(item: Item) {
   if (!disputedIdentity(item)) return item.detail;
   return item.detail.split(/(https:\/\/github\.com\/[^\s]+)/i).map((part, index) => githubUrl(part)
@@ -580,6 +503,7 @@ function attentionOf(repos: Repo[], items: Item[], teams: Team[]): Attention[] {
     else if (!teamOf(r, teams)) out.push({ key: `rm:${r.id}`, text: `${r.slug}: its team is no longer in Agent Studio.`, tone: "bad", section: "teams" });
   }
   for (const i of items) {
+    if (!i.actions.length) continue;
     const repo = repos.find(r => r.id === i.repo_id);
     const slug = repo?.slug ?? "";
     const launch = missingLaunch(i) && !i.launching && (!i.run_key || !!i.reason_code);
@@ -587,9 +511,9 @@ function attentionOf(repos: Repo[], items: Item[], teams: Team[]): Attention[] {
       const section = launch ? "missions" : i.pr_number || i.publication_pending ? "prs" : "backlog";
       out.push({ key: `recover:${i.id}`, text: `${slug} ${itemRef(i)}: ${i.detail ? i.detail + " · " : ""}${nextStep(i, repo)}`, tone: "wait", section });
     } else if (i.status === "failed") out.push({ key: `f:${i.id}`, text: `${slug} ${itemRef(i)} failed${i.detail ? `: ${i.detail}` : ""}`, tone: "bad", section: "missions", item: i });
-    else if (can(i, "publish", repos.find((r) => r.id === i.repo_id))) out.push({ key: `p:${i.id}`, text: `${slug} ${itemRef(i)} is verified and waits to be published.`, tone: "wait", section: "prs", item: i });
+    else if (can(i, "publish")) out.push({ key: `p:${i.id}`, text: `${slug} ${itemRef(i)} is verified and waits to be published.`, tone: "wait", section: "prs", item: i });
     else if (i.status === "review" && ciTone(i.ci) === "bad") out.push({ key: `c:${i.id}`, text: `${slug} PR #${i.pr_number}: checks fail.`, tone: "bad", section: "prs", item: i });
-    else if (i.status === "review" && i.feedback) out.push({ key: `r:${i.id}`, text: `${slug} PR #${i.pr_number} has review feedback.`, tone: "wait", section: "prs", item: i });
+    else if (i.status === "review" && (i.feedback || i.feedback_oversized || i.feedback_omitted)) out.push({ key: `r:${i.id}`, text: `${slug} PR #${i.pr_number} has review feedback.`, tone: "wait", section: "prs", item: i });
   }
   return out;
 }
@@ -610,7 +534,7 @@ function Overview({ ctx }: { ctx: Ctx }) {
     { label: "Queued", value: n((i) => i.status === "queued"), section: "missions" },
     { label: "Running", value: n((i) => i.status === "running"), section: "missions" },
     { label: "Failed", value: n((i) => i.status === "failed"), section: "missions", tone: "bad" },
-    { label: "Ready to publish", value: n((i) => can(i, "publish", ctx.repoOf(i.repo_id))), section: "prs" },
+    { label: "Ready to publish", value: n((i) => can(i, "publish")), section: "prs" },
     { label: "In review", value: n((i) => i.status === "review"), section: "prs" },
     { label: "Merged", value: n((i) => i.status === "merged"), section: "analytics" },
   ];
@@ -856,14 +780,14 @@ function Backlog({ ctx }: { ctx: Ctx }) {
   const allRef = useRef<HTMLInputElement>(null);
   useEffect(() => { if (allRef.current) allRef.current.indeterminate = picked.length > 0 && !all; }, [picked.length, all]);
 
-  const queueable = picked.filter((i) => can(i, "queue", ctx.repoOf(i.repo_id)));
+  const queueable = picked.filter((i) => can(i, "queue"));
   const pending = picked.filter(i => ctx.busy(`item:${i.id}`));
   const blockedSelection = !!pending.length || ctx.busy("bulk");
   const protectedItems = picked.filter(i => !can(i, "edit"));
   const readOnly = !!protectedItems.length;
   const triageProblem = picked.some((i) => i.repo_id !== picked[0].repo_id) ? "Select items from one repository for AI triage."
     : picked.length > 40 ? "Select at most 40 items for AI triage." : "";
-  const holdable = picked.filter((i) => can(i, "hold", ctx.repoOf(i.repo_id)));
+  const holdable = picked.filter((i) => can(i, "hold"));
   const bulkQueue = async () => {
     const blocked = queueable.filter((i) => blockers(i, ctx.state.items).length).length;
     const rehearsals = ctx.repos.filter((r) => teamOf(r, ctx.state.teams)?.rehearsal && queueable.some((i) => i.repo_id === r.id && !releases(i)));
@@ -1360,7 +1284,7 @@ function MissionCard({ ctx, item, meter }: { ctx: Ctx; item: Item; meter?: Usage
       <div className="eng-row">
         <div className="eng-grow">
           <h3>{item.title} <StatusChip status={item.status} /></h3>
-          <div className="small muted"><IssueLink item={item} /> · {repo?.slug ?? "unknown repository"} · attempt {item.attempt}{repo?.max_attempts ? ` of ${repo.max_attempts}` : ""}
+          <div className="small muted"><IssueLink item={item} /> · {repo?.slug ?? "unknown repository"} · attempt {item.attempt} · Attempts remaining: {item.attempts_left}
             {item.mission_id && <> · mission <span className="mono">{item.mission_id}</span></>}</div>
         </div>
         <ItemActions ctx={ctx} item={item} actions={["queue", "retry", "hold", "publish", "refresh", "release-launch", "abandon"]} />
@@ -1400,17 +1324,18 @@ function MissionCard({ ctx, item, meter }: { ctx: Ctx; item: Item; meter?: Usage
 // ------------------------------------------------------------------------------------------------------ pull requests
 
 function Feedback({ item }: { item: Item }) {
-  if (!item.feedback && !item.feedback_omitted) return null;
+  if (!item.feedback && !item.feedback_omitted && !item.feedback_oversized) return null;
   return <div className="small">
-    <details open><summary>Latest feedback</summary><pre className="eng-body">{item.feedback}</pre></details>
+    {item.feedback && <details open><summary>Latest feedback</summary><pre className="eng-body">{item.feedback}</pre></details>}
     {item.feedback_omitted > 0 && <div className="warn">{item.feedback_omitted} feedback observations omitted</div>}
+    {item.feedback_oversized > 0 && <div className="warn">{item.feedback_oversized} oversized feedback event{item.feedback_oversized === 1 ? "" : "s"}</div>}
     {githubUrl(item.pr_url) && <a href={item.pr_url} target="_blank" rel="noreferrer">Review feedback on GitHub</a>}
   </div>;
 }
 
 function PullRequests({ ctx }: { ctx: Ctx }) {
-  const ready = ctx.items.filter((i) => can(i, "publish", ctx.repoOf(i.repo_id))).sort(byPriority);
-  const branches = ctx.items.filter((i) => !i.pr_number && (i.publication_pending || i.intent === "publish" || (["held", "failed"].includes(i.status) && i.branch)));
+  const ready = ctx.items.filter((i) => can(i, "publish")).sort(byPriority);
+  const branches = ctx.items.filter((i) => !i.pr_number && !can(i, "publish") && (i.publication_pending || i.intent === "publish" || can(i, "revise") || (["held", "failed", "verified"].includes(i.status) && i.branch)));
   const finished = (i: Item) => done(i.status) || ["closed", "merged"].includes(i.pr_state);
   const open = ctx.items.filter((i) => i.pr_number != null && !finished(i) && !ready.includes(i)).sort(byPriority);
   const closed = ctx.items.filter((i) => i.pr_number != null && finished(i) && !ready.includes(i));
@@ -1440,7 +1365,7 @@ function PrCard({ ctx, item }: { ctx: Ctx; item: Item }) {
   const [revising, setRevising] = useState(false);
   const [feedback, setFeedback] = useState("");
   const auto = repo && (repo.paused ? "Paused" : MODES.find((m) => m.id === repo.mode)?.text);
-  const revisable = can(item, "revise", repo);
+  const revisable = can(item, "revise");
   const revise = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!revisable || !feedback.trim()) return;

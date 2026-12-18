@@ -57,15 +57,17 @@ test("Engineering provisions a Studio rehearsal, validates dependencies and repo
     await post(repo, { project_id: project, team_id: team.team_id, max_attempts: 1, paused: true });
     const a = await post(`${repo}/tasks`, { title: "Rehearse", queue: true });
     const b = await post(`${repo}/tasks`, { title: "Wait for rehearsal", queue: false });
+    for (const row of [a, b]) expect(row).toMatchObject({ actions: ["queue", "hold", "refresh", "edit"], attempts_left: 1, observation: "", candidates: [], feedback_oversized: 0 });
     await post(`${api}/items/${b.id}/edit`, { depends_on: [a.id], conflicts: ["schema"] });
     expect(await post(`${api}/items/${b.id}/edit`, { priority: "high" })).toMatchObject({ depends_on: [a.id], conflicts: ["schema"] });
     const cycle = await page.request.post(`/api/v1${api}/items/${a.id}/edit`, { headers, data: { depends_on: [b.id] } });
     expect(cycle.status()).toBe(409);
     expect((await cycle.json()).error.code).toBe("DEPENDENCY_CYCLE");
     await post(repo, { paused: false });
-    await expect.poll(async () => (await items()).find((i: {id: string}) => i.id === a.id), { timeout: 65000 }).toMatchObject({ attempt: 1, status: "failed" });
+    await expect.poll(async () => (await items()).find((i: {id: string}) => i.id === a.id), { timeout: 65000 }).toMatchObject({ attempt: 1, attempts_left: 0, status: "failed", actions: ["hold", "refresh", "edit"] });
     await post(repo, { paused: true });
-    expect(await post(`${repo}/dispatch`, { ids: [a.id, b.id] })).toMatchObject({ queued: [b.id], skipped: [{ id: a.id, code: "ATTEMPTS_EXHAUSTED" }] });
+    expect(await post(`${repo}/dispatch`, { ids: [a.id, b.id], observation: {} })).toEqual({ queued: [b.id], released: [], merged: [],
+      statuses: { [a.id]: "failed", [b.id]: "queued" }, skipped: [{ id: a.id, code: "ATTEMPTS_EXHAUSTED", message: "all 1 attempts are used (1 made)" }] });
   } finally {
     try {
       if (rid) {
@@ -126,6 +128,8 @@ test("Engineering owner connects a checkout, edits, queues and holds a local tas
     await id("task-submit").click();
     const task = await (await added).json();
     expect(task).toMatchObject({ launching: false, publication_pending: false, abandoned_prs: [], reason_code: "", issue_closed: false, feedback_omitted: 0 });
+    expect(task.actions).toEqual(["queue", "hold", "refresh", "edit"]);
+    expect(task.marker).toContain(task.id);
     const iid = task.id;
     const invalidChoice = await page.request.post(`${api}/items/${iid}/refresh`, {
       headers: { "X-CSRF-Token": csrf_token, Origin: new URL(page.url()).origin }, data: { pr_number: 1 },
@@ -145,7 +149,7 @@ test("Engineering owner connects a checkout, edits, queues and holds a local tas
     await expect(row).toContainText("Queued");
     const held = page.waitForResponse(`**${api}/items/${iid}/hold`);
     await id(`hold-${iid}`).click();
-    expect(await (await held).json()).toMatchObject({ reason_code: "owner_hold", issue_closed: false, feedback_omitted: 0 });
+    expect(await (await held).json()).toMatchObject({ reason_code: "owner_hold", actions: ["queue", "hold", "refresh", "edit"], issue_closed: false, feedback_omitted: 0 });
     await expect(row).toContainText("Held by you");
     await expect(row).toContainText("Held");
     const usage = page.waitForResponse(`**${api}/repos/${rid}/usage`);
