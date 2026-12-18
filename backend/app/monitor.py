@@ -484,7 +484,7 @@ async def opencode_listing(ctx: AppContext, folders: list[str] | None = None) ->
         return {}
     dirs = {str(Path.home()), *_local(folders or []), *_local(_folders(ctx))}
     if getattr(ctx, "workspaces", None) is not None:
-        dirs |= {w["root"] for w in ctx.workspaces.list()}
+        dirs |= {w["root"] for w in ctx.workspaces.brief()}
     key = sorted(d for d in dirs if Path(d).is_dir())
     parts = await asyncio.gather(*(_oc_folder(exe, d) for d in key))
     out: dict[str, dict[str, Any]] = {}
@@ -802,7 +802,7 @@ async def _item(ctx: AppContext, w: dict[str, Any], listing: dict[str, dict[str,
 def _folder_names(ctx: AppContext) -> dict[str, str]:
     names: dict[str, str] = {}
     if ctx.workspaces is not None:
-        for w in ctx.workspaces.list():
+        for w in ctx.workspaces.brief():
             names[os.path.normpath(w["root"])] = w["name"]
     for f in _folders(ctx):
         m, p = split_folder(f)

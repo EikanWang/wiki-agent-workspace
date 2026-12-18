@@ -109,6 +109,39 @@ async def test_added_folders_persist_and_removed_ones_keep_their_data(running_ap
     assert len((await h3.api.get("/api/v1/workspaces")).json()["workspaces"]) == 1
 
 
+async def test_folder_git_state_is_never_read_on_the_event_loop(running_app, workspace: Path, tmp_path: Path, monkeypatch):
+    """`git status` of every folder can take a second on a large checkout: requests the page sends all the time
+    (bootstrap, monitor status, recent work) must not stall the server's other requests while it runs."""
+    import asyncio
+
+    from backend.app import workspaces as ws_mod
+
+    real = ws_mod.git_info
+    on_loop: list[str] = []
+
+    def watched_git_info(root):
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(str(root))
+        except RuntimeError:
+            pass
+        return real(root)
+
+    monkeypatch.setattr(ws_mod, "git_info", watched_git_info)
+    h = await running_app()
+    other = tmp_path / "second-wiki"
+    make_workspace(other)
+    ws2 = await _add(h.api, other, "Second")
+    on_loop.clear()
+    boot = (await h.api.get("/api/v1/bootstrap")).json()
+    assert [w["name"] for w in boot["workspaces"]] == [workspace.name, "Second"]
+    assert all(w["git"]["is_repo"] for w in boot["workspaces"]) and boot["workspace"]["name"] == workspace.name
+    assert (await h.api.get("/api/v1/monitor/status")).status_code == 200
+    everywhere = (await h.api.get("/api/v1/recent", params={"all": "true"})).json()["items"]
+    assert all(i.get("workspace_name") == "Second" for i in everywhere if i["workspace_id"] == ws2)
+    assert on_loop == []
+
+
 async def test_config_lists_several_roots_and_folder_picker(running_app, tmp_path: Path, workspace: Path):
     second = tmp_path / "cfg-second"
     make_workspace(second)

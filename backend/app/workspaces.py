@@ -313,8 +313,19 @@ class WorkspaceRegistry:
         }
 
     def list(self) -> list[dict[str, Any]]:
+        """Every folder with its Git state (runs `git status` in each: call it from a worker thread)."""
         out = [self.describe(self.runtimes[i]) for i in self.order]
         out += [{**m, "primary": False, "configured": False, "available": False, "git": None, "watcher": None} for m in self.missing]
+        return out
+
+    def brief(self) -> list[dict[str, Any]]:
+        """`list()` without the Git and watcher state: id, name and root of every folder, from the database only."""
+        with self.db.read() as s:
+            rows = {r.id: r for r in s.query(Workspace).filter(Workspace.id.in_(self.order)).all()} if self.order else {}
+        out = [{"id": rt.id, "name": (rows[i].name if i in rows and rows[i].name else rt.root.name), "root": str(rt.root),
+                "primary": rt.id == self.order[0], "configured": rt.configured, "available": True}
+               for i in self.order for rt in (self.runtimes[i],)]
+        out += [{**m, "primary": False, "configured": False, "available": False} for m in self.missing]
         return out
 
     # ------------------------------------------------------------------ named workspaces

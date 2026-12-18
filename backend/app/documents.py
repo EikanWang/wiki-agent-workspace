@@ -1101,7 +1101,7 @@ def recent_work(request: Request, limit: int = Query(50, ge=1, le=500), include_
         for it in items:
             it["workspace_id"] = ctx.workspace_id
         return {"items": items}
-    names = {w["id"]: w["name"] for w in ctx.workspaces.list()}
+    names = {w["id"]: w["name"] for w in ctx.workspaces.brief()}
     items: list[dict[str, Any]] = []
     for wid in ctx.workspaces.order:
         for it in ctx.workspaces.runtimes[wid].docs.recent(limit, include_hidden):

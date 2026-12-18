@@ -4284,7 +4284,7 @@ def cache_settings(body: CacheIn, auth: tuple[AppContext, str] = Depends(require
         cur["prefetch"] = body.prefetch
     kv_put(ctx, gc.SETTINGS_KEY, cur)
     if body.dir is not None and body.dir.strip():
-        roots = [_P(w["root"]) for w in ctx.workspaces.list()] if ctx.workspaces is not None else [_P(ctx.settings.workspace_root)]
+        roots = [_P(w["root"]) for w in ctx.workspaces.brief()] if ctx.workspaces is not None else [_P(ctx.settings.workspace_root)]
         gc.change_dir(ctx, body.dir.strip(), roots)
     if body.cap_mb is not None:
         gc.cleanup(ctx)

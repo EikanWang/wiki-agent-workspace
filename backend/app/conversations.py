@@ -64,7 +64,7 @@ def labels(ctx: AppContext) -> dict[str, dict[str, Any]]:
 def _workspaces(ctx: AppContext) -> dict[str, dict[str, Any]]:
     """id → {name, snapshots}: the folders of the window."""
     if ctx.workspaces is not None:
-        names = {w["id"]: w["name"] for w in ctx.workspaces.list()}
+        names = {w["id"]: w["name"] for w in ctx.workspaces.brief()}
         return {wid: {"name": names.get(wid, wid), "snapshots": rt.docs.snapshots_dir}
                 for wid, rt in ctx.workspaces.runtimes.items()}
     assert ctx.documents is not None

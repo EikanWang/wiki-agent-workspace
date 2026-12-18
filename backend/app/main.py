@@ -93,9 +93,11 @@ async def bootstrap(request: Request, ctx: AppContext = Depends(require_auth)):
     assert ctx.providers and ctx.terminals and ctx.documents
     caps = await ctx.providers.summary()
     git = ctx.documents.git_summary(await asyncio.to_thread(git_info, ctx.documents.root))
+    # `git status` in every folder: off the event loop, once
+    folders = await asyncio.to_thread(ctx.workspaces.list) if ctx.workspaces else []
     return {
-        "workspace": {"id": ctx.workspace_id, "root": str(ctx.documents.root), "name": next((w["name"] for w in ctx.workspaces.list() if w["id"] == ctx.workspace_id), ctx.documents.root.name) if ctx.workspaces else ctx.documents.root.name, "git": git},
-        "workspaces": ctx.workspaces.list() if ctx.workspaces else [],
+        "workspace": {"id": ctx.workspace_id, "root": str(ctx.documents.root), "name": next((w["name"] for w in folders if w["id"] == ctx.workspace_id), ctx.documents.root.name) if ctx.workspaces else ctx.documents.root.name, "git": git},
+        "workspaces": folders,
         "named_workspaces": ctx.workspaces.named_list() if ctx.workspaces else {"workspaces": [], "current": ""},
         "default_provider": ctx.providers.default_provider(),
         "providers": caps,
