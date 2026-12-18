@@ -713,7 +713,8 @@ frontend/src/
                    DiscussionPanel's MessageView, ModelChoice, useJobStream),
                    StudioDebugPanes for a selected run and contextual component editors; Edit child / Open child
                    open a child workflow's own Designer in a tab of the root Designer; every tab stays mounted,
-                   with a caller bar),
+                   shares the root's side panel state, and draws the tab strip and its caller bar at the top
+                   of its canvas column),
                    StudioProjectAgent (New Project / Agent, with AgentCliChoice for the planning CLI),
                    StudioDefinitions (the Library's project definitions by kind or category, a category
                    filter and filing a definition under a category),

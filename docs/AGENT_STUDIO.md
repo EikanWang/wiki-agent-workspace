@@ -714,7 +714,16 @@ and nothing is reserved or dispatched.
 design mode; not in a run) open a child workflow in a tab of the root Designer, as in a file editor. The root
 Designer (the one AgentStudio mounts) holds a flat list of tabs (`TabSpec`: definition, mode, revision, the tab and
 call it was opened from); each tab is a nested `StudioDesigner` kept mounted, hidden when another tab is shown, so
-its working copy, undo history, selection and viewport stay until it is closed. Tabs nest: a call in a child tab
+its working copy, undo history, selection and viewport stay until it is closed. Every tab draws the same frame: the
+design bar, the palette, the canvas column and the side panel. The palette and inspector widths are the account's
+shared panes (`usePane`), and the side panel's tab, its fold and its focus mode are the root's (`Shell`, passed to
+every child tab), so a tab switch moves none of them. A panel tab a workflow has nothing for (a component another
+tab opened, the debugger of another tab's run) shows its inspector or its runs, and the shared choice stays. The
+tab strip (`as-tabs`, built by the root) and the child's caller bar (`as-child-bar`) and read-only or stale-draft
+notice (`EditorBar`) are drawn at the top of the canvas column (NativeCanvas's `head` prop), by the shown tab only;
+a tab chosen in the strip gets the focus in the strip the new tab draws. A tab still loading or failed draws the
+same frame (placeholder palette and side panel at the shared widths, the strip and caller bar in the column), so it
+can be left and closed. Tabs nest: a call in a child tab
 opens a tab whose caller is that child. **Edit child** (`edit`) loads the child's draft or newest revision and
 stores its layout with that definition, as when that workflow is opened directly, never in the caller's; there is
 one edit tab per workflow (the root's own workflow included), because drafts and layout saves queue per definition.
@@ -743,7 +752,7 @@ relabels the tabs without loading any Designer again. The caller bar of a tab ch
 names the tab's workflow: a rebound or removed call shows no pin and pins nothing. Closing a tab closes the tabs opened from it, after a confirmation when one has unsaved
 changes. Leaving a tab (Back, a caller in the trail, **Open…**) first stores its pending layout change (`settle`),
 so a reload right after keeps moved nodes. The canvas records a scroll at once and stores it after 300 ms, so a
-tab left at once keeps its pan. A child that cannot be loaded still shows its caller bar, with
+tab left at once keeps its pan. A child that cannot be loaded still shows the tab strip and its caller bar, with
 **Retry**. Tabs live in the page only: a reload starts with the root workflow alone.
 The caller bar of the child shows the trail of callers, the call site and its pin (`as-child-pin`). A freeze of
 the child changes no caller. When the child has a revision newer than the pin, **Pin r*N* here** (inspector) or

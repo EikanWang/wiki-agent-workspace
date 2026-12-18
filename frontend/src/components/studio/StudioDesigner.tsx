@@ -6,8 +6,9 @@
    the side panel on its right: tabs for its inspector, the diagnostics, the runs, the interaction, the Discussion, the
    debugger panes of a selected run (StudioDebugPanes) and the editor of a definition opened from the left, so the
    canvas, its selection and its viewport stay where they were. Edit child and Open child open a child workflow in a
-   tab of the root Designer (TabSpec): each tab is a Designer kept mounted until it is closed. */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+   tab of the root Designer (TabSpec): each tab is a Designer kept mounted until it is closed, drawn in one frame (the
+   tab strip and the caller bar at the top of the canvas column; one side panel state, see Shell). */
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { readPersistentState, writePersistentState } from "../../persist";
 import { type BoundSite, type CanvasApi, CanvasApiContext } from "../canvasApi";
 import { createPortal } from "react-dom";
@@ -18,7 +19,7 @@ import {
   asBody, asDef, type DefView, type Draft, type Item, requestId, revisionLayout, type RunRowS, type RunView, sget, spost, storePath, studioCanvasApi, type Verdict,
 } from "../agentStudioApi";
 import MoreMenu from "../MoreMenu";
-import { usePane } from "../Split";
+import { Splitter, usePane } from "../Split";
 import StudioDebugPanes from "./StudioDebugPanes";
 import ComponentEditor from "./StudioEditors";
 import { canvasNames, cap, errText, type Msg, revLabel, runName, short, Status, TechDetails, type TechRow } from "./common";
@@ -40,7 +41,7 @@ export interface DesignerProps { store: string; project: string; projectName: st
   /** The root Designer's guard of what is opened from outside it (the project catalog, the component list, a run of
       a task force or a link). `onOpen` itself replaces the Designer without asking. */
   guard?: React.MutableRefObject<DesignerGuard | undefined>;
-  /** Set when this Designer is a child tab of a root Designer (Edit child, Open child): the caller bar on top. */
+  /** Set when this Designer is a child tab of a root Designer (Edit child, Open child): the caller bar on its canvas. */
   tab?: TabProps }
 export type OpenChoice = "shown" | "replace" | "cancel";
 export interface DesignerGuard {
@@ -85,8 +86,12 @@ interface Hub {
   /** Open… of a workflow: its open tab (the root's own workflow, or the tab editing it), else it opens at the root. */
   openWorkflow: (definition: string) => void;
 }
-interface TabProps { spec: TabSpec; hub: Hub; caller: Caller; sites: { site: string; definition: string }[]; back: { site: string; n: number } | null }
+/** `shell`: the root's side panel state, `strip`: the root's tab strip (drawn at the top of the shown tab's canvas). */
+interface TabProps { spec: TabSpec; hub: Hub; caller: Caller; sites: { site: string; definition: string }[]; back: { site: string; n: number } | null; shell: Shell; strip: React.ReactNode }
 type DockTab = "inspector" | "diagnostics" | "runs" | "interact" | "discussion" | "validate" | "component" | "debugger";
+/** The side panel of a root Designer as every one of its tabs shows it: which tab of the panel, shown or folded, and
+    the focus mode. One shell: switching workflow tabs never moves, folds or resizes the palette or the side panel. */
+interface Shell { dock: DockTab; open: boolean; max: boolean; setDock: (t: DockTab) => void; setOpen: (open: boolean) => void; setMax: (max: boolean) => void }
 /** What the author was looking at, per workflow, while the Designer was closed (a return, or a reload, restores it).
     `side`: kept since the dock is the side panel (an older record's bottom-dock tab and state are not restored). */
 type Kept = { sel: string | null; dock: DockTab; open: boolean; focus: string | null; side?: true };
@@ -170,14 +175,22 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   const [runView, setRunView] = useState<RunView | null>(null);
   const [verdicts, setVerdicts] = useState<Verdict[]>([]);
   const [follow, setFollow] = useState(true);
-  const [dock, setDock] = useState<DockTab>(kept?.dock === "messages" ? "interact" : kept?.dock === "library" ? "inspector" : kept?.dock === "copilot" ? "discussion" : kept?.dock ?? "inspector");
+  const [ownDock, setOwnDock] = useState<DockTab>(kept?.dock === "messages" ? "interact" : kept?.dock === "library" ? "inspector" : kept?.dock === "copilot" ? "discussion" : kept?.dock ?? "inspector");
   const [tools, setTools] = useState<HTMLDivElement | null>(null);
   // the canvas's inspector is drawn in the side panel's first tab
   const [slot, setSlot] = useState<HTMLDivElement | null>(null);
-  const [dockOpen, setDockOpen] = useState(kept?.open ?? true);
+  const [ownOpen, setOwnOpen] = useState(kept?.open ?? true);
   // focus: the side panel takes the whole designer (the canvas is kept, hidden) until it is restored
-  const [dockMax, setDockMax] = useState(false);
+  const [ownMax, setOwnMax] = useState(false);
+  // a child tab shows the root's side panel as it is (see Shell)
+  const ownShell: Shell = { dock: ownDock, open: ownOpen, max: ownMax, setDock: setOwnDock, setOpen: setOwnOpen, setMax: setOwnMax };
+  const shell = tab?.shell ?? ownShell;
+  const { open: dockOpen, max: dockMax, setDock, setOpen: setDockOpen, setMax: setDockMax } = shell;
   const [opened, setOpenedDef] = useState<string | null>(null);
+  // a panel tab this workflow has nothing for (the component another tab opened, the debugger of a run another tab
+  // shows) shows its inspector, or its runs; the shared choice is kept for the tab that has it
+  const dock: DockTab = shell.dock === "component" && !(opened && items.some((i) => i.definition === opened && i.kind !== "workflow")) ? "inspector"
+    : shell.dock === "debugger" && !(replay && run) ? "runs" : shell.dock;
   const [pinnedRev, setPinnedRev] = useState<{ number: number; note: React.ReactNode } | null>(null);
   const setOpened = (d: string | null) => { setOpenedDef(d); setPinnedRev(null); };
   const [naming, setNaming] = useState<string | null>(null);
@@ -193,6 +206,8 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   const activeNow = useRef(active);
   activeNow.current = active;
   const [back, setBack] = useState<{ tab: string; site: string; n: number } | null>(null);
+  // the tab whose strip button takes the focus once its Designer draws the strip (a tab chosen in the strip)
+  const stripFocus = useRef<string | null>(null);
   const reports = useRef(new Map<string, Report>());
   const [, setTick] = useState(0);
   const seq = useRef(0);
@@ -646,12 +661,45 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
     return () => window.removeEventListener("keydown", h);
   }, []);
   report.current = null;
+  // the root's tab strip, drawn only by the Designer shown (the root, or the child tab chosen): at the top of its
+  // canvas, between the palette and the side panel, with that tab's caller bar under it
+  const strip = host ? (tabs.length > 0 ? <TabStrip root={{ name: item.name, unsaved: !!ed && (ed.dirty || (ed.edited && !ed.draft)) }} tabs={tabs} active={active} items={items} reports={reports.current}
+    focus={stripFocus} show={(id) => { if (id !== activeNow.current) ownHub.show(id); }} close={closeTab} /> : null) : tab.strip;
+  const front = tab ? shown : here;
+  const callerBar = tab && <CallerBar caller={tab.caller} name={item.name} leave={leave} />;
+  // still loading, or not loaded: the same frame (the palette, the canvas column with the tabs, the side panel at their
+  // widths), so the tab can be left or closed and nothing around it moves
   if (!st || !ed) return (
     <div className="wf-view as-workflow as-designer" data-testid="as-workflow" data-definition={item.definition} data-state={loadError ? "failed" : "loading"}>
-      {tab && <CallerBar caller={tab.caller} name={item.name} leave={leave} />}
-      <div className={`small${loadError ? " error-text" : " muted"}`} role={loadError ? "alert" : "status"} data-testid="as-loading">
-        {loadError ?? msg?.text ?? "Loading…"}
-        {loadError && <> <button className="btn small" onClick={() => { setLoadError(null); setMsg(null); void load(); }} data-testid="as-load-retry">Retry</button></>}
+      <div className="agentsys-head as-topbar as-d-bar" role="toolbar" aria-label="Design">
+        <span className="as-d-group as-d-ident"><span className="agentsys-name" data-testid="as-title">{item.name}</span></span>
+      </div>
+      <div className="as-d-body">
+        <div className="as-d-main">
+          <div className="as-d-canvas">
+            <div className="agentsys-design ncv">
+              <div className="ncv-palette with-defs" aria-hidden="true" style={{ width: panes.palette.size }} />
+              <Splitter dir="x" side="before" pane={panes.palette} label="palette" keyboard />
+              <div className="agentsys-canvas">
+                {front && strip}
+                {callerBar}
+                <div className={`small as-d-wait${loadError ? " error-text" : " muted"}`} role={loadError ? "alert" : "status"} data-testid="as-loading">
+                  {loadError ?? msg?.text ?? "Loading…"}
+                  {loadError && <> <button className="btn small" onClick={() => { setLoadError(null); setMsg(null); void load(); }} data-testid="as-load-retry">Retry</button></>}
+                </div>
+              </div>
+              {dockOpen && <Splitter dir="x" side="after" pane={panes.inspector} label="side panel" keyboard />}
+            </div>
+          </div>
+          <aside className="as-dock as-side" data-testid="as-dock" data-open={dockOpen ? "true" : "false"} aria-label="Side panel" style={dockOpen ? { inlineSize: panes.inspector.size } : undefined}>
+            <div className="agentsys-tabs as-dock-tabs" role="tablist" aria-label="Side panel" aria-orientation={dockOpen ? "horizontal" : "vertical"}>
+              <button role="tab" aria-selected={dockOpen} disabled>Inspector</button>
+              <span className="as-dock-tools">
+                <button className="btn small" onClick={() => { if (dockOpen) setDockMax(false); setDockOpen(!dockOpen); }} aria-expanded={dockOpen} aria-label={dockOpen ? "Hide the side panel" : "Show the side panel"} data-testid="as-dock-toggle">{dockOpen ? "▸" : "◂"}</button>
+              </span>
+            </div>
+          </aside>
+        </div>
       </div>
     </div>
   );
@@ -888,9 +936,6 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   return (
     <div ref={root} className={`wf-view as-workflow as-designer${dockMax && dockOpen ? " dock-focus" : ""}${shownTab ? " child-open" : ""}`} data-testid="as-workflow" data-definition={item.definition} data-saved={ed.saved?.revision ?? ""} data-draft={ed.draft ? "true" : "false"}
       data-selection={running ? "run" : "design"} data-unsaved={unsaved ? "true" : "false"} data-child={shownTab?.definition ?? ""} data-mode={fixed != null ? "view" : "edit"}>
-      {host && tabs.length > 0 && <TabStrip root={{ name: item.name, unsaved }} tabs={tabs} active={active} items={items} reports={reports.current}
-        show={(id) => { if (id !== activeNow.current) ownHub.show(id); }} close={closeTab} />}
-      {tab && <CallerBar caller={tab.caller} name={item.name} leave={leave} />}
       {!running ? (
         <div className="agentsys-head as-topbar as-d-bar" role="toolbar" aria-label="Design" data-testid="as-design-bar">
           {/* groups that wrap whole (never one orphaned button); the status texts truncate, their full text in the title */}
@@ -970,7 +1015,6 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
           <Status msg={msg} />
         </div>
       )}
-      <EditorBar ed={ed} />
       <div ref={body} className="as-d-body">
         {running && (
           <aside className="as-d-left" aria-label="Invocations" data-testid="as-d-left">
@@ -995,6 +1039,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
           <div className="as-d-canvas" data-testid="as-d-canvas">
             <NativeCanvas tools={(content) => tools && createPortal(<MoreTools>{content}</MoreTools>, tools)} ed={{ ...ed, diag: { ...ed.diag, errors } }} reg={st.reg} sel={running ? runSel : sel} onSel={pickOnCanvas(running ? setRunSel : setSel)} selectionPerContext viewer={viewer} fixtures={vals.fixtures} runs={rows} run={run} setRun={pickRun}
               shown={here && !(dockMax && dockOpen)} replay={running} onReplay={(on) => on ? setReplay(true) : backToDesign()} followed={followed?.token} pointer={followed?.pointer} defs={defs} panes={panes} side={(inspector) => slot && createPortal(inspector, slot)}
+              head={<>{front && strip}{callerBar}<EditorBar ed={ed} /></>}
               onCommitted={async (rev, text) => { setMsg({ text }); await load(rev); onChanged(); }}
               dataEditor={(key) => <StudioData key={`${key}|${ed.stamp}`} store={store} project={project} ed={ed} reg={st.reg} dkey={key} items={items} values={vals.values} reloadValues={vals.reload}
                 onSelect={(n) => { setSel(n); setReplay(false); }} ro={!!ed.readOnly || running} onCommitted={async (rev, text) => { setMsg({ text }); await load(rev); onChanged(); }} />}
@@ -1024,7 +1069,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
         return it && (
           <div key={t.id} className="as-child-slot" hidden={!on} role="tabpanel" aria-label={tabLabel(it.name, t)} data-testid="as-child-slot" data-tab={t.id} data-definition={t.definition} data-mode={t.mode} data-revision={t.revision ?? ""}>
             <StudioDesigner store={store} project={project} projectName={projectName} item={it} items={items} onChanged={onChanged} onOpen={ownHub.openWorkflow} shown={shown && on} designRequest={designRequest}
-              linkedRun={runFor?.tab === t.id ? runFor : undefined} tab={{ spec: t, hub: ownHub, caller: callerOf(t), sites: childOf(t.id), back: back?.tab === t.id ? back : null }} />
+              linkedRun={runFor?.tab === t.id ? runFor : undefined} tab={{ spec: t, hub: ownHub, caller: callerOf(t), sites: childOf(t.id), back: back?.tab === t.id ? back : null, shell, strip }} />
           </div>
         );
       })}
@@ -1036,7 +1081,8 @@ const tabLabel = (name: string, t: Pick<TabSpec, "mode" | "revision">) => (t.mod
 /** The tabs of a root Designer with child tabs open: the root's workflow first, then each child tab in the order it
     was opened. A tab shows its Designer as it was left; × closes it with the tabs opened from it (asking first
     when one has unsaved changes). A pinned revision is marked read-only; ● marks unsaved changes. */
-function TabStrip({ root, tabs, active, items, reports, show, close }: { root: { name: string; unsaved: boolean }; tabs: TabSpec[]; active: string; items: Item[]; reports: Map<string, Report>; show: (id: string) => void; close: (id: string) => void }) {
+function TabStrip({ root, tabs, active, items, reports, focus, show, close }: { root: { name: string; unsaved: boolean }; tabs: TabSpec[]; active: string; items: Item[]; reports: Map<string, Report>;
+  focus: React.MutableRefObject<string | null>; show: (id: string) => void; close: (id: string) => void }) {
   const nameOf = (t: TabSpec) => items.find((i) => i.definition === t.definition)?.name ?? t.definition;
   const all = [{ id: ROOT, name: root.name, mode: "edit" as TabMode, definition: "", revision: null as number | null, unsaved: root.unsaved, from: "" },
     ...tabs.map((t) => {
@@ -1046,23 +1092,32 @@ function TabStrip({ root, tabs, active, items, reports, show, close }: { root: {
   // the active tab is scrolled into view when the strip overflows (a tab opened, refocused or reached by the keys)
   const strip = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const el = strip.current?.querySelector(`[data-tab="${CSS.escape(active)}"]`) as HTMLElement | null;
+    const el = strip.current?.querySelector(`:scope > [data-tab="${CSS.escape(active)}"]`) as HTMLElement | null;
     el?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [active, tabs.length]);
+  // each tab draws the strip in its own canvas: a tab chosen here gets the focus in the strip the chosen tab draws
+  useLayoutEffect(() => {
+    if (focus.current !== active) return;
+    focus.current = null;
+    (strip.current?.querySelector(`:scope > [data-tab="${CSS.escape(active)}"] > [role="tab"]`) as HTMLElement | null)?.focus({ preventScroll: true });
+  }, [active, focus]);
+  const go = (id: string) => {
+    if (id === active) return;
+    focus.current = id;
+    show(id);
+  };
   const keys = (e: React.KeyboardEvent, i: number) => {
     const to = e.key === "ArrowRight" ? i + 1 : e.key === "ArrowLeft" ? i - 1 : e.key === "Home" ? 0 : e.key === "End" ? all.length - 1 : null;
     if (to == null) return;
     e.preventDefault();
-    const t = all[(to + all.length) % all.length];
-    show(t.id);
-    (strip.current?.querySelector(`[data-tab="${CSS.escape(t.id)}"] [role="tab"]`) as HTMLElement | null)?.focus();
+    go(all[(to + all.length) % all.length].id);
   };
   return (
     <div ref={strip} className="as-tabs" role="tablist" aria-label="Open workflows" data-testid="as-tabs">
       {all.map((t, i) => (
         <span key={t.id} className={`as-tab${t.id === active ? " active" : ""}`} data-testid="as-wtab" data-tab={t.id} data-definition={t.definition} data-mode={t.mode} data-revision={t.revision ?? ""}
           data-active={t.id === active ? "true" : "false"} data-unsaved={t.unsaved ? "true" : "false"} onAuxClick={(e) => { if (e.button === 1 && t.id !== ROOT) { e.preventDefault(); close(t.id); } }}>
-          <button role="tab" aria-selected={t.id === active} tabIndex={t.id === active ? 0 : -1} onClick={() => show(t.id)} onKeyDown={(e) => keys(e, i)} data-testid="as-wtab-go"
+          <button role="tab" aria-selected={t.id === active} tabIndex={t.id === active ? 0 : -1} onClick={() => go(t.id)} onKeyDown={(e) => keys(e, i)} data-testid="as-wtab-go"
             title={t.id === ROOT ? `${t.name}: the workflow this Designer opened` : t.mode === "view" ? `${t.name}: the revision ${t.from} pins, read-only` : `${t.name}: the child workflow itself, opened from ${t.from}`}>
             {t.mode === "view" && <span aria-hidden="true">🔒 </span>}{t.name}{t.unsaved && <span className="as-tab-dirty" aria-label="unsaved changes" data-testid="as-wtab-unsaved"> ●</span>}
           </button>

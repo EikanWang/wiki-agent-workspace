@@ -2680,6 +2680,8 @@ export interface CanvasProps {
   panes?: { palette: Pane; inspector: Pane; foldCanvas: () => void };
   /** Draws the inspector where the host wants it (its side panel, which then takes the inspector's width). */
   side?: (inspector: React.ReactNode) => React.ReactNode;
+  /** Drawn at the top of the canvas column, above the canvas tools (the host's workflow tabs and notices). */
+  head?: React.ReactNode;
 }
 /** A reusable definition in the palette: its kind, revision and what it may be used for. `stencil` places it as a
     node (that stencil is shown once, in this row); `open` edits it where the host keeps it. */
@@ -2687,7 +2689,7 @@ export interface CanvasProps {
 interface LibAgent { id: string; title: string; description?: string; placed?: boolean; workflow?: string; revision?: number; agent?: string; release?: string; handler?: string; spec?: AgentSpec; types?: string[] }
 export interface PaletteDef { key: string; name: string; kind: string; revision: string; usage: string; stencil?: string; open?: () => void; active?: boolean; hint?: string }
 const clamp = (z: number) => Math.round(Math.min(2, Math.max(0.3, z)) * 100) / 100;
-export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, runs, run, setRun, dataEditor, opDetails, overview, onCommitted, replay, onReplay, followed, pointer, defs, tools, shown: visible = true, panes, side, selectionPerContext }: CanvasProps) {
+export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, runs, run, setRun, dataEditor, opDetails, overview, onCommitted, replay, onReplay, followed, pointer, defs, tools, shown: visible = true, panes, side, head, selectionPerContext }: CanvasProps) {
   const capi = useContext(CanvasApiContext);
   const host = capi.host ?? {}, words = wordsOf(capi);
   const agentOpts = useAgentOptions(capi.library && ed.def.schemaVersion === 4);
@@ -3297,6 +3299,7 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
       )}
       {panes && (!ro || (defs && !replaying)) && <Splitter dir="x" side="before" pane={panes.palette} label="palette" testId="ncv-palette-splitter" keyboard />}
       <div className="agentsys-canvas">
+        {head}
         <div className={compact ? "as-viewport" : "agentsys-toolbar ncv-toolbar"} role={compact ? "group" : "toolbar"} aria-label="Canvas tools">
           {!host.ownUndo && !hideEdit && <>
             <button className="btn small" disabled={ro || !ed.canUndo} onClick={ed.undo} title="Undo (Ctrl+Z)" data-testid="ncv-undo">↶ Undo</button>

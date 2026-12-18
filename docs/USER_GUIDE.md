@@ -2454,9 +2454,15 @@ which close with Escape.
   - **Edit a child workflow.** **Edit child** opens that child workflow itself (its draft or newest revision, with
     its own graph and layout) in a tab of its own; it is a full Designer, so you edit, move nodes, save, validate
     and freeze there. This also works when the caller is frozen, and inside a child (children open nested tabs).
-  - **Child tabs.** As in a file editor, the tab strip above the Designer shows the workflow you opened first and
-    every child tab, in the order you opened them; ● marks unsaved changes. Each tab keeps its own zoom, selection,
-    unsaved edits and undo history while you switch between tabs. Opening a child that is already open (the same
+  - **Child tabs.** As in a file editor, the tab strip at the top of the canvas (between the palette and the side
+    panel, under the Designer's bar) shows the workflow you opened first and every child tab, in the order you
+    opened them; ● marks unsaved changes. Switching tabs changes the canvas and what the bar, the palette and the
+    side panel show for that workflow, but nothing around the canvas moves: the palette and the side panel keep
+    their widths, and the side panel stays shown or hidden, on the same panel tab, for every tab. A tab that is
+    still loading, or could not be loaded, keeps the same frame, so you can switch away from it or close it. While
+    the side panel takes the whole Designer (**⤢ Focus**), the canvas and its tab strip are hidden until you choose
+    **⤡ Restore**. Each tab keeps its own zoom, selection, unsaved edits and undo history while you switch between
+    tabs. Opening a child that is already open (the same
     workflow with Edit child, or the same pinned revision with Open child) shows its tab again instead of a second
     copy. **Open…** of a workflow that is open in a tab, or **Open workflow** in the project Library's catalog,
     shows that tab. Opening any other workflow replaces the Designer and closes its tabs: when the first tab or a
@@ -2474,7 +2480,7 @@ which close with Escape.
     opened from it that are still in the catalog stay open with their unsaved edits, *detached*: their bar names the
     caller that left and pins nothing, and Back puts the focus on no call. Open such a tab from a call again (Edit
     child) to attach it to that call.
-  - **Callers and pins.** The bar above a child tab shows the callers (each name shows its tab, with the focus on
+  - **Callers and pins.** The bar under the tab strip of a child tab shows the callers (each name shows its tab, with the focus on
     the call), the call and its pinned revision, and **← Back to *caller*** shows the caller's tab exactly as you
     left it, with the focus on the call. When that call no longer calls the child (you rebound or removed it in the
     caller), the bar says ***call* no longer calls *child*** and offers no pin. Each child keeps its own layout, so moving nodes in one child does not

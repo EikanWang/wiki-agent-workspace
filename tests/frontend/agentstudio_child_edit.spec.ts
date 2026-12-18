@@ -578,9 +578,10 @@ test("Agent Studio child tabs: Open… and the project catalog show an open tab 
   await expect(m).toHaveAttribute("data-unsaved", "true");
   await expect(mcv.locator('[data-testid="dat-node"][data-data="data"]')).toHaveCount(1);
 
-  // the strip scrolls the active tab into view when it overflows (here a tab shown by Open…, not focused)
+  // the strip scrolls the active tab into view when it overflows (here a tab shown by Open…, not focused); each tab
+  // draws the strip in its own canvas, so every strip is narrowed
   const strip = wf.getByTestId("as-tabs");
-  await strip.evaluate((el) => { (el as HTMLElement).style.maxWidth = "90px"; });
+  const narrow = await page.addStyleTag({ content: '[data-testid="as-tabs"] { max-width: 90px; }' });
   await expect.poll(() => strip.evaluate((el) => el.scrollLeft)).toBe(0);
   await wf.getByTestId("as-d-open").first().selectOption({ label: "Middle renamed" });
   await expect(tabOf(wf, mid, "edit")).toHaveAttribute("data-active", "true");
@@ -588,6 +589,7 @@ test("Agent Studio child tabs: Open… and the project catalog show an open tab 
   await go(tabOf(wf, mid, "edit")).focus();
   await go(tabOf(wf, mid, "edit")).press("Home");
   await expect.poll(() => strip.evaluate((el) => el.scrollLeft)).toBe(0);
+  await narrow.evaluate((el) => el.remove());
 
   // Open… of another workflow with Main and Middle unsaved asks first; Cancel keeps both as they are
   await stencil(cv, "data").click();
@@ -957,5 +959,158 @@ test("Agent Studio child tabs: another project, another workspace or a new proje
   await page.getByTestId("as-picker-project").selectOption({ label: "Far" });
   await dialog.getByTestId("confirm-ok").click();
   await expect(view).toHaveAttribute("data-project", far.body.project);
+  expect(errs).toEqual([]);
+});
+
+/** The frame the shown tab draws (the visible palette, design bar, canvas column, side panel and tab strip), rounded. */
+async function frame(page: Page) {
+  return page.evaluate(() => {
+    const one = (sel: string) => {
+      const all = [...document.querySelectorAll(`[data-testid="as-view"] [data-testid="as-workflow"] ${sel}`)].filter((e) => e.getClientRects().length > 0);
+      if (all.length > 1) throw new Error(`${all.length} visible ${sel}`);
+      if (!all[0]) return null;
+      const r = all[0].getBoundingClientRect();
+      return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) };
+    };
+    return { palette: one(".ncv-palette"), bar: one(".as-d-bar"), column: one(".ncv > .agentsys-canvas"), dock: one(".as-dock"), strip: one('[data-testid="as-tabs"]') };
+  });
+}
+type Box = { x: number; y: number; w: number; h: number };
+/** The tab strip is in the canvas column: under the design bar, between the palette and the side panel. */
+function inColumn(f: Awaited<ReturnType<typeof frame>>) {
+  const s = f.strip!, c = f.column!, p = f.palette!, d = f.dock!, b = f.bar!;
+  expect(s.x).toBeGreaterThanOrEqual(c.x);
+  expect(s.x + s.w).toBeLessThanOrEqual(c.x + c.w);
+  expect(s.y).toBe(c.y);
+  expect(s.y).toBeGreaterThanOrEqual(b.y + b.h);
+  expect(s.x).toBeGreaterThanOrEqual(p.x + p.w);
+  expect(s.x + s.w).toBeLessThanOrEqual(d.x);
+}
+const still = (f: Awaited<ReturnType<typeof frame>>, g: Awaited<ReturnType<typeof frame>>) => {
+  expect(f.palette as Box).toEqual(g.palette);
+  expect(f.dock as Box).toEqual(g.dock);
+  expect(f.bar as Box).toEqual(g.bar);
+  expect({ x: f.column!.x, y: f.column!.y, w: f.column!.w }).toEqual({ x: g.column!.x, y: g.column!.y, w: g.column!.w });
+};
+
+test("Agent Studio child tabs: the tab strip is in the canvas column, and switching tabs (a loaded child, a loading or a failed one) keeps the palette, the bar and the side panel in place", async ({ page }) => {
+  const { call, errs } = await login(page);
+  const store = `chg-${Date.now().toString(36)}`;
+  const { view, project } = await blankProject(page, store);
+  const childA = await frozen(call, store, project, "Child A", CHILD);
+  const childB = await frozen(call, store, project, "Child B", CHILD);
+  await frozen(call, store, project, "Main", parent(childA, childB));
+  const wf = await openFlow(page, view, store, "Main");
+  const cv = designerCanvas(wf);
+  await selectNode(cv, "A");
+  const alone = await frame(page);
+  expect(alone.strip).toBeNull();
+
+  // Edit child A: the strip opens at the top of the canvas column; the frame around it stays where it was
+  await cv.getByTestId("as-d-call-edit").click();
+  const a = childOf(wf, childA);
+  await expect(a).toHaveAttribute("data-saved", "1");
+  const inA = await frame(page);
+  inColumn(inA);
+  still(inA, alone);
+  await expect(a.getByTestId("as-child-bar")).toBeVisible();
+  const barBox = (await a.getByTestId("as-child-bar").boundingBox())!;
+  expect(Math.round(barBox.y)).toBeGreaterThanOrEqual(inA.strip!.y + inA.strip!.h);
+  expect(Math.round(barBox.x)).toBeGreaterThanOrEqual(inA.column!.x);
+  await rootTab(wf).getByTestId("as-wtab-go").click();
+  await expect(rootTab(wf)).toHaveAttribute("data-active", "true");
+  await expect(cv.getByTestId("ncv-node-inspector")).toHaveAttribute("data-node", "A");
+  const inMain = await frame(page);
+  inColumn(inMain);
+  still(inMain, inA);
+  expect(inMain.strip).toEqual(inA.strip);
+  // Open child: the read-only notice of the pinned revision is in its canvas column too
+  await cv.getByTestId("cmp-open-child").click();
+  const v = viewOf(wf, childA, 1);
+  await expect(v.getByTestId("ncv-readonly")).toBeVisible();
+  const inView = await frame(page);
+  inColumn(inView);
+  still(inView, inA);
+  const notice = (await v.getByTestId("ncv-readonly").boundingBox())!;
+  expect(Math.round(notice.x)).toBeGreaterThanOrEqual(inView.column!.x);
+  expect(Math.round(notice.y)).toBeGreaterThan(inView.strip!.y);
+  await wf.locator('[data-testid="as-wtab"][data-mode="view"]').getByTestId("as-wtab-close").click();
+  await expect(rootTab(wf)).toHaveAttribute("data-active", "true");
+
+  // one side panel for every tab: folded in the child, it is folded in the root; its panel tab is shared
+  await tabOf(wf, childA, "edit").getByTestId("as-wtab-go").click();
+  await a.getByTestId("as-dock-toggle").click();
+  await expect(a.getByTestId("as-dock")).toHaveAttribute("data-open", "false");
+  const folded = await frame(page);
+  await rootTab(wf).getByTestId("as-wtab-go").click();
+  await expect(wf.getByTestId("as-dock").first()).toHaveAttribute("data-open", "false");
+  still(await frame(page), folded);
+  await wf.getByTestId("as-dock-toggle").first().click();
+  await wf.getByTestId("as-tab-runs").first().click();
+  await tabOf(wf, childA, "edit").getByTestId("as-wtab-go").click();
+  await expect(a.getByTestId("as-dock")).toHaveAttribute("data-open", "true");
+  await expect(a.getByTestId("as-dock")).toHaveAttribute("data-tab", "runs");
+  still(await frame(page), inA);
+  await a.getByTestId("as-tab-inspector").click();
+  await rootTab(wf).getByTestId("as-wtab-go").click();
+
+  // Edit child B while its definition is still loading: the same frame; the tab can be left and closed
+  const own = `/api/v1/studio/stores/${store}/definitions/${childB}`;
+  let release = () => {};
+  const held = new Promise<void>((r) => { release = r; });
+  let failing = false;
+  await page.route((u) => u.pathname === own && !u.search, async (r) => {
+    if (failing) return r.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: { code: "unavailable", message: "store busy" } }) });
+    await held;
+    await r.fallback().catch(() => undefined);
+  });
+  try {
+    await selectNode(cv, "B");
+    await cv.getByTestId("as-d-call-edit").click();
+    const b = wf.locator(`[data-testid="as-child-slot"][data-definition="${childB}"] > [data-testid="as-workflow"]`);
+    await expect(b).toHaveAttribute("data-state", "loading");
+    await expect(tabOf(wf, childB, "edit")).toHaveAttribute("data-active", "true");
+    const loading = await frame(page);
+    inColumn(loading);
+    still(loading, inA);
+    expect(loading.strip!.y).toBe(inA.strip!.y);
+    // its side panel folds as the others do (one panel for all tabs)
+    await b.getByTestId("as-dock-toggle").click();
+    await expect(b.getByTestId("as-dock")).toHaveAttribute("data-open", "false");
+    const loadingFolded = await frame(page);
+    inColumn(loadingFolded);
+    await rootTab(wf).getByTestId("as-wtab-go").click();
+    await expect(wf.getByTestId("as-dock").first()).toHaveAttribute("data-open", "false");
+    still(await frame(page), loadingFolded);
+    await wf.getByTestId("as-dock-toggle").first().click();
+    await expect(wf.getByTestId("as-dock").first()).toHaveAttribute("data-open", "true");
+    await tabOf(wf, childB, "edit").getByTestId("as-wtab-go").click();
+    still(await frame(page), loading);
+    await rootTab(wf).getByTestId("as-wtab-go").click();
+    await expect(cv.getByTestId("ncv-node-inspector")).toHaveAttribute("data-node", "B");
+    await tabOf(wf, childB, "edit").getByTestId("as-wtab-go").click();
+    await expect(b).toHaveAttribute("data-state", "loading");
+    await tabOf(wf, childB, "edit").getByTestId("as-wtab-close").click();
+    await expect(tabOf(wf, childB, "edit")).toHaveCount(0);
+    await expect(rootTab(wf)).toHaveAttribute("data-active", "true");
+
+    // the read fails: the failed tab keeps the frame, Retry, and can be left and closed
+    failing = true;
+    await cv.getByTestId("as-d-call-edit").click();
+    await expect(b).toHaveAttribute("data-state", "failed");
+    await expect(b.getByTestId("as-load-retry")).toBeVisible();
+    const failed = await frame(page);
+    inColumn(failed);
+    still(failed, inA);
+    await tabOf(wf, childA, "edit").getByTestId("as-wtab-go").click();
+    await expect(a.getByTestId("as-title").first()).toBeVisible();
+    await tabOf(wf, childB, "edit").getByTestId("as-wtab-go").click();
+    await expect(b.getByTestId("as-loading")).toContainText("could not be loaded");
+    await tabOf(wf, childB, "edit").getByTestId("as-wtab-close").click();
+    await expect(tabOf(wf, childB, "edit")).toHaveCount(0);
+    await expect(wf.getByTestId("as-wtab")).toHaveCount(2);
+  } finally {
+    release();
+  }
   expect(errs).toEqual([]);
 });
