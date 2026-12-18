@@ -942,6 +942,54 @@ async def verified_task(world, running_app, monkeypatch):
     return h, repo, it, fake
 
 
+@pytest.mark.parametrize('condition,code', [('unknown', 'ENG_GH_CI'), ('failed', 'ENG_GH_CI'),
+    ('pending', 'ENG_GH_CI'), ('feedback', 'ENG_GH_FEEDBACK'), ('approval', 'ENG_GH_APPROVAL')])
+async def test_merge_offer_and_live_policy(world, running_app, monkeypatch, condition, code):
+    from backend.app import engineering_queue as q
+    from test_engineering import act, by_title
+
+    h, repo, it, _ = await verified_task(world, running_app, monkeypatch)
+    await act(h, it, 'publish')
+    await act(h, it, 'ready')
+    if condition == 'approval':
+        q.update_repo(h.ctx, repo['id'], dict(mode='automatic', paused=True))
+    checks = {'unknown': [], 'pending': [_run('test', None, 'IN_PROGRESS')], 'failed': [_run('test', 'FAILURE')]}
+    reviews = [_review('CHANGES_REQUESTED', world.commit, body='fix this')] if condition == 'feedback' else []
+    world.pr(checks=checks.get(condition, [_run('test')]), latestReviews=reviews)
+    row = await act(h, it, 'refresh')
+    assert row['status'] == 'review' and 'merge' not in row['actions'] and 'refresh' in row['actions']
+    if condition in checks:
+        assert row['ci'] == condition
+    assert (await act(h, it, 'merge', status=409))['error']['code'] == code
+    assert not world.calls('pr', 'merge')
+    _green(world)
+    world.pr(latestReviews=[_review('APPROVED', world.commit)] if condition == 'approval' else [])
+    if condition != 'failed':
+        assert 'merge' in (await act(h, it, 'refresh'))['actions']
+    else:
+        assert (await by_title(h, 'Widget'))['ci'] == 'failed'  # stale cached refusal must not gate the route
+    assert (await act(h, it, 'merge'))['status'] == 'merged'
+
+
+@pytest.mark.parametrize('action', ['publish', 'ready', 'merge'])
+async def test_remote_target_offer(world, running_app, monkeypatch, action):
+    from test_engineering import act, by_title, set_item
+
+    h, repo, it, _ = await verified_task(world, running_app, monkeypatch)
+    await act(h, it, 'publish')
+    if action == 'publish':
+        set_item(h, it['id'], status='verified')
+    if action == 'merge':
+        _green(world)
+        await act(h, it, 'ready')
+    assert action in (await by_title(h, 'Widget'))['actions']
+    git(world.path, 'push', 'origin', 'main:release')
+    world.pr(baseRefName='release')
+    set_item(h, it['id'], pr_base='release')
+    assert action not in (await by_title(h, 'Widget'))['actions']
+    assert (await act(h, it, action, status=409))['error']['code'] == 'ENG_GH_BASE'
+
+
 @pytest.mark.parametrize('change', ['scheduler', 'refresh', 'absence', 'identify'])
 async def test_retry_discovery_retains_proof(world, running_app, monkeypatch, change):
     from backend.app import engineering_queue as q

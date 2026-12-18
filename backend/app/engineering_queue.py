@@ -261,7 +261,8 @@ def item_dict(i: Item, ctx=None) -> dict[str, Any]:
             _admit(i, repo, action, busy, failed)
         except ApiError:
             continue
-        actions.append(action)
+        if _offered(i, repo, action):
+            actions.append(action)
     return {"id": i.id, "repo_id": i.repo_id, "source": i.source, "title": i.title, "body": i.body, "number": i.number,
             "url": i.url, "labels": _list(i.labels), "priority": i.priority, "depends_on": _list(i.depends_on),
             "conflicts": _list(i.conflicts), "status": i.status, "held_from": i.held_from, "detail": detail,
@@ -839,12 +840,45 @@ def require_recovery(failed: bool) -> None:
         raise ApiError(503, 'ENG_RECOVERY_FAILED', 'Engineering recovery failed. Scheduling and changes are disabled until restart.')
 
 
-def _admit(it: Item, r: Repo, action: str, busy: bool = False, recovery_failed: bool = False) -> None:
+def _publication_proof(it: Item, base: str) -> dict | None:
+    journal = _intent(it)
+    if journal.get('op') == 'publish':
+        return journal
+    if journal.get('publication'):
+        return journal['publication']
+    if _frozen(it):
+        return dict(op='publish', branch=it.branch, commit=it.commit, base=base)
+    return None
+
+
+def _offered(it: Item, r: Repo, action: str) -> bool:
+    """After admission, omit idempotent calls and predictable remote policy refusals."""
+    if action == 'queue':
+        return it.status != 'queued'
+    if action == 'hold':
+        return it.status != 'held'
+    if action == 'refresh':
+        if it.status == 'running':
+            return bool(it.mission_id or it.attempt > 0 or it.reason_code != 'attempt_unknown')
+        return it.status != 'merged' and bool(it.pr_number or _publication_proof(it, r.base))
+    if action in ('publish', 'ready', 'merge'):
+        if it.pr_base and it.pr_base != r.base:
+            return False
+        if action == 'publish':
+            return it.pr_state != 'closed' and (it.pr_state != 'merged' or it.head_sha == it.commit)
+        if action == 'merge':
+            return it.ci == 'passed' and not it.feedback and (r.mode != 'automatic' or it.approved)
+    return True
+
+
+def _admit(it: Item, r: Repo, action: str, busy: bool = False, recovery_failed: bool = False, *, number=None) -> None:
     """Pure owner admission, shared by the item projection and transitions. Payload validation comes later."""
     require_recovery(recovery_failed)
     status = it.status
     if busy:
         raise ApiError(409, 'ITEM_BUSY', 'Launch still in progress' if action == 'release-launch' else 'Another operation is in progress')
+    if number is not None and (action != 'refresh' or not _frozen(it) or type(number) is not int or number <= 0):
+        raise ApiError(409, 'BAD_STATUS', 'Choose a positive PR number only when refreshing an unidentified publication')
     if action == 'refresh':
         return
     journal = _intent(it)
@@ -978,6 +1012,8 @@ def _transition(ctx: Any, iid: str, action: str, fn: Callable[[Any, Item, Repo],
         it = _item(s, iid)
         r = _repo(s, it.repo_id)
         _admit(it, r, action, _busy(ctx, iid))
+        if not _offered(it, r, action):
+            return item_dict(it, ctx)  # preserve automatic authority and pending feedback selection
         fn(s, it, r)
         if it.status == "queued":
             _retire(it)
@@ -1015,8 +1051,6 @@ async def queue_item(app: Any, iid: str, observation='') -> dict[str, Any]:
         return await refresh_item(app, iid, accept=True, observation=observation)
 
     def fn(s, it: Item, r: Repo) -> None:
-        if it.status == "queued":
-            return
         if it.status == "held" and it.held_from in ("verified", "review"):
             it.status, it.held_from = it.held_from, ''
             _progress(it, 'Released')
@@ -1030,8 +1064,6 @@ async def queue_item(app: Any, iid: str, observation='') -> dict[str, Any]:
 
 def hold_item(ctx: Any, iid: str) -> dict[str, Any]:
     def fn(s, it: Item, r: Repo) -> None:
-        if it.status == "held":
-            return
         it.held_from, it.status = it.status, 'held'
         _reason(it, 'owner_hold')
     return _transition(ctx, iid, 'hold', fn)
@@ -1798,11 +1830,12 @@ async def refresh_item(app: Any, iid: str, *, abandon: bool = False, number=None
             return stale
     with ctx.db.read() as s:
         it = _item(s, iid)
+        repo = _repo(s, it.repo_id)
         if not (finished or scheduled):
-            _admit(it, _repo(s, it.repo_id), 'abandon' if abandon else 'queue' if accept else 'refresh', _busy(ctx, iid))
-        if number is not None and (abandon or not _frozen(it) or type(number) is not int or number <= 0):
-            raise ApiError(409, 'BAD_STATUS', 'Choose a positive PR number only when refreshing an unidentified publication')
+            _admit(it, repo, 'abandon' if abandon else 'queue' if accept else 'refresh', _busy(ctx, iid), number=number)
         item = item_dict(it, ctx)
+        if not (abandon or accept or _offered(it, repo, 'refresh')):
+            return item
         confirming = bool(_intent(it).get('confirmation'))
     if item["status"] == "running" and not abandon:
         if item["mission_id"]:
@@ -1926,10 +1959,7 @@ async def _refresh(app: Any, iid: str, *, abandon: bool = False, number=None, ac
         if it.status == 'merged':
             return item
         before = _invalidate(it)
-        journal = _intent(it)
-        proof = journal if op == 'publish' else journal.get('publication')
-        if not proof and _frozen(it):
-            proof = dict(op='publish', branch=item['branch'], commit=item['commit'], base=repo['base'])
+        proof = _publication_proof(it, repo['base'])
     error = None
     res = {}
     try:

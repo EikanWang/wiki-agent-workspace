@@ -48,7 +48,9 @@ feedback, revision_instructions, feedback_omitted, feedback_oversized, attempts_
 `pr_number, pr_url, pr_state, head_sha, pr_base, marked`, plus optional `payload` (incomplete description
 digest) and `remote_head`. Show `remote_head` separately from the PR head: omitted means unread, null
 means the branch is absent, a string is its live SHA. `abandoned_prs` retains observed live heads.
-`actions: string[]` lists admitted item routes at read time. The names are `queue`, `hold`, `retry`, `publish`,
+`actions: string[]`: an action is listed when the route admits it and, by what the server has stored,
+the call would change the item or perform a read that can. A call the stored state already shows to be
+a no-op or a policy refusal is not listed. The names are `queue`, `hold`, `retry`, `publish`,
 `refresh`, `merge`, `revise`, `edit`, `ready`, `abandon`, `release-launch`. Render controls from this field.
 Admission assumes valid input; GitHub, Studio and execution checks can still fail. Busy items list no actions.
 `observation: string` is an opaque digest of this item's work and confirmation, empty without evidence. Freeze
@@ -91,8 +93,10 @@ any idle status ─hold→ held ─queue→ (back where it was, or queued)      
 
 - **queue**: from `backlog` (starts fresh), `failed`, or `held` (release to `verified`, `review` or confirmed
   `merged`, otherwise `queued`). Acceptance rechecks GitHub and can return a new hold. Bulk dispatch uses the
-  same transition. Reopen a closed issue and sync before starting another assignment.
-- **hold**: any status but `running`, `merged`, `closed`. A hold prevents automatic writes.
+  same transition. Queue on queued work returns 200 unchanged, preserving automatic selection and authority.
+  Reopen a closed issue and sync before starting another assignment.
+- **hold**: any status but `running`, `merged`, `closed`. A hold prevents automatic writes. Repeating Hold
+  on either a system or owner hold returns 200 unchanged. Both this and repeated Queue are omitted from `actions`.
 - **abandon**: idle unpublished work, an unidentified publication, a held closed PR or a disputed merge.
   Recheck before discarding work. A new PR, head, target or outcome stays held; inspect it before confirming
   again. Close an identified open PR on GitHub first. When identity cannot be established, two matching Abandon
@@ -117,7 +121,9 @@ any idle status ─hold→ held ─queue→ (back where it was, or queued)      
   selects a positive integer after owner inspection. The selected PR must still match the repository, marker and branch;
   closed without merging → `held`. A closed PR retains its branch and lease. Reopen it and refresh before
   release. A changed head or target holds work for inspection. Refresh also reconciles unresolved writes.
-- **merge**: a `review` item whose pull request is `open`. GitHub may queue the merge; the item stays in review until GitHub confirms it merged.
+- **merge**: a `review` item whose pull request is `open` at the verified commit. Offer only with passed CI,
+  no unresolved feedback and, in `automatic` mode, approval of this head. Direct calls still check GitHub
+  even when stored CI, feedback or approval would hide Merge. GitHub may queue the merge; the item stays in review until GitHub confirms it merged.
 - **revise**: finished work (a branch or pull request) with your feedback (or the pull request's): queued as a
   revision. `revision_instructions: string` holds the pending owner text, empty when none. The worker gets
   it as `feedback` with any base instruction. The public `feedback` remains the observed GitHub summary.
@@ -130,6 +136,14 @@ any idle status ─hold→ held ─queue→ (back where it was, or queued)      
 Actions on an item with a run or GitHub action in flight answer 409 `ITEM_BUSY`.
 
 ### Owner admission
+
+Refresh is offered for a running launch, a PR number or current publication evidence, never after merge.
+With no mission and no known attempt it can record `attempt_unknown` once. Refresh with nothing to read
+or change returns 200 unchanged. Only an unidentified frozen publication accepts an explicit PR number.
+Publish, Ready and Merge are hidden on a known PR target mismatch. Publish is also hidden for a closed PR
+or one merged at a different head. Direct calls still check current remote state. For Retry, Revise, Edit,
+Abandon and Release launch, admission alone determines visibility. A valid metadata edit can change even
+a closed or merged item. Offer Edit there under the same protections.
 
 `GitHubCondition` in `REASONS` marks a hold requiring another read. The rules below overlap; the first
 protection wins. `queue` includes ordinary release. A confirmation of a verified merge is a separate,
@@ -159,7 +173,7 @@ Apply the first matching protection before the ordinary status. `refresh` is rea
 | Active operation | Wait for completion or interruption, then refresh. |
 | Pre-send refusal | Correct the diagnostic, release and publish. Unpublished work can be abandoned. |
 | `branch_taken` | Queue a new attempt on a new branch or abandon. |
-| Previous assignment's private proof | Retired at replacement. Only the new work can be discovered. Check delayed PRs on the old branch directly on GitHub. |
+| Previous assignment's private proof | Retired at replacement. Publish new verified work; Refresh appears only with current evidence or a running launch. Check delayed PRs on the old branch directly on GitHub. |
 | Current unresolved publication | Refresh or Abandon to discover the PR and branch. No replacement until identification or positive absence. |
 | Branch only | Inspect and repeat Abandon against a stable branch or restore the PR and refresh. |
 | Both absent | Release to publish, revise to replace, or abandon after another read. |
@@ -175,7 +189,7 @@ Apply the first matching protection before the ordinary status. `refresh` is rea
 | `running`, no mission ID, existing mission | Refresh to attach, including without a key. |
 | No receipt, intact assignment | Refresh for authorized exact replay or Release launch after confirmed absence. |
 | Studio unavailable | Restore access and refresh. The reservation stays live. |
-| Unknown attempt | Repair the reservation before lookup. |
+| Unknown attempt | Refresh can record `attempt_unknown` once. Repair the reservation before lookup. |
 | `recovery_blocked` | Automatic replay stops. Inspect Studio; Refresh explicitly to retry or attach. Release-launch after confirmed absence. |
 | Unknown authority, missing key or damaged frozen input, no mission | Confirm absence, Release launch, Retry as owner for a replacement attempt. |
 | Unreceived revision | Refund on ineligibility. Apply the current PR state below. |
@@ -198,17 +212,17 @@ Apply the first matching protection before the ordinary status. `refresh` is rea
 | Unexpected open head | Restore the published head and refresh or close and confirm abandonment. |
 | Disputed merge | Inspect and confirm Abandon. Dependants remain blocked. |
 | Idle unpublished work at the limit | Abandon to unlock conflicts and settings. History and attempt count remain. |
-| `held` from review / verified | Queue to release to that status. |
+| `held` from review / verified | Queue to release to that status. Hold is omitted on all held items. |
 | Closed issue | Reopen on GitHub and sync before new work. |
 | Other `held` | Queue within budget. Retry is also available from failed. |
 | `failed` | Retry within budget or abandon outstanding work. |
 | `backlog` | Queue explicitly or through authorized selection. |
 | Exhausted without work | Raise the limit if possible. No conflict keys remain. |
-| `queued` | Hold, or dispatch when dependencies, conflicts, capacity and policy allow. |
+| `queued` | Hold, or dispatch when dependencies, conflicts, capacity and policy allow. Queue is omitted. |
 | `verified` | Publish, revise or hold. Unknown verified base requires fresh verification. |
 | `review`, draft | Ready, revise or hold. |
-| `review`, open | Merge, revise or hold. Failed revision candidates stay in history and never authorize a merge. |
-| `merged` | Terminal; dependants may proceed. |
+| `review`, open | Merge when the verified head passes CI with no feedback and any required approval. Refresh to update eligibility, revise or hold. Failed revision candidates stay in history and never authorize a merge. |
+| `merged` | Terminal; dependants may proceed. Edit metadata only. |
 | Missing checkout | Refresh through GitHub or validate a replacement checkout. Frozen publication targets stay unchanged. |
 
 ## Backlog sync and reconciliation

@@ -1749,7 +1749,9 @@ async def test_condition_requires_read(running_app, tmp_path, fake, condition):
     assert (await act(h, it, 'queue'))['status'] == 'review'
 
 
-async def test_owner_action_contract_matrix(running_app, tmp_path, fake):
+async def test_owner_action_contract_matrix(running_app, tmp_path, fake, monkeypatch):
+    from unittest.mock import AsyncMock
+
     h = await start(running_app, tmp_path)
     repo = await add_repo(h, tmp_path, mode='manual', max_attempts=20)
     it = await review(h, repo)
@@ -1765,10 +1767,11 @@ async def test_owner_action_contract_matrix(running_app, tmp_path, fake):
         'Active operation': ('', dict(busy=True)),
         'Pre-send refusal': ('queue abandon', dict(bare, reason_code='publication_refused')),
         '`branch_taken`': ('queue abandon', dict(bare, held_from='queued', reason_code='branch_taken')),
-        "Previous assignment's private proof": ('refresh', dict(bare, status='verified')),
+        "Previous assignment's private proof": ('publish', dict(bare, status='verified')),
         'Current unresolved publication': ('refresh abandon', pending),
         'Branch only': ('refresh abandon', dict(pending, reason_code='branch_only')),
-        'Both absent': ('queue revise abandon refresh', dict(bare, reason_code='publication_absent', intent='{"publication":{}}')),
+        'Both absent': ('queue revise abandon refresh', dict(bare, reason_code='publication_absent',
+            intent=json.dumps(dict(work=[1, 'eng/a', 'a'], publication={'op': 'publish'})))),
         'Ambiguous publication candidates': ('abandon refresh', dict(pending, reason_code='identity_unconfirmed')),
         'Recorded PR lost ownership, including interrupted Ready or Merge': ('refresh abandon', dict(held, reason_code='identity_unconfirmed', intent='{"op":"merge"}')),
         'Pending candidate confirmation': ('refresh abandon', dict(pending, reason_code='candidate_confirmation')),
@@ -1810,7 +1813,7 @@ async def test_owner_action_contract_matrix(running_app, tmp_path, fake):
         '`failed`': ('retry abandon', dict(bare, status='failed')),
         '`backlog`': ('queue', dict(bare, status='backlog', branch='', commit='')),
         'Exhausted without work': ('', dict(bare, status='failed', branch='', commit='', attempt=20)),
-        '`queued`': ('hold', dict(status='queued')),
+        '`queued`': ('hold', dict(status='queued', queued_by='revise')),
         '`verified`': ('publish revise hold', dict(status='verified')),
         '`review`, draft': ('ready revise hold', dict(pr_state='draft')),
         '`review`, open': ('merge revise hold', dict()),
@@ -1823,6 +1826,14 @@ async def test_owner_action_contract_matrix(running_app, tmp_path, fake):
     original = db_item(h, iid)
     fields = {c.name: getattr(original, c.name) for c in original.__table__.columns}
     busy = q.state(h.ctx)['busy']
+    calls = []
+    for adapter in ('github', 'force'):
+        module = q.adapter(adapter)
+        for key, fn in list(vars(module).items()):
+            if asyncio.iscoroutinefunction(fn):
+                calls.append(AsyncMock(wraps=fn))
+                monkeypatch.setattr(module, key, calls[-1])
+
     for name, (exits, changes) in cases.items():
         if changes.pop('busy', False):
             busy.add(iid)
@@ -1833,10 +1844,34 @@ async def test_owner_action_contract_matrix(running_app, tmp_path, fake):
                 listed = set(row['actions'])
                 assert set(exits.split()) <= listed <= set(q.ACTIONS), name
                 body = {'feedback': 'revise'} if action == 'revise' else {}
+                if action == 'edit':
+                    body['priority'] = 'high' if row['priority'] != 'high' else 'low'
                 if action in ('queue', 'abandon'):
                     body['observation'] = row['observation']
+                with h.ctx.db.read() as s:
+                    try:
+                        q._admit(s.get(EngineeringItem, iid), s.get(EngineeringRepo, repo['id']), action, iid in busy)
+                        refusal = None
+                    except ApiError as exc:
+                        refusal = exc.code
+                for call in calls:
+                    call.reset_mock()
                 res = await h.api.post(f'/api/v1/engineering/items/{iid}/{action}', json=body)
-                assert res.status_code == (200 if action in listed else 409), (name, action, listed, res.text)
+                touched = any(call.called for call in calls)
+                if refusal:
+                    assert action not in listed and res.status_code == 409 and res.json()['error']['code'] == refusal, (name, action, res.text)
+                    continue
+                assert res.status_code == 200, (name, action, listed, res.text)
+                result = res.json()
+                changed = any(result[key] != row[key] for key in row if key not in ('updated_at', 'actions'))
+                if action in listed:
+                    assert changed or touched, (name, action, listed)
+                else:
+                    assert not touched and result == row, (name, action, listed)
+                    assert db_item(h, iid).queued_by == changes.get('queued_by', original.queued_by)
+                if name == 'Unknown attempt' and action == 'refresh':
+                    assert result['reason_code'] == 'attempt_unknown' and 'refresh' not in result['actions']
+                    assert await act(h, it, 'refresh') == result and not any(call.called for call in calls)
         finally:
             busy.discard(iid)
 
