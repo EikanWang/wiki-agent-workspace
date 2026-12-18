@@ -678,7 +678,7 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
         <div className="as-d-main">
           <div className="as-d-canvas">
             <div className="agentsys-design ncv">
-              <div className="ncv-palette with-defs" aria-hidden="true" style={{ width: panes.palette.size }} />
+              <div className="ncv-palette with-defs" aria-hidden="true" style={{ inlineSize: panes.palette.size }} />
               <Splitter dir="x" side="before" pane={panes.palette} label="palette" keyboard />
               <div className="agentsys-canvas">
                 {front && strip}
