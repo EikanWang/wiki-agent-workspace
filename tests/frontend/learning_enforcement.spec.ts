@@ -14,6 +14,14 @@ const E2E_PORT = new URL(process.env.WAW_E2E_URL || "http://127.0.0.1:8799").por
 
 test.use({ viewport: { width: 1500, height: 1000 } });
 
+// the account's layout (which sidebar list is open, …) is kept on the server for every test signed in as it: these
+// tests keep theirs in the page (an empty account layout, changes never sent), so opening Reviews here never folds
+// or opens it for a test running beside them on the same server
+test.beforeEach(async ({ page }) => {
+  await page.route(/\/api\/v1\/ui-state(\?.*)?$/, (r) => r.fulfill({ status: 200, contentType: "application/json",
+    body: JSON.stringify(r.request().method() === "GET" ? { state: {} } : { ok: true }) }));
+});
+
 /** First "Continue with GitHub" on the login page sets it up (app manifest flow against the fake GitHub). */
 async function signIn(page: Page) {
   await page.goto("/");
