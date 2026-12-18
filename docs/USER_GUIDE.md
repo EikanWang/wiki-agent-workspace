@@ -2499,7 +2499,8 @@ which close with Escape.
     - **Combine inputs.** For example, paste a sketch, add two JSON examples and an XML file, then ask
       *“Design a workflow that converts these examples into this XML format.”* You can also send just a picture,
       repeat a type, or interleave notes and files. Use **Add files…**, drop files, paste a screenshot, or type
-      a text, Markdown, JSON or XML item. Review the list, reorder items or remove them before sending.
+      a text, Markdown, JSON, XML, YAML or CSV item with **Write input…**. Review the list, reorder items or
+      remove them before sending.
       Unsent items stay in this tab's memory; reloading the page discards them.
       Choose a model that can read images. OpenCode in server mode accepts documents only. Retry resends the
       items. Later messages list earlier inputs by name and type, so attach them again if a new agent needs
@@ -2991,7 +2992,9 @@ which close with Escape.
   document or a clarification answer.
   For example, add two screenshots and a note between them explaining what changed. **Interact** and Designer
   **Discussion** each accept up to 32 items per message (16 MiB total): PNG, JPEG or WebP images up to 5 MiB
-  each, and UTF-8 documents such as plain text, Markdown, CSV, JSON and XML up to 128 KiB each.
+  each, and UTF-8 documents up to 128 KiB each. These include plain text, Markdown, CSV, JSON, XML, YAML,
+  TOML and source files such as Python, TypeScript and SQL. SVG files are read as XML text. For a PDF or
+  Office file, copy the relevant text or take a screenshot first.
   Enter adds a line; **Start run** or Ctrl/⌘+Enter starts a new run.
   **Answer** continues the existing run. The run's transcript, its
   questions (each with its own **Answer** box) and its result appear there; **operation …** on the result opens the
