@@ -1178,6 +1178,8 @@ class EngineeringItem(Base):
     verified_base: Mapped[str] = mapped_column(Text, nullable=False, default="")
     pr_base: Mapped[str] = mapped_column(Text, nullable=False, default="")
     merge_queued: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    issue_closed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    publication_started: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     feedback_events: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     closed_from: Mapped[str] = mapped_column(Text, nullable=False, default="")
     held_from: Mapped[str] = mapped_column(String(10), nullable=False, default="")

@@ -12,9 +12,10 @@ def upgrade() -> None:
     for name in ("verified_base", "pr_base", "closed_from", "feedback_events"):
         op.add_column("engineering_items", sa.Column(name, sa.Text(), nullable=False,
                                                    server_default="[]" if name == "feedback_events" else ""))
-    op.add_column("engineering_items", sa.Column("merge_queued", sa.Boolean(), nullable=False, server_default="0"))
+    for name in ('merge_queued', 'issue_closed', 'publication_started'):
+        op.add_column('engineering_items', sa.Column(name, sa.Boolean(), nullable=False, server_default='0'))
 
 
 def downgrade() -> None:
-    for name in ("verified_base", "pr_base", "closed_from", "feedback_events", "merge_queued"):
+    for name in ("verified_base", "pr_base", "closed_from", "feedback_events", "merge_queued", 'issue_closed', 'publication_started'):
         op.drop_column("engineering_items", name)

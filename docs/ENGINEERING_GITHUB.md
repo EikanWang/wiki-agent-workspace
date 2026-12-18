@@ -40,12 +40,14 @@ Errors are `ApiError`s: the `ENG_GH_*` / `ENG_GIT_*` codes below, or the usual `
 | `check_pr(repo, item)` | reads the PR, reviews, threads, comments and head checks | `{pr_state, pr_base, ci, feedback, feedback_events, head_sha, approved, merge_queued?}` |
 | `ready(repo, item)` | marks the draft ready for review, only when it is at the verified commit | `{pr_number, pr_url, pr_base, pr_state}` |
 | `merge(repo, item)` | merges, see below | `None`, only once merged |
-| `fetch_base(repo)` | fetches only the scoped remote base into a remote-tracking ref | commit SHA |
+| `fetch_base(repo)` | fetches the scoped remote base into a fresh private ref under `refs/waw-engineering/bases/`, with no configured ref mapping | commit SHA |
+| `validate_checkout(repo, commits)` | validates configured and effective remote URLs and checks for each required commit object | `None` |
 | `issue_closed(repo, number)` | confirms closure in the original repository | boolean |
 | `publication(repo, item)` | read-only recovery of push, creation and revision | remote head and, when found, PR identity, status and completion flag |
 
 **`published_sha`.** Persist the `published_sha` that `publish` returns, and only after it returned. Pass it on the
 next `publish`: it is the lease for the push (see Safety), and a commit other than it is a *revision*.
+`ready` and `merge` require it to match the verified commit and the observed head.
 
 `check_pr`:
 
@@ -93,6 +95,9 @@ next `publish`: it is the lease for the push (see Safety), and a commit other th
   <commit>`, so GitHub rejects the merge if the branch moved in between. Branch protections (required reviews,
   checks, up-to-date branches, merge queues) are never bypassed (no `--admin`); their refusal comes back as
   `GH_ERROR` with GitHub's message, and the PR stays open (ready).
+  After acquiring quota on every merge send, including retries, the adapter checks the target, head, open and
+  ready state, queue, approval policy, feedback and CI again. Only the head comparison is atomic with the write.
+  GitHub branch protection must enforce other requirements that may change between the final reads and the write.
 - **Merged means merged.** `merge` returns only once GitHub shows the PR `MERGED` with the verified commit as its
   head. A merge GitHub queued (merge queue, auto-merge) raises `ENG_GH_MERGE_QUEUED` (HTTP status 202): call again
   later; while it stays queued the merge is not sent again. A PR merged at another head is `ENG_GH_HEAD`.
@@ -103,7 +108,14 @@ next `publish`: it is the lease for the push (see Safety), and a commit other th
   repeat independent verification before publication under the old lease. A different target branch blocks
   publish, ready and merge (`ENG_GH_BASE`); the adapter never retargets a PR. Merge queue entries block writes.
 - **Write boundaries.** The queue supplies a private guard invoked before push and each gh mutation after quota
-  waits. Git and gh have individual deadlines; cancellation kills the process group and reaps the child.
+  waits. Once the guard records the write step, a failed confirmation read of any HTTP status leaves the outcome
+  unresolved. On timeout or cancellation send SIGTERM to the process group, allow two seconds for cleanup, then
+  use SIGKILL if needed and reap the child. Never unlink another process's lock.
+- **Publication recovery.** Read the marked PR and branch ref from GitHub even if the checkout disappeared.
+  Record the address of any unambiguous marked PR immediately, including closed PRs. Compare its title and body
+  against the SHA-256 fingerprint of the original payload. Check both PR and branch SHA; only a closed or merged
+  PR can have a deleted branch. A queued PR may already have left draft. Preserve ordinary prose and evidence:
+  only closing commands followed by numeric issue references or GitHub issue URLs are neutralized.
 - **Feedback.** `feedback_events` carries `{id, head, text}` per actionable review, thread (latest reply),
   comment, failed check and base conflict. Reviews retain the reviewed commit; checks use their queried SHA.
 

@@ -297,6 +297,9 @@ async def test_queue_through_real_missions_revision_and_merge(world, running_app
         return it
 
     first = await published()
+    receipt = await q.adapter('force').lookup_attempt(app.app, repo['id'], first['id'], first['attempt'])
+    assert receipt == {'receipt': True, 'mission_id': first['mission_id'], 'project_id': project}
+    assert not (await q.adapter('force').lookup_attempt(app.app, repo['id'], first['id'], 99))['receipt']
     dependent = await by_title(app, 'Issue 7')
     await act(app, dependent, 'edit', {'depends_on': [first['id']]})
     await act(app, dependent, 'queue')
@@ -351,9 +354,13 @@ async def test_publish_creates_one_draft_pr_and_is_idempotent(world):
 
 async def test_scoped_fetch_updates_only_tracking_ref(world):
     git(world.path, 'push', 'origin', f'{world.commit}:refs/heads/main')
+    git(world.path, 'branch', 'other', world.base)
+    git(world.path, 'symbolic-ref', 'refs/remotes/origin/main', 'refs/heads/other')
+    before = git(world.path, 'for-each-ref', 'refs/heads', 'refs/remotes')
     git(world.path, 'config', 'remote.origin.fetch', '+refs/heads/*:refs/heads/*')
     (world.path / 'app.py').write_text('owner edits')
     assert await eg.fetch_base(world.repo) == world.commit
+    assert git(world.path, 'for-each-ref', 'refs/heads', 'refs/remotes') == before
     assert git(world.path, 'rev-parse', 'main') == world.base
     assert (world.path / 'app.py').read_text() == 'owner edits'
     with pytest.raises(ApiError):
@@ -392,7 +399,7 @@ async def test_guard_each_write_and_recover_push(world):
     await eg.publish(world.repo, world.item())
     assert (await eg.publication(world.repo, world.item()))['complete']
     _green(world)
-    await eg.merge({**world.repo, '_guard': steps.append}, world.item())
+    await eg.merge({**world.repo, '_guard': steps.append}, world.item(published_sha=world.commit))
     assert steps[-2:] == ['ready', 'merge']
 
 
@@ -419,10 +426,170 @@ async def test_cancel_reaps_subprocess(monkeypatch):
 
 
 def test_long_description_reserves_evidence_and_link(world):
+    prose = 'Fix src/parser.py and resolve https://example.org/docs. Close #dialog.'
+    plain = eg._body(world.repo, world.item(body=prose + ' Fixes https://github.com/acme/lib/issues/77', evidence=prose))
+    assert plain.count(prose) == 2 and 'Fixes https://github.com' not in plain
     body = eg._body(world.repo, world.item(body='Closes #88; FIXED acme/lib#9; resolves #22\n' + 'x' * 61000))
     assert len(body) <= eg.MAX_BODY and body.endswith(eg.marker('it-1'))
     assert 'Fixes #7' in body and 'pytest: 12 passed' in body and world.commit in body
     assert 'Closes #88' not in body and 'FIXED acme/lib#9' not in body and 'resolves #22' not in body
+
+
+async def test_cancel_fetch_during_ref_transaction(world, tmp_path):
+    prepared = asyncio.Event()
+    path = tmp_path / 'hook.sock'
+
+    def connected(reader, writer):
+        prepared.set()
+        writer.close()
+
+    server = await asyncio.start_unix_server(connected, path)
+    hook = world.path / '.git/hooks/reference-transaction'
+    hook.write_text(f'''#!/usr/bin/env python3
+import signal, socket, sys
+if sys.argv[1] == 'prepared':
+    s = socket.socket(socket.AF_UNIX)
+    s.connect({str(path)!r})
+    signal.pause()
+''')
+    hook.chmod(0o755)
+    async with server:
+        job = asyncio.create_task(eg.fetch_base(world.repo))
+        try:
+            await asyncio.wait_for(prepared.wait(), 10)
+        finally:
+            job.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await job
+            hook.unlink()
+    assert not list((world.path / '.git/refs').rglob('*.lock'))
+    assert await eg.fetch_base(world.repo) == world.base
+
+
+@pytest.mark.parametrize('change,code', [({'baseRefName': 'release'}, 'ENG_GH_BASE'),
+                                         ({'reviewDecision': 'CHANGES_REQUESTED'}, 'ENG_GH_FEEDBACK'),
+                                         ({'checks': [_run('tests', 'FAILURE')]}, 'ENG_GH_CI'),
+                                         ({'latestReviews': []}, 'ENG_GH_APPROVAL')])
+async def test_merge_validates_after_quota(world, monkeypatch, change, code):
+    await eg.publish(world.repo, world.item())
+    _green(world)
+    world.pr(isDraft=False, latestReviews=[_review('APPROVED', world.commit)])
+    acquire = gh_limits.LIMITER.acquire
+
+    def wait(resource, mutation=False, *args, **kw):
+        acquire(resource, mutation, *args, **kw)
+        if mutation:
+            world.pr(**change)
+
+    monkeypatch.setattr(gh_limits.LIMITER, 'acquire', wait)
+    with pytest.raises(ApiError) as exc:
+        await eg.merge({**world.repo, 'mode': 'automatic'}, world.item(published_sha=world.commit))
+    assert exc.value.code == code and not world.calls('pr', 'merge')
+
+
+async def test_remote_recovery_uses_frozen_content_and_branch(world):
+    await eg.publish(world.repo, world.item())
+    updated = world.item(title='Changed', body='Edited', fingerprint=eg.fingerprint(world.repo, world.item()))
+    repo = world.repo
+    await eg.validate_checkout(repo, {world.commit, world.base})
+    with pytest.raises(ApiError, match='Replacement checkout lacks commit'):
+        await eg.validate_checkout(repo, {'b' * 40})
+    world.path.rename(world.path.with_name('moved'))
+    result = await eg.publication(repo, updated)
+    assert result['complete'] and result['remote_head'] == world.commit
+    world.pr(title='Someone edited the PR')
+    assert not (await eg.publication(repo, updated))['complete']
+
+
+@pytest.mark.parametrize('case', ['closed', 'closed-recovery', 'merged-other', 'queue', 'confirmation', 'changed-body'])
+async def test_real_publication_identity_and_recovery(world, running_app, monkeypatch, case):
+    from backend.app import engineering_queue as q
+    from test_engineering import act, as_owner, by_title, set_item, task
+
+    monkeypatch.setattr(q, 'TICK', 3600)
+    monkeypatch.setattr(q, 'INSPECT_SECONDS', 3600)
+    h = await running_app()
+    as_owner(h)
+    monkeypatch.setattr(gh_limits.LIMITER.cfg, 'mutation_gap', 0.0)
+    repo = q.create_repo(h.ctx, SLUG, str(world.path), 'main')
+    it = await task(h, repo, 'Widget')
+    set_item(h, it['id'], status='verified', branch='waw/it-1', verified_base='main', base_sha=world.base,
+             commit=world.commit, evidence='tests passed')
+    if case == 'closed':
+        await eg.publish(repo, await by_title(h, 'Widget'))
+        world.pr(state='CLOSED')
+        await act(h, it, 'publish', status=409)
+    elif case == 'confirmation':
+        await act(h, it, 'publish')
+        await act(h, it, 'ready')
+        _green(world)
+        real = eg._rest_view
+
+        async def read(r, n):
+            if world.calls('pr', 'merge'):
+                raise ApiError(429, 'GH_RATE_LIMITED', 'read throttled')
+            return await real(r, n)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(eg, '_rest_view', read)
+            await act(h, it, 'merge', status=429)
+        assert (await by_title(h, 'Widget'))['intent'] == 'merge'
+        assert (await act(h, it, 'refresh'))['status'] == 'merged'
+        assert len(world.calls('pr', 'merge')) == 1
+        return
+    else:
+        create = eg._create
+
+        async def interrupted(*args):
+            made = await create(*args)
+            if case == 'queue':
+                world.pr(mergeQueueEntry={'state': 'QUEUED'}, isDraft=False)
+                return made
+            raise ApiError(429, 'GH_RATE_LIMITED', 'lost answer')
+
+        monkeypatch.setattr(eg, '_create', interrupted)
+        await act(h, it, 'publish', status=409 if case == 'queue' else 429)
+        assert (await by_title(h, 'Widget'))['intent'] == 'publish'
+        if case == 'closed-recovery':
+            world.pr(state='CLOSED')
+        if case == 'merged-other':
+            other = world.revise('foreign change')
+            git(world.path, 'push', 'origin', f'{other}:refs/heads/waw/it-1')
+            world.pr(state='MERGED', headRefOid=other)
+        set_item(h, it['id'], title='Edited', body='Changed by sync')
+        world.path.rename(world.path.with_name('lost'))
+        row = await act(h, it, 'refresh')
+        if case == 'merged-other':
+            assert row['status'] == 'held' and other in row['detail'] and not row['published_sha']
+            return
+        if case in ('queue', 'changed-body'):
+            assert row['status'] == 'review' and row['merge_queued'] == (case == 'queue') and row['published_sha'] == world.commit
+            return
+    row = await by_title(h, 'Widget' if case == 'closed' else 'Edited')
+    assert row['status'] == 'held' and row['pr_number'] == 101 and row['pr_state'] == 'closed' and not row['intent']
+    assert not (await act(h, row, 'abandon'))['pr_number']
+
+
+@pytest.mark.parametrize('method', ['merge', 'squash'])
+async def test_fake_merge_preserves_new_base_files(world, method):
+    await eg.publish(world.repo, world.item())
+    base = commit(world.path, 'new', 'keep me', 'new base file')
+    git(world.path, 'push', 'origin', 'main')
+    _green(world)
+    await eg.merge({**world.repo, 'merge_method': method}, world.item(published_sha=world.commit))
+    assert git(world.remote, 'show', 'main:new') == 'keep me'
+    assert git(world.remote, 'show', 'main:fix.py') == 'fixed = True'
+    assert git(world.remote, 'show', '-s', '--format=%P', 'main').split() == ([base, world.commit] if method == 'merge' else [base])
+
+
+async def test_unpublished_head_cannot_be_readied_or_merged(world):
+    await eg.publish(world.repo, world.item())
+    _green(world)
+    for action in (eg.ready, eg.merge):
+        with pytest.raises(ApiError) as err:
+            await action(world.repo, world.item(published_sha=world.base))
+        assert err.value.code == 'ENG_GH_HEAD'
+    assert not world.calls('pr', 'ready') and not world.calls('pr', 'merge')
 
 
 async def test_publish_revision_moves_the_branch_by_lease_refreshes_via_rest_and_returns_to_draft(world):
@@ -449,7 +616,7 @@ async def test_an_interrupted_revision_still_returns_to_draft(world):
     await eg.publish(world.repo, world.item(commit=revised, published_sha=world.commit))
     assert world.read()["prs"][0]["isDraft"] is True
 
-    await eg.ready(world.repo, world.item(commit=revised))  # reviewed again: publishing the same commit keeps it ready
+    await eg.ready(world.repo, world.item(commit=revised, published_sha=revised))  # reviewed again: publishing the same commit keeps it ready
     await eg.publish(world.repo, world.item(commit=revised, published_sha=revised))
     assert world.read()["prs"][0]["isDraft"] is False
 
@@ -617,9 +784,9 @@ async def test_ready_marks_the_verified_draft_ready_once_and_reconciles_a_lost_a
     out = await eg.publish(world.repo, world.item())
     world.update(lambda st: st.update(lose_ready=True))
     expect = {"pr_number": out["pr_number"], "pr_url": out["pr_url"], "pr_base": "main", "pr_state": "open"}
-    assert await eg.ready(world.repo, world.item()) == expect
+    assert await eg.ready(world.repo, world.item(published_sha=world.commit)) == expect
     assert world.read()["prs"][0]["isDraft"] is False
-    assert await eg.ready(world.repo, world.item()) == expect
+    assert await eg.ready(world.repo, world.item(published_sha=world.commit)) == expect
     assert len(world.calls("pr", "ready")) == 1
 
     with pytest.raises(ApiError) as e:
@@ -630,17 +797,17 @@ async def test_ready_marks_the_verified_draft_ready_once_and_reconciles_a_lost_a
 async def test_merge_requires_verified_head_passing_ci_and_no_feedback(world):
     await eg.publish(world.repo, world.item())
     with pytest.raises(ApiError) as e:
-        await eg.merge(world.repo, world.item())
+        await eg.merge(world.repo, world.item(published_sha=world.commit))
     assert e.value.code == "ENG_GH_CI"
     _green(world)
     world.pr(latestReviews=[_review("CHANGES_REQUESTED", world.commit, body="no")])
     with pytest.raises(ApiError) as e:
-        await eg.merge(world.repo, world.item())
+        await eg.merge(world.repo, world.item(published_sha=world.commit))
     assert e.value.code == "ENG_GH_FEEDBACK"
     world.pr(latestReviews=[])
     git(world.path, "push", "-q", "-f", "origin", f"{world.base}:refs/heads/waw/it-1")  # someone moved the branch
     with pytest.raises(ApiError) as e:
-        await eg.merge(world.repo, world.item())
+        await eg.merge(world.repo, world.item(published_sha=world.commit))
     assert e.value.code == "ENG_GH_HEAD" and world.calls("pr", "merge") == []
 
 
@@ -650,11 +817,11 @@ async def test_automatic_merge_requires_an_approval_of_the_verified_head(world):
     auto = {**world.repo, "mode": "automatic"}
     world.pr(reviewDecision="APPROVED", latestReviews=[_review("APPROVED", world.base)])
     with pytest.raises(ApiError) as e:
-        await eg.merge(auto, world.item())
+        await eg.merge(auto, world.item(published_sha=world.commit))
     assert e.value.code == "ENG_GH_APPROVAL" and world.calls("pr", "merge") == []
 
     world.pr(latestReviews=[_review("APPROVED", world.commit)])
-    assert await eg.merge(auto, world.item()) is None
+    assert await eg.merge(auto, world.item(published_sha=world.commit)) is None
     assert world.read()["prs"][0]["state"] == "MERGED"
 
 
@@ -664,17 +831,17 @@ async def test_merge_readies_and_merges_once_under_protections(world):
     world.update(lambda s: s.update(merge_block="the base branch policy prohibits the merge",
                                     repo={"allow_squash_merge": False, "allow_merge_commit": True}))
     with pytest.raises(ApiError) as e:
-        await eg.merge(world.repo, world.item())
+        await eg.merge(world.repo, world.item(published_sha=world.commit))
     assert "policy prohibits" in e.value.message and all("--admin" not in c for c in world.calls("pr", "merge"))
 
     world.update(lambda s: s.update(merge_block=None, lose_merge=True))
-    assert await eg.merge(world.repo, world.item()) is None  # the lost answer is reconciled, not replayed
+    assert await eg.merge(world.repo, world.item(published_sha=world.commit)) is None  # the lost answer is reconciled, not replayed
     st = world.read()
     assert st["prs"][0]["state"] == "MERGED" and st["merged_with"] == [[st["prs"][0]["number"], ["--merge"]]]
     merges = world.calls("pr", "merge")
     assert len(merges) == 2 and merges[-1][merges[-1].index("--match-head-commit") + 1] == world.commit
 
-    assert await eg.merge(world.repo, world.item()) is None
+    assert await eg.merge(world.repo, world.item(published_sha=world.commit)) is None
     assert len(world.calls("pr", "merge")) == 2
 
 
@@ -683,7 +850,7 @@ async def test_open_without_merge_queue_confirmation_is_uncertain(world):
     _green(world)
     world.update(lambda s: s.update(pending_merge=True))
     with pytest.raises(ApiError) as e:
-        await eg.merge(world.repo, world.item())
+        await eg.merge(world.repo, world.item(published_sha=world.commit))
     assert e.value.code == 'GH_UNCERTAIN'
 
 
@@ -692,15 +859,15 @@ async def test_a_queued_merge_is_not_done_until_merged_at_the_head(world):
     _green(world)
     world.update(lambda s: s.update(queue_merges=True))
     with pytest.raises(ApiError) as e:
-        await eg.merge(world.repo, world.item())
+        await eg.merge(world.repo, world.item(published_sha=world.commit))
     assert e.value.code == "ENG_GH_MERGE_QUEUED"
     with pytest.raises(ApiError) as e:  # still queued: not sent again
-        await eg.merge(world.repo, world.item())
+        await eg.merge(world.repo, world.item(published_sha=world.commit))
     assert e.value.code == "ENG_GH_MERGE_QUEUED" and len(world.calls("pr", "merge")) == 1
 
     world.pr(state="MERGED", headRefOid=world.commit, mergeQueueEntry=None)
-    assert await eg.merge(world.repo, world.item()) is None
+    assert await eg.merge(world.repo, world.item(published_sha=world.commit)) is None
     world.pr(headRefOid=world.base)
     with pytest.raises(ApiError) as e:
-        await eg.merge(world.repo, world.item())
+        await eg.merge(world.repo, world.item(published_sha=world.commit))
     assert e.value.code == "ENG_GH_HEAD"

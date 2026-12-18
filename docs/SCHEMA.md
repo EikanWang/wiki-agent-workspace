@@ -317,26 +317,29 @@ its runs to a merged pull request.
 | `verified_base` | TEXT | Branch name frozen for verification; publication and merge must use this target. |
 | `pr_base` | TEXT | Last base branch observed on GitHub, empty until read. |
 | `merge_queued` | BOOLEAN | Merge pending confirmation; blocks revision and further writes. |
-| `feedback_events` | TEXT (JSON) | Individual event and revision keys for the current feedback. |
+| `issue_closed` | BOOLEAN | Last confirmed issue closure. An open observation clears it; dispatch rechecks it at claim time. |
+| `publication_started` | BOOLEAN | A publication may have written remotely and has not been confirmed. Discover the marked PR before abandoning. |
+| `feedback_events` | TEXT (JSON) | Up to 128 current `{id, head, text}` observations, each with at most 3,001 characters of text (one past the worker limit). |
 | `closed_from` | TEXT (JSON) | Status and detail before confirmed issue closure, restored on reopen. |
 | `held_from` | VARCHAR(10) | Status to resume on release. Closed PRs retain their identity until explicit abandonment. |
 | `detail` | TEXT | What is happening or why it waits. |
 | `attempt` | INTEGER | Runs launched so far, revisions included (never reset). |
 | `run_key` | VARCHAR(80) | The current attempt's identity `<id>:<attempt>`, stored before the launch and sent with it (idempotency key; a lost launch is re-sent with it). |
 | `mission_id` | TEXT | The current attempt's Agent Force mission (empty while launching). |
-| `missions` | TEXT (JSON) | Every attempt: `{attempt, run_key, project_id, mission_id, kind (run / revision), status, started_at, finished_at, detail}`. |
-| `commit`, `branch`, `base_sha`, `evidence` | TEXT | What the last verified (or failed) mission reported. |
+| `missions` | TEXT (JSON) | Attempt history: `{attempt, run_key, project_id, mission_id, kind (run / revision), status, started_at, finished_at, detail, authority, events, candidate?}`. Authority is `owner` or the authorizing capability, events are selected feedback hashes, candidate is an unverified SHA. |
+| `commit`, `base_sha`, `evidence` | TEXT | Last verified result. A failed candidate never replaces it. |
+| `branch` | TEXT | Work branch, retained across revisions after publication. |
 | `pr_number` | INTEGER, nullable | Its pull request. |
 | `pr_url` | TEXT | Its link. |
 | `pr_state` | VARCHAR(10) | `draft`, `open`, `merged`, `closed`, `conflict` (empty: none). |
 | `ci` | VARCHAR(10) | `pending`, `passed`, `failed`, `unknown`. |
 | `feedback` | TEXT | The pull request's actionable feedback, or what a queued revision addresses. |
-| `feedback_done` | TEXT (JSON) | Event and revision keys already handled. |
+| `feedback_done` | TEXT (JSON) | Last 512 hashes of event id, head and content selected at automatic revision claim. |
 | `revised_head` | VARCHAR(64) | The pull request head when the last revision was queued. |
 | `head_sha` | VARCHAR(64) | The pull request's head commit at the last check. |
 | `published_sha` | VARCHAR(64) | The commit last published successfully (the run's `commit`); kept across revisions, apart from `head_sha`. |
 | `approved` | BOOLEAN | Approved at the last check. |
-| `intent` | TEXT (JSON) | Unresolved GitHub action (`{op: publish / ready / merge, step, key, repo, base, branch, expected_head, commit, pr_number, at}`), recorded before writing and reconciled after interruption. |
+| `intent` | TEXT (JSON) | Unresolved GitHub action (`{op: publish / ready / merge, step, key, repo, base, branch, expected_head, commit, pr_number, fingerprint, at}`). Step records a possible write; fingerprint identifies the publication title and body. |
 | `checked_at` | DATETIME, nullable | Last check of the pull request (null: needs one before automatic merges and revisions). |
 | `created_at` | DATETIME | Added. |
 | `updated_at` | DATETIME | Last change. |

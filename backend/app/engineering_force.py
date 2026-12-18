@@ -419,6 +419,24 @@ def _lookup(db, key: str) -> str | None:
     return json.loads(row[0]).get("id") if row else None
 
 
+async def lookup_attempt(app: Any, repo_id: str, item_id: str, attempt: int) -> dict:
+    """Read the receipt and mission together, even when launch input is lost or no longer valid."""
+    key = _key({'id': repo_id}, {'id': item_id, 'attempt': attempt})
+
+    def read(db):
+        mid = _lookup(db, key)
+        row = db.execute('SELECT body FROM force_mission WHERE mission_id=?', (mid,)).fetchone() if mid else None
+        if not row:
+            return {'receipt': bool(mid), 'mission_id': ''}
+        eng = json.loads(row[0])['engineering']
+        if eng['key'] != key:
+            raise ApiError(409, 'engineering_replay', 'The recorded launch of this issue attempt does not match it.')
+        return {'receipt': True, 'mission_id': mid, 'project_id': eng['project']}
+
+    h = await asyncio.to_thread(_host, _ctx(app))
+    return await asyncio.to_thread(h.session.read, read)
+
+
 def _task(m: dict[str, Any], tid: str) -> dict[str, Any]:
     t = next((t for t in m["tasks"] if t["id"] == tid), None)
     if t is None:

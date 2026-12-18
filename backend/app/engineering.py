@@ -15,7 +15,7 @@ from .github_hub import require_owner, require_owner_mutating
 
 router = APIRouter(prefix="/engineering")
 
-ACTIONS = ("queue", "hold", "retry", "publish", "refresh", "merge", "revise", "edit", "ready", "abandon")
+ACTIONS = ("queue", "hold", "retry", "publish", "refresh", "merge", "revise", "edit", "ready", "abandon", "release-launch")
 
 
 def _body(body: Any) -> dict[str, Any]:
@@ -92,6 +92,11 @@ def remove_repo(rid: str, auth: tuple[AppContext, str] = Depends(require_owner_m
     return q.delete_repo(auth[0], rid)
 
 
+@router.post('/repos/{rid}/replace-checkout')
+async def replace_checkout(rid: str, body: Any = Body(None), auth: tuple[AppContext, str] = Depends(require_owner_mutating)):
+    return await q.replace_checkout(auth[0], rid, _body(body).get('path'))
+
+
 @router.post("/repos/{rid}/sync")
 async def sync(rid: str, request: Request, auth: tuple[AppContext, str] = Depends(require_owner_mutating)):
     return await q.sync_repo(request.app, rid)
@@ -152,6 +157,8 @@ async def item_action(iid: str, action: str, request: Request, body: Any = Body(
         return await q.merge_item(app, iid)
     if action == "ready":
         return await q.ready_item(app, iid)
+    if action == 'release-launch':
+        return await q.release_launch(app, iid)
     try:
         return (await q.refresh_item(app, iid, abandon=action == "abandon")) or {"ok": True}
     except ApiError:

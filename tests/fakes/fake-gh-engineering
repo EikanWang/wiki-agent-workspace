@@ -65,6 +65,9 @@ def rollup_state(pr):
 
 def graphql(st, v, q):
     op = re.search(r"(?:query|mutation)\s+(\w+)", q)[1]
+    if op == 'EngineeringBranch':
+        sha = head_of(st, v['ref'].removeprefix('refs/heads/'))
+        return {'repository': {'ref': {'target': {'oid': sha}} if sha else None}}
     if op == "EngineeringChecks":
         hits = [p for p in st["prs"] if p.get("checks_for") == v["oid"] and p.get("checks")]
         if not hits:
@@ -200,10 +203,18 @@ def pr(st, args):
             return 0
         p["headRefOid"] = head_of(st, p["headRefName"])
         git = ["git", "--git-dir", st["remote"]]
-        tree = subprocess.check_output([*git, "rev-parse", p["headRefOid"] + "^{tree}"], text=True).strip()
         base = head_of(st, p["baseRefName"])
-        merged = subprocess.check_output([*git, "-c", "user.name=Test", "-c", "user.email=test@example.com",
-                                          "commit-tree", tree, "-p", base, "-m", "Squash"], text=True).strip()
+        if '--rebase' in rest:
+            if subprocess.run([*git, 'merge-base', '--is-ancestor', base, p['headRefOid']]).returncode:
+                return fail('fake gh only supports fast-forward rebases')
+            merged = p['headRefOid']
+        else:
+            result = subprocess.run([*git, 'merge-tree', '--write-tree', base, p['headRefOid']], capture_output=True, text=True)
+            if result.returncode:
+                return fail('Cannot merge these histories')
+            parents = ['-p', base] + (['-p', p['headRefOid']] if '--merge' in rest else [])
+            merged = subprocess.check_output([*git, '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+                                              'commit-tree', result.stdout.strip(), *parents, '-m', 'Merge'], text=True).strip()
         subprocess.run([*git, "update-ref", "refs/heads/" + p["baseRefName"], merged, base], check=True)
         p["state"] = "MERGED"
         if st.pop("lose_merge", False):
