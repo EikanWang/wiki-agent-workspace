@@ -469,12 +469,18 @@ def discussion_thread(name: str, thread_id: str, request: Request, ctx: AppConte
 async def discussion_message(name: str, thread_id: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
                              ctx: AppContext = Depends(require_auth_mutating)):
     """The author's message ({text, mode: discuss | propose, target?, workflow: the working copy, model_choice?:
-    {provider, model, variant}, agent_config?: {provider, model, variant, instructions}}); the agent answers in the background, as a job of the app's agent runner (the
-    answer's `job_id` streams on /jobs/{id}/events until it is no longer pending)."""
+    {provider, model, variant}, agent_config?: {provider, model, variant, instructions}, items?: the inputs that
+    come with the text, in order — [{name, mediaType, text}] documents and [{name, mediaType, data_url}] images
+    (`mixed_inputs.parse_items`), sent to the agent with this turn and its retries; a message may be inputs only);
+    the agent answers in the background, as a job of the app's agent runner (the answer's `job_id` streams on
+    /jobs/{id}/events until it is no longer pending)."""
     h, actor = await _host_actor(ctx, name, request)
     got = await asyncio.to_thread(h.session.read, discussion.check_turn, actor, thread_id, body)
-    choice = await discussion.choose(ctx, got["last"], body.get("model_choice"), "Studio discussion", agent=body.get("agent_config"))
-    got = await asyncio.to_thread(h.session.write, discussion.add_turn, actor, thread_id, body, choice)
+    if "replay" in got:  # (the original's response: nothing chosen, stored or asked again)
+        return got["replay"]
+    choice = await discussion.choose(ctx, got["last"], body.get("model_choice"), "Studio discussion",
+                                     agent=body.get("agent_config"), images=got["images"])
+    got = await asyncio.to_thread(h.session.write, discussion.add_turn, actor, thread_id, body, choice, got["items"])
     if not got.get("replayed"):
         discussion.RUNNING.add(got["answer"])
         _spawn(ctx, discussion.answer(ctx, h.session, actor, got["answer"]))
@@ -489,7 +495,8 @@ async def discussion_retry(name: str, msg_id: str, request: Request, body: dict[
     h, actor = await _host_actor(ctx, name, request)
     got = await asyncio.to_thread(h.session.read, discussion.check_retry, actor, msg_id)
     last = got["last"] and ({**got["last"], "session": None} if body.get("session") == "new" else got["last"])
-    choice = await discussion.choose(ctx, last, body.get("model_choice"), "Studio discussion", agent=body.get("agent_config"))
+    choice = await discussion.choose(ctx, last, body.get("model_choice"), "Studio discussion",
+                                     agent=body.get("agent_config"), images=got["images"])
     got = await asyncio.to_thread(h.session.write, discussion.retry_turn, actor, msg_id, choice)
     discussion.RUNNING.add(got["answer"])
     _spawn(ctx, discussion.answer(ctx, h.session, actor, got["answer"]))
@@ -946,6 +953,11 @@ async def start(ctx: AppContext) -> None:
     checkpoints; then time out waits periodically (each opened store's engine `tick`)."""
     from .impls import hostcli
     hostcli.attach(ctx, asyncio.get_running_loop())  # the live provider calls the host's agent CLIs through it
+    try:
+        if n := await asyncio.to_thread(discussion.clean_inputs, ctx):
+            log.info("studio discussions: image files of %d interrupted turn(s) removed", n)
+    except OSError as exc:  # pragma: no cover
+        log.warning("studio discussions: interrupted turns' image files not removed: %s", exc)
     folder = Path(ctx.settings.state_dir) / "agent-studio"
     for path in sorted(folder.glob("*.sqlite3")) if folder.exists() else []:
         def open_store(path: Path = path) -> tuple[hostmod.Host, set[str]]:

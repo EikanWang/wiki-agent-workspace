@@ -13,8 +13,10 @@ changes any part of it — data, Agents, actions, control flow, Waits, the End �
 - **What the agent gets, and what it may do.** The turn runs in this discussion's own empty scratch folder under
   `<state dir>/workflow-sandbox/discussions/` (Codex and Antigravity in their read-only modes; OpenCode keeps its own
   configured permissions, `hostcli.behaviour`; a permission it asks for is relayed as in any discussion). What Studio
-  sends is the prompt only: the conversation so far (kept in the store, so a follow-up, a reload, a restart or another
-  agent continues it), the working copy, the selection, the project's Agents (names, instructions, ports) and the
+  sends is the prompt with the inputs of the message in their order (`items`: documents in full in the prompt, images
+  as the CLI's image attachments, written for the turn under `<state dir>/workflow-sandbox/discussion-inputs/` and
+  removed after it; kept in the store's `blob` table with the message): the conversation so far (kept in the store, so a follow-up, a
+  reload, a restart or another agent continues it), the working copy, the selection, the project's Agents (names, instructions, ports) and the
   capabilities of the release. What the CLI itself may do beyond answering (its own tools, files outside that folder,
   the network) is that CLI's own behaviour under its configuration on this host: Studio offers it no tool, but does
   not sandbox it.
@@ -40,8 +42,10 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import json
 import logging
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -130,7 +134,8 @@ async def options(ctx: Any) -> dict[str, Any]:
         except Exception as exc:  # noqa: BLE001 - a provider that cannot say is unavailable
             ok, why = False, str(exc)
         out.append({"name": name, "available": ok, "reason": None if ok else (why or f"{name} is unavailable"),
-                    "behaviour": hostcli.behaviour(name), "liveAgents": live_for(ctx, name, None) is not None})
+                    "behaviour": hostcli.behaviour(name), "liveAgents": live_for(ctx, name, None) is not None,
+                    "images": ok and _takes_images(caps)})
     dflt = ctx.providers.default_provider() if ctx.providers is not None else None
     live = hostcli.live_on(ctx)
     return {"providers": out, "default": dflt, "liveRuns": live,
@@ -170,6 +175,120 @@ def _selection(target: Any, targets: Any) -> str | None:
     return "\n".join(dict.fromkeys(targets)) or None
 
 
+def _items(raw: Any) -> list[dict[str, Any]]:
+    """The inputs that come with a message (`items`: [{name, mediaType, text}] documents and [{name, mediaType,
+    data_url}] images, in the author's order), decoded and checked by `mixed_inputs.parse_items` before anything is
+    stored: [{name, mediaType, text}] / [{name, mediaType, data: bytes}]."""
+    if raw is None:
+        return []
+    from .mixed_inputs import parse_items
+
+    return parse_items(raw)
+
+
+def _takes_images(caps: Any) -> bool:
+    """Whether a turn of this agent receives the message's images: OpenCode's server mode sends the prompt text only."""
+    return not (caps.provider == "opencode" and caps.mode == "server")
+
+
+def _store_items(db, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep a message's inputs in the store's content-addressed `blob` table, in the transaction that adds the message
+    (a rolled-back message leaves nothing; removing or resetting the store removes them): their records for its meta."""
+    out = []
+    for it in items:
+        image = "data" in it
+        data = bytes(it["data"]) if image else str(it["text"]).encode("utf-8")
+        name = re.sub(r"[\x00-\x1f\x7f]", " ", str(it["name"])).strip()  # (one line in the prompt and the view)
+        out.append({"name": name, "mediaType": str(it["mediaType"]), "kind": "image" if image else "text",
+                    "digest": service.put_blob(db, data), "size": len(data)})
+    return out
+
+
+def _item_records(row) -> list[dict[str, Any]]:
+    return [i for i in (loads(row["meta"]) or {}).get("items") or [] if isinstance(i, dict)]
+
+
+def _load_items(db, row) -> list[dict[str, Any]]:
+    """The inputs of the author's message `row` with their content, in order. One that is no longer stored (or no
+    longer matches its digest) refuses the turn: an input is never left out silently."""
+    out = []
+    for n, i in enumerate(_item_records(row), 1):
+        b = db.execute("SELECT bytes FROM blob WHERE digest=? AND size=?", (i.get("digest"), i.get("size"))).fetchone()
+        data = bytes(b[0]) if b is not None else None
+        if data is None or hashlib.sha256(data).hexdigest() != i.get("digest"):
+            raise conflict(f"input {n} of this message ({i.get('name')}) is no longer stored: send the message again",
+                           "input_missing", input=n)
+        out.append({**i, "data": data} if i.get("kind") == "image" else {**i, "text": data.decode("utf-8")})
+    return out
+
+
+IMAGE_EXT = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}
+
+
+def _input_file(n: int, item: dict[str, Any]) -> str:
+    """The file name an image input is attached to the turn as: its position, then its own name (made safe)."""
+
+    ext = IMAGE_EXT.get(item["mediaType"]) or Path(item["name"]).suffix.lower()[:8] or ".img"
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(item["name"]).stem).strip("._")[:60] or "image"
+    return f"{n:02d}-{stem}{ext}"
+
+
+def _inputs_dir(ctx: Any, msg_id: str) -> Path:
+    """Where the image inputs of the turn answering `msg_id` are written for the CLI while it runs (removed after)."""
+    return Path(ctx.settings.state_dir) / "workflow-sandbox" / "discussion-inputs" / msg_id
+
+
+def _remove(path: Path, what: str) -> bool | None:
+    """Remove a file or folder of a turn's image files: True when removed, False when it was not there (or went
+    meanwhile), None when some of it could not be removed (logged with what and why; the rest is removed)."""
+    import shutil
+    import sys
+
+    failed: list[tuple[str, BaseException]] = []
+
+    def keep(exc: BaseException, at: Any) -> None:
+        if not isinstance(exc, FileNotFoundError):
+            failed.append((str(at), exc))
+    try:
+        if path.is_dir() and not path.is_symlink():
+            if sys.version_info >= (3, 12):
+                shutil.rmtree(path, onexc=lambda _f, at, exc: keep(exc, at))
+            else:  # pragma: no cover
+                shutil.rmtree(path, onerror=lambda _f, at, info: keep(info[1], at))
+        else:
+            path.unlink()
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        failed.append((str(path), exc))
+    if failed:  # (one warning per removal: the first problems, then how many more)
+        more = f" (and {len(failed) - 3} more)" if len(failed) > 3 else ""
+        log.warning("studio discussions: %s not removed (%s): %s%s", what, path,
+                    "; ".join(f"{at}: {exc.__class__.__name__}: {exc}" for at, exc in failed[:3]), more)
+    if failed or path.exists() or path.is_symlink():
+        return None
+    return True
+
+
+def _materialise(ctx: Any, msg_id: str, images: list[tuple[str, bytes]]) -> list[str]:
+    import os
+
+    d = _inputs_dir(ctx, msg_id)
+    if _remove(d, "an earlier attempt's image files") is None:  # (never mixed with this attempt's)
+        raise RuntimeError("the image files of an earlier attempt of this answer could not be removed: "
+                           "see the server log, then send it again")
+    if not images:
+        return []
+    d.mkdir(parents=True, mode=0o700)
+    out = []
+    for name, data in images:
+        fd = os.open(d / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        out.append(str(d / name))
+    return out
+
+
 def _message_view(row, t=None) -> dict[str, Any]:
     meta = loads(row["meta"]) or {}
     tg = _targets(row["target"])
@@ -177,6 +296,10 @@ def _message_view(row, t=None) -> dict[str, Any]:
            "mode": row["mode"], "text": row["text"], "target": tg[0] if len(tg) == 1 else None, "targets": tg,
            "status": row["status"], "error": row["error"], "meta": meta,
            "proposal": _proposal_view(loads(row["proposal"]), meta, t), "proposalStatus": row["proposal_status"]}
+    if out["role"] == "author" and meta.get("items"):  # (their names and types only: the content stays in the store)
+        out["items"] = [{"name": str(i.get("name") or ""), "mediaType": str(i.get("mediaType") or "")}
+                        for i in meta["items"] if isinstance(i, dict)]
+        out["meta"] = {k: v for k, v in meta.items() if k != "items"}
     if out["status"] == "pending" and row["msg_id"] not in RUNNING:
         out |= {"status": "failed", "error": "the answer was interrupted (the server restarted): send it again"}
     # the fields every discussion of the app shows a message with (DiscussionPanel's MessageView)
@@ -225,13 +348,24 @@ def list_threads(db, actor: str, def_id: str) -> dict[str, Any]:
     service.require_cap(db, actor, d["project_id"], "read")
     from . import access
     access.require_visible(db, actor, d["project_id"], def_id)
+    # (one query: each thread with its first author message's text and inputs)
     rows = db.execute("SELECT t.*, (SELECT count(*) FROM copilot_message m WHERE m.thread_id=t.thread_id) AS n, "
-                      "(SELECT text FROM copilot_message m WHERE m.thread_id=t.thread_id AND m.role='author' "
-                      "ORDER BY seq LIMIT 1) AS first FROM copilot_thread t WHERE def_id=? AND created_by=? "
-                      "ORDER BY updated_seq DESC", (def_id, actor))
+                      "f.text AS first_text, f.meta AS first_meta FROM copilot_thread t "
+                      "LEFT JOIN copilot_message f ON f.msg_id=(SELECT msg_id FROM copilot_message m WHERE "
+                      "m.thread_id=t.thread_id AND m.role='author' ORDER BY seq LIMIT 1) "
+                      "WHERE t.def_id=? AND t.created_by=? ORDER BY t.updated_seq DESC", (def_id, actor))
     return {"workflow": def_id, "threads": [{"thread": r["thread_id"], "title": _title(r["title"]), "provider": r["provider"] or None,
-                                             "model": r["model"] or None, "variant": r["variant"] or None, "messages": r["n"], "first": r["first"] or ""}
+                                             "model": r["model"] or None, "variant": r["variant"] or None, "messages": r["n"],
+                                             "first": _first_words(r["first_text"], r["first_meta"])}
                                             for r in rows]}
+
+
+def _first_words(text: str | None, meta: str | None) -> str:
+    """What a discussion's list shows of its first message: its text, else (a message of inputs only) their names."""
+    if text:
+        return text
+    items = (loads(meta) or {}).get("items") if meta else None
+    return ", ".join(str(i["name"]) for i in items or [] if isinstance(i, dict) and i.get("name"))
 
 
 def create_thread(db, actor: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -269,36 +403,43 @@ def _busy(db, thread_id: str) -> bool:
 
 def check_turn(db, actor: str, thread_id: str, body: dict[str, Any]) -> dict[str, Any]:
     """Validate a message before an agent session is chosen for it: the thread (editable), the text, mode and target(s);
-    the discussion's last choice (the default of `model_choice`)."""
+    the discussion's last choice (the default of `model_choice`). A replay of an earlier message (its requestId):
+    {replay: its original response}."""
     t = _thread(db, actor, thread_id, "edit")
     text, mode = body.get("text"), body.get("mode", "discuss")
     target = body.get("target")
     if mode not in MODES:
         raise bad("mode is discuss or propose", location="mode")
+    items = _items(body.get("items"))
     if not isinstance(text, str) or not text.strip():
-        if mode == "discuss":
+        if mode == "discuss" and not items:
             raise bad("write a message", location="text")
     elif len(text) > TEXT_LIMIT:
         raise bad(f"a message has at most {TEXT_LIMIT} characters", location="text")
     _selection(target, body.get("targets"))
-    _body_of(body.get("workflow"))
+    base = _body_of(body.get("workflow"))
+    replay = _replay(db, actor, thread_id, body, base, items)
+    if replay is not None:
+        return {"replay": replay}
     if _busy(db, thread_id):
         raise conflict("the agent is still answering the last message", "discussion_busy")
     msgs = [_message_view(r, t) for r in db.execute("SELECT * FROM copilot_message WHERE thread_id=? ORDER BY seq",
                                                     (thread_id,))]
-    return {"last": _last_choice(msgs, t)}
+    return {"last": _last_choice(msgs, t), "items": items, "images": any("data" in i for i in items)}
 
 
-def add_turn(db, actor: str, thread_id: str, body: dict[str, Any], choice: dict[str, Any]) -> dict[str, Any]:
+def add_turn(db, actor: str, thread_id: str, body: dict[str, Any], choice: dict[str, Any],
+             items: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """The author's message and the agent's pending answer. `workflow` is the working copy the author looks at (the
     base of a proposal), `target` the selected node path or `data:<id>`, or `targets` several of them selected
     together (none: the whole workflow); `choice` is the agent, model, reasoning level and session that answer
-    (chosen by the route)."""
+    (chosen by the route); `items` the message's inputs as `check_turn` decoded them (none: decoded here)."""
     t = _thread(db, actor, thread_id, "edit")
     text, mode = body.get("text"), body.get("mode", "discuss")
     target = _selection(body.get("target"), body.get("targets"))
     text = text.strip() if isinstance(text, str) else ""
     base = _body_of(body.get("workflow"))
+    items = _items(body.get("items")) if items is None else items
 
     def make():
         if _busy(db, thread_id):
@@ -310,6 +451,8 @@ def add_turn(db, actor: str, thread_id: str, body: dict[str, Any], choice: dict[
         for i, (role, txt, status) in enumerate((("author", text, "done"), (ANSWERER, "", "pending"))):
             mid = "cm_" + service.new_id()[:14]
             meta = {"at": _now_iso(), "choice": pick}
+            if role == "author" and items:
+                meta["items"] = _store_items(db, items)
             if role == ANSWERER:
                 meta |= {"base": base, "session": choice.get("session"), **_agent_meta(choice)}
             db.execute("INSERT INTO copilot_message(msg_id,thread_id,seq,role,mode,text,target,status,meta,created_seq) "
@@ -319,8 +462,39 @@ def add_turn(db, actor: str, thread_id: str, body: dict[str, Any], choice: dict[
         db.execute("UPDATE copilot_thread SET updated_seq=?, provider=?, model=?, variant=? WHERE thread_id=?",
                    (seq, pick["provider"] or "", pick["model"] or "", pick.get("variant") or "", thread_id))
         return {"thread": t["thread_id"], "author": ids[0], "answer": ids[1]}
+    # (the receipt keeps the inputs' digests, not their content)
     return service.receipt(db, actor, "discussion.turn:" + thread_id, body.get("requestId"),
-                           {**service.strip_key(body), "workflow": service.digest_of(base)}, make)
+                           _turn_request(body, base, items), make)
+
+
+def _turn_request(body: dict[str, Any], base: Any, items: list[dict[str, Any]]) -> dict[str, Any]:
+    """What a message's receipt compares a replay with: the request, its working copy and inputs by digest. A
+    message without inputs is compared as before they existed (no `items`), so receipts kept by earlier versions
+    still match their replays."""
+    out = {k: v for k, v in service.strip_key(body).items() if k != "items"} | {"workflow": service.digest_of(base)}
+    if items:
+        out["items"] = [[i["name"], i["mediaType"],
+                         hashlib.sha256(i["data"] if "data" in i else str(i["text"]).encode()).hexdigest()] for i in items]
+    return out
+
+
+def _replay(db, actor: str, thread_id: str, body: dict[str, Any], base: Any,
+            items: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The response of an earlier message of this actor with the same requestId (`replayed`: true; the same request
+    only, another one under that key is `request_conflict`), else None: before the discussion is found busy or an
+    agent is chosen, so that a replay while the original's answer is still pending gets the original response."""
+    key = body.get("requestId")
+    if key is None:
+        return None
+    if not (isinstance(key, str) and service.REQUEST_KEY.fullmatch(key)):
+        raise bad("requestId must be 1-80 safe characters", location="requestId")
+    row = db.execute("SELECT digest,response FROM request_receipt WHERE actor=? AND scope=? AND request_key=?",
+                     (actor, "discussion.turn:" + thread_id, key)).fetchone()
+    if row is None:
+        return None
+    if row["digest"] != service.digest_of(_turn_request(body, base, items)):
+        raise conflict("requestId already used with another request", "request_conflict")
+    return dict(json.loads(row["response"]), replayed=True)
 
 
 def _agent_meta(choice: dict[str, Any]) -> dict[str, Any]:
@@ -348,16 +522,20 @@ def _failed(db, actor: str, msg_id: str):
 def check_retry(db, actor: str, msg_id: str) -> dict[str, Any]:
     """Validate a retry; the default of its `model_choice`: what the failed answer was asked with."""
     row, t = _failed(db, actor, msg_id)
+    q = db.execute("SELECT * FROM copilot_message WHERE thread_id=? AND seq=?", (row["thread_id"], row["seq"] - 1)).fetchone()
+    # (its inputs are sent again: one no longer stored refuses the retry before anything is asked)
+    images = any(i.get("kind") == "image" for i in _load_items(db, q)) if q is not None and q["role"] == "author" else False
     meta = loads(row["meta"]) or {}
     c = meta.get("choice")
     ran = meta.get("agent_config")
     # the instructions it was asked with (its receipt: "" when none applied), for an answer that recorded them
     said = {"instructions": ran.get("instructions") or ""} if isinstance(ran, dict) else {}
     if c and c.get("provider"):
-        return {"last": {**c, "session": meta.get("session"), "action": meta.get("agent_action") or {}, **said}}
+        return {"last": {**c, "session": meta.get("session"), "action": meta.get("agent_action") or {}, **said},
+                "images": images}
     msgs = [_message_view(r) for r in db.execute("SELECT * FROM copilot_message WHERE thread_id=? ORDER BY seq",
                                                  (row["thread_id"],))]
-    return {"last": _last_choice(msgs, t)}
+    return {"last": _last_choice(msgs, t), "images": images}
 
 
 def retry_turn(db, actor: str, msg_id: str, choice: dict[str, Any]) -> dict[str, Any]:
@@ -679,7 +857,9 @@ def _history(db, thread_id: str, before: int) -> list[str]:
     for r in reversed(rows):
         if r["role"] == "author":
             about = ", ".join(_targets(r["target"]))
-            out.append(f"AUTHOR ({r['mode']}{', about ' + about if about else ''}): {_short(r['text'])}")
+            ins = [f"{i.get('name')} ({i.get('mediaType')})" for i in _item_records(r)]
+            out.append(f"AUTHOR ({r['mode']}{', about ' + about if about else ''}): {_short(r['text'])}"
+                       + (f" [with inputs, sent with that message: {', '.join(ins)}]" if ins else ""))
         elif r["status"] == "done":
             p = loads(r["proposal"])
             line = f"ASSISTANT: {_short(r['text'])}"
@@ -755,11 +935,26 @@ def build_prompt(db, actor: str, msg_id: str) -> tuple[str, dict[str, Any]]:
     hist = _history(db, t["thread_id"], q["seq"] if q else ans["seq"])
     if hist:
         parts += ["", "The conversation so far:", *hist]
+    items = _load_items(db, q) if q is not None and q["role"] == "author" else []
     words = q["text"] if q is not None and q["text"] else (
-        "Generate the design from our conversation so far." if ans["mode"] == "propose" else "")
+        "Generate the design from our conversation so far." if ans["mode"] == "propose" else
+        "(no text: see the inputs below)" if items else "")
     parts += ["", "The author's message:", words]
+    images: list[tuple[str, bytes]] = []
+    if items:
+        parts += ["", f"The message comes with {len(items)} input{'s' if len(items) > 1 else ''}, in this order; they are "
+                  "part of what the author asks (a sketch, a screenshot, a document, notes …):"]
+        for n, it in enumerate(items, 1):
+            if it["kind"] == "image":
+                f = _input_file(n, it)
+                images.append((f, it["data"]))
+                parts.append(f"Input {n}: {it['name']} ({it['mediaType']}): the image attached to this turn as the file {f}.")
+            else:
+                tag = f"INPUT {n} {it['digest'][:8]}"  # (a marker the document's own text does not hold)
+                parts += [f"Input {n}: {it['name']} ({it['mediaType']}): a document, in full between <<<{tag} and {tag}>>>:",
+                          f"<<<{tag}", it["text"], f"{tag}>>>"]
     meta = loads(ans["meta"]) or {}
-    return "\n".join(parts), {"thread": dict(t), "base": base, "mode": ans["mode"], "agents": agents,
+    return "\n".join(parts), {"thread": dict(t), "base": base, "mode": ans["mode"], "agents": agents, "images": images,
                               "targets": targets, "choice": {**(meta.get("choice") or {}), "session": meta.get("session")},
                               "agent": {"_agent_feature": FEATURE, "_agent_action": meta.get("agent_action") or {},
                                         **({"_agent_effective": meta["agent_config"]} if isinstance(meta.get("agent_config"), dict) else {})}}
@@ -1301,7 +1496,8 @@ def kept_choice(start: dict[str, Any], action: dict[str, str]) -> dict[str, str]
     return kept | ({} if "variant" in action else {"variant": start.get("variant") or ""})
 
 
-async def choose(ctx: Any, last: dict[str, Any] | None, body: Any, title: str, *, agent: Any = None) -> dict[str, Any]:
+async def choose(ctx: Any, last: dict[str, Any] | None, body: Any, title: str, *, agent: Any = None,
+                 images: bool = False) -> dict[str, Any]:
     """The agent session that answers a message.
 
     `body` is the message's `model_choice` ({provider, model, variant}, the legacy picker) and `agent` its agent_config
@@ -1311,7 +1507,8 @@ async def choose(ctx: Any, last: dict[str, Any] | None, body: Any, title: str, *
     keeps the choice and instructions the failed answer was asked with unless the request replaces them: its saved
     action never overrides an explicit model_choice, and an action that names only a model keeps the original agent.
     The same session while the choice is the same, a new one otherwise (other discussions keep theirs). Refused as in
-    any discussion: an agent the app does not enable or cannot start now, a malformed model.
+    any discussion: an agent the app does not enable or cannot start now, a malformed model; with `images` (the
+    message has image inputs), an agent whose turn would not receive them (`images_unsupported`).
     -> the choice, with `agent` (the configuration the turn runs with) and `action` (the one recorded with it)."""
     from ..agents.base import ProviderError
     from ..errors import ApiError
@@ -1344,25 +1541,46 @@ async def choose(ctx: Any, last: dict[str, Any] | None, body: Any, title: str, *
         except ApiError:
             base = None
     try:
+        # the agent that answers, known before any session is made: a refusal leaves no session behind (none in the
+        # app, none on a remote agent server that makes its sessions at once)
         if names_model:
             # this message's agent / model: what it names replaces the starting point; "" clears (the provider's default)
             start = _starting_point(base, last, _effective(ctx, {}, None))
             target = _effective(ctx, {**kept_choice(start, action), **action}, None)
-            sess = await _exact_session(svc, base, target, title)
+            provider = target.get("provider") or (base.provider if base is not None else None)
         elif pick is not None:
-            sess = await svc.session_for_model(base, pick, title)
+            provider = pick.provider or (base.provider if base is not None else None)
         elif base is not None:
-            sess = base
+            provider = base.provider
         else:
             # a new session for the choice the discussion last ran with (as it ran: a model it left out stays the
             # provider's default), else for a discussion's first answer the agent of the preferences
-            sess = await _exact_session(svc, None, _starting_point(None, last, _effective(ctx, {}, None)), title)
+            target = _starting_point(None, last, _effective(ctx, {}, None))
+            provider = target.get("provider")
+        provider = provider or ctx.providers.default_provider()
+        if provider:
+            caps = await ctx.providers.capabilities(provider)
+            if not caps.available:
+                raise ApiError(503, "PROVIDER_UNAVAILABLE", caps.error or f"{provider} is unavailable",
+                               location="model_choice.provider")
+            if images and not _takes_images(caps):
+                raise ApiError(409, "images_unsupported", f"{provider} in server mode (agents.{provider}.server_url) "
+                               "cannot receive images: choose another agent, or send the message without images",
+                               location="items")
+        if names_model or (pick is None and base is None):
+            sess = await _exact_session(svc, base, target, title)
+        elif pick is not None:
+            sess = await svc.session_for_model(base, pick, title)
+        else:
+            sess = base
         caps = await ctx.providers.capabilities(sess.provider)
     except ProviderError as exc:
         raise ApiError(409, "provider_unavailable", exc.message, location="model_choice.provider") from None
     if not caps.available:
         raise ApiError(503, "PROVIDER_UNAVAILABLE", caps.error or f"{sess.provider} is unavailable",
                        location="model_choice.provider")
+    if images and not _takes_images(caps):  # (the session's own agent: the same as checked above)
+        raise ApiError(409, "images_unsupported", f"{sess.provider} cannot receive images", location="items")
     if sess is not base:
         with ctx.db.write() as s:
             row = s.get(AgentSession, sess.id)
@@ -1383,7 +1601,7 @@ def _scratch(ctx: Any, thread_id: str) -> Path:
 
 
 async def _ask(ctx: Any, session: Any, msg_id: str, sid: str, prompt: str, cwd: Path,
-               agent: dict[str, Any] | None = None) -> tuple[str, dict[str, Any]]:
+               agent: dict[str, Any] | None = None, images: list[str] | None = None) -> tuple[str, dict[str, Any]]:
     """One turn of the discussion's session, as an ordinary job of the app's agent runner (streamed on
     /jobs/{id}/events, cancelled with /jobs/{id}/cancel, its permission requests relayed): its answer and who answered."""
     from ..models import Job, JobEvent
@@ -1403,7 +1621,8 @@ async def _ask(ctx: Any, session: Any, msg_id: str, sid: str, prompt: str, cwd: 
             done.set_result(res)
 
     jid = ctx.jobs.enqueue_turn(session_id=sid, thread_id=None, prompt=prompt, agent_message_id=None, kind="turn",
-                                context={"_cwd": str(cwd), "_read_only": True, "_skill_list": [], **(agent or {})},
+                                context={"_cwd": str(cwd), "_read_only": True, "_skill_list": [], **(agent or {}),
+                                         **({"attachments": list(images)} if images else {})},
                                 on_complete=on_complete)
     await asyncio.to_thread(session.write, _note, msg_id, {"job": jid})
     try:
@@ -1436,18 +1655,46 @@ def _strs(x: Any, n: int = 10) -> list[str]:
     return [str(i)[:1000] for i in x[:n]] if isinstance(x, list) else []
 
 
+def _drop_inputs(ctx: Any, msg_id: str) -> None:
+    _remove(_inputs_dir(ctx, msg_id), "a turn's image files")  # (already removed: nothing to do; a failure is logged)
+
+
+def clean_inputs(ctx: Any) -> int:
+    """At app start: remove the image files of turns no longer running (a turn the server stopped in the middle
+    leaves them behind; its answer reads as interrupted). An entry that cannot be removed is logged and left.
+    -> how many entries were removed."""
+    d = Path(ctx.settings.state_dir) / "workflow-sandbox" / "discussion-inputs"
+    try:
+        entries = list(d.iterdir()) if d.is_dir() else []
+    except OSError as exc:
+        log.warning("studio discussions: cannot list %s: %s", d, exc)
+        return 0
+    gone = 0
+    for x in entries:
+        if x.name not in RUNNING and _remove(x, "an interrupted turn's image files"):
+            gone += 1
+    return gone
+
+
+async def _close(ctx: Any, session: Any, msg_id: str, *result: Any) -> None:
+    """Record the answer's result, its turn's image files removed first (the answer done means they are gone)."""
+    await asyncio.to_thread(_drop_inputs, ctx, msg_id)
+    await asyncio.to_thread(session.write, _finish, msg_id, *result)
+
+
 async def answer(ctx: Any, session: Any, actor: str, msg_id: str) -> None:
     """Answer the pending message `msg_id` (in the background): the agent's reply, a proposal realised and checked."""
     RUNNING.add(msg_id)
     try:
         await _answer(ctx, session, actor, msg_id)
     except Cancelled:
-        await asyncio.to_thread(session.write, _finish, msg_id, "failed", "", "cancelled", None, {"errorCode": "CANCELLED"})
+        await _close(ctx, session, msg_id, "failed", "", "cancelled", None, {"errorCode": "CANCELLED"})
     except Exception as exc:  # noqa: BLE001 - every failure is the message's own result
         log.warning("discussion turn failed: %r", exc)
         msg = getattr(exc, "message", None) or str(exc) or type(exc).__name__
-        await asyncio.to_thread(session.write, _finish, msg_id, "failed", "", msg[:2000], None, {"errorCode": "FAILED"})
+        await _close(ctx, session, msg_id, "failed", "", msg[:2000], None, {"errorCode": "FAILED"})
     finally:
+        _drop_inputs(ctx, msg_id)  # (also when recording the result failed)
         RUNNING.discard(msg_id)
 
 
@@ -1456,11 +1703,12 @@ async def _answer(ctx: Any, session: Any, actor: str, msg_id: str) -> None:
     t, choice = info["thread"], info["choice"]
     if not choice.get("session"):
         raise RuntimeError("no agent session was chosen for this message: send it again")
+    attached = await asyncio.to_thread(_materialise, ctx, msg_id, info["images"])  # (removed before the result is recorded)
     cwd = _scratch(ctx, t["thread_id"])
     attempts: list[dict[str, Any]] = []
     ask = prompt
     for attempt in range(REPAIRS + 2):
-        text, seen = await _ask(ctx, session, msg_id, choice["session"], ask, cwd, info.get("agent"))
+        text, seen = await _ask(ctx, session, msg_id, choice["session"], ask, cwd, info.get("agent"), attached)
         got = _parse(text)
         attempts.append({"at": _now_iso(), "job": seen.get("job"),
                          "observed": {k: seen.get(k) for k in ("provider", "model", "variant", "reported")}})
@@ -1476,7 +1724,7 @@ async def _answer(ctx: Any, session: Any, actor: str, msg_id: str) -> None:
         meta = {"questions": _strs(got.get("questions"), 5), "ready": bool(got.get("ready")),
                 "assumptions": _strs(got.get("assumptions")), "attempts": attempts}
         if info["mode"] == "discuss" or "design" not in got:
-            await asyncio.to_thread(session.write, _finish, msg_id, "done", reply or "(no answer)", None, None, meta)
+            await _close(ctx, session, msg_id, "done", reply or "(no answer)", None, None, meta)
             return
         design = got["design"]
         live = live_for(ctx, choice.get("provider"), choice.get("model"))
@@ -1501,7 +1749,7 @@ async def _answer(ctx: Any, session: Any, actor: str, msg_id: str) -> None:
             # no preview could be made (an Agent of the design is not valid, the design is not one object …): the
             # problems and the design are kept, so the author sees them and can ask for a repair
             meta |= {"diagnostics": errs, "design": design if isinstance(design, dict) else None, "unrealised": True}
-            await asyncio.to_thread(session.write, _finish, msg_id, "done",
+            await _close(ctx, session, msg_id, "done",
                                     reply or "Here is the design.", None, None, meta)
             return
         proposal = {"design": design, "base": info["base"], "baseDigest": service.digest_of(info["base"]),
@@ -1512,7 +1760,7 @@ async def _answer(ctx: Any, session: Any, actor: str, msg_id: str) -> None:
                     "users": res["users"], "valid": not errs, "live": live,
                     "target": info["targets"][0] if len(info["targets"]) == 1 else None, "targets": info["targets"],
                     "agent": {"provider": choice.get("provider"), "model": choice.get("model") or ""}}
-        await asyncio.to_thread(session.write, _finish, msg_id, "done", reply or "Here is the design.", None, proposal, meta)
+        await _close(ctx, session, msg_id, "done", reply or "Here is the design.", None, proposal, meta)
         return
 
 
