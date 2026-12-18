@@ -53,14 +53,22 @@ test("Local files: an HTML file opens rendered in a sandbox, its Source stays ed
       cookie: "blocked", storage: "blocked", parent: "blocked", popup: "blocked", fetch: "blocked",
     });
 
-    // a link above the page's folder and a forged absolute path are not offered; a web link is shown for the user to open
-    await inside.locator("#up").click();
-    await inside.locator("#deep").click();
-    await inside.locator("#forge").click();
+    // a link above the page's folder and a forged absolute path are not offered, each on its own; a web link is shown
+    // for the user to open. The page's messages are handled in order, so the web link's bar showing up after a rejected
+    // link means that link's message was handled too (a later rejection could otherwise hide an earlier offer).
+    const webBar = page.getByTestId("html-answer-link");
+    for (const rejected of ["#up", "#deep", "#forge"]) {
+      await expect(webBar).toHaveCount(0);
+      await expect(page.getByTestId("html-file-link")).toHaveCount(0);
+      await inside.locator(rejected).click();
+      await inside.locator("#web").click();
+      await expect(webBar).toContainText("https://example.com/docs");
+      await expect(page.getByTestId("html-file-link"), `${rejected} is not offered`).toHaveCount(0);
+      await expect(page.getByTestId("local-tab")).toHaveCount(1);
+      await webBar.getByRole("button", { name: "Dismiss the link" }).click();
+    }
     await inside.locator("#web").click();
-    await expect(page.getByTestId("html-answer-link")).toContainText("https://example.com/docs");
-    await expect(page.getByTestId("html-file-link")).toHaveCount(0);
-    await expect(page.getByTestId("local-tab")).toHaveCount(1);
+    await expect(webBar).toContainText("https://example.com/docs");
     // a relative link next to the page: offered, opened only when the user clicks it
     await inside.locator("#rel").click();
     const other = path.join(dir, "sub", "other.htm");
