@@ -1,11 +1,55 @@
 /** Agent preferences (Account → Agent preferences…): the global layer is the default agent and model, features and
  * projects override single fields, a model is saved with the agent it is for, a team keeps each agent's own agent
  * unless one is applied to all of them, and everything survives a reload. */
-import { expect, test, Page } from "@playwright/test";
+import { expect, test as base, Page } from "@playwright/test";
 import * as cp from "child_process";
+import { randomUUID } from "crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+
+const E2E_PORT = new URL(process.env.WAW_E2E_URL || "http://127.0.0.1:8799").port || "80";
+
+/** `guide()` opens a document of this test alone (other tests on the server discuss the shared guide, whose last
+ * open discussion is restored when it is opened): it has no discussion, so its ask box is shown and stays. Its app
+ * history (discussions, jobs, reading state) is deleted afterwards, then the file. */
+const test = base.extend<{ guide: () => Promise<string> }>({
+  guide: async ({ page }, use) => {
+    const ws = fs.readFileSync(`/tmp/waw-e2e-workspace-${E2E_PORT}`, "utf-8").trim();
+    const name = `prefs-${randomUUID().slice(0, 8)}`;
+    const rel = `docs/${name}.md`;
+    const file = path.join(ws, rel);
+    let docId: string | null = null;
+    try {
+      await use(async () => {
+        expect(docId, "guide() opens one document per test").toBeNull();
+        fs.writeFileSync(file, `# Guide ${name}\n\nAgent preferences are asked about here.\n`);
+        await page.getByTestId("tree-refresh").click();
+        const item = page.getByTestId(`tree-file-${rel}`);
+        if (!(await page.getByTestId("tree-file-docs/guide.md").isVisible())) await page.locator(".tree-row.dir", { hasText: "docs" }).locator(".chev").click();
+        await expect(item).toBeVisible();
+        const opened = page.waitForResponse((r) => r.request().method() === "GET" && new URL(r.url()).pathname.endsWith("/documents/open") && new URL(r.url()).searchParams.get("path") === rel);
+        await item.click();
+        const res = await opened;
+        expect(res.ok()).toBe(true);
+        docId = (await res.json()).document_id as string;
+        expect(docId).toBeTruthy();
+        await expect(page.getByTestId("markdown-body").locator("h1")).toHaveText(`Guide ${name}`);
+        const panel = page.getByTestId("discussion-panel");
+        await expect(panel.getByTestId("thread-back")).toHaveCount(0);
+        await expect(panel.getByTestId("thread-item")).toHaveCount(0);
+        await expect(panel.getByTestId("ask-document")).toBeVisible();
+        return name;
+      });
+      if (docId) {
+        const del = await call(page, "DELETE", `/documents/${docId}/history`);
+        expect(del.status, JSON.stringify(del.body)).toBe(200);
+      }
+    } finally {
+      fs.rmSync(file, { force: true });
+    }
+  },
+});
 
 const TOKEN = "test-access-token-0123456789abcdef";
 const FEATURES = ["review", "diff", "discussion"];
@@ -356,30 +400,24 @@ test("Agent preferences: a project's preferences stay in their workspace", async
   }
 });
 
-async function openGuide(page: Page) {
-  const dir = page.locator(".tree-row.dir", { hasText: "docs" });
-  if ((await page.getByTestId("tree-file-docs/guide.md").count()) === 0) await dir.locator(".chev").click();
-  await page.getByTestId("tree-file-docs/guide.md").click();
-  await expect(page.getByTestId("markdown-body").locator("h1")).toContainText("Guide");
-}
-
-/** A discussion of the guide with an answer: its reply composer's picker is for the thread's last session. */
-async function replyPicker(page: Page) {
-  await openGuide(page);
+/** A discussion of this test's document with an answer: its reply composer's picker is for the thread's last session. */
+async function replyPicker(page: Page, guide: () => Promise<string>) {
+  const name = await guide();
   if ((await page.getByTestId("mode-individual").getAttribute("aria-selected")) !== "true") await page.getByTestId("mode-individual").click();
-  const back = page.getByTestId("thread-back");
-  if (await back.isVisible()) await back.click();
-  await page.getByTestId("ask-document-input").fill("Preferences of this session?");
+  const question = `Preferences of this session? (${name})`;
+  await page.getByTestId("ask-document-input").fill(question);
   await page.getByTestId("ask-document-send").click();
+  await expect(page.getByTestId("thread-back")).toBeVisible();
+  await expect(page.getByTestId("message-user").first()).toContainText(question);
   await expect(page.getByTestId("message-agent").last()).toHaveAttribute("data-status", "completed", { timeout: 30000 });
-  if (!(await page.getByTestId("reply-input").isVisible())) await page.getByTestId("thread-item").filter({ hasText: "Preferences of this session?" }).first().click();
+  await expect(page.getByTestId("reply-input")).toBeVisible();
   const row = page.locator(".composer-row", { has: page.getByTestId("reply-session") });
   await expect(row.getByTestId("agent-picker-button")).toBeVisible();
   return { row };
 }
 
-test("Agent preferences: the picker edits and resets the session's own layer; a slow save locks it", async ({ page }) => {
-  const { row } = await replyPicker(page);
+test("Agent preferences: the picker edits and resets the session's own layer; a slow save locks it", async ({ page, guide }) => {
+  const { row } = await replyPicker(page, guide);
   await row.getByTestId("agent-picker-button").click();
   const pop = page.getByTestId("agent-picker-popover");
   const sess = pop.getByTestId("agent-picker-session");
@@ -427,8 +465,8 @@ test("Agent preferences: the picker edits and resets the session's own layer; a 
   expect((await call(page, "GET", q)).body.layers.session).toEqual({});
 });
 
-test("Agent preferences: a save that finishes after the picker moved to another session is not shown there", async ({ page }) => {
-  const { row } = await replyPicker(page);
+test("Agent preferences: a save that finishes after the picker moved to another session is not shown there", async ({ page, guide }) => {
+  const { row } = await replyPicker(page, guide);
   await row.getByTestId("agent-picker-button").click();
   const pop = page.getByTestId("agent-picker-popover");
   await pop.getByTestId("agent-picker-session").getByTestId("agent-picker-session-edit").click();
@@ -490,17 +528,14 @@ test("Agent preferences: a model list that cannot be read offers a typed id and 
   await expect.poll(async () => (await prefs(page, "review")).layers.project).toEqual({ provider: "codex", model: "m-a" });
 });
 
-test("Agent preferences: a save without a project answers the next read of the workspace's project", async ({ page }) => {
+test("Agent preferences: a save without a project answers the next read of the workspace's project", async ({ page, guide }) => {
   const project = ((await call(page, "GET", "/workspaces")).body.workspaces as { id: string; primary: boolean }[]).find((w) => w.primary)!.id;
   const gets: URLSearchParams[] = [];
   page.on("request", (r) => {
     const u = new URL(r.url());
     if (r.method() === "GET" && u.pathname.endsWith("/agent-preferences")) gets.push(u.searchParams);
   });
-  await openGuide(page);
-  if ((await page.getByTestId("mode-individual").getAttribute("aria-selected")) !== "true") await page.getByTestId("mode-individual").click();
-  const back = page.getByTestId("thread-back");
-  if (await back.isVisible()) await back.click();
+  await guide();
   // the ask box's picker is given no project: it reads (and saves) the workspace's one
   const ask = page.getByTestId("ask-document");
   await ask.getByTestId("agent-picker-button").click();
@@ -570,8 +605,8 @@ async function quotedAsk(page: Page, question: string, pick?: (box: import("@pla
 }
 
 for (const mode of ["individual", "flat"] as const) {
-  test(`Agent preferences: a quoted follow-up (${mode}) runs with the agent chosen for it, once`, async ({ page }) => {
-    await replyPicker(page);
+  test(`Agent preferences: a quoted follow-up (${mode}) runs with the agent chosen for it, once`, async ({ page, guide }) => {
+    await replyPicker(page, guide);
     if (mode === "flat") await page.getByTestId("mode-flat").click();
     const first = await quotedAsk(page, "Quoted with codex", async (box) => {
       await box.getByTestId("agent-picker-button").click();
@@ -588,7 +623,7 @@ for (const mode of ["individual", "flat"] as const) {
   });
 }
 
-test("Agent preferences: a receipt shows the team run's snapshot, never today's team", async ({ page }) => {
+test("Agent preferences: a receipt shows the team run's snapshot, never today's team", async ({ page, guide }) => {
   const sysReads = { n: 0 };
   page.on("request", (r) => { if (r.method() === "GET" && /\/agent-systems(\?|$)/.test(new URL(r.url()).pathname + new URL(r.url()).search)) sysReads.n++; });
   await page.route("**/api/v1/documents/*/threads*", async (route) => {
@@ -608,7 +643,7 @@ test("Agent preferences: a receipt shows the team run's snapshot, never today's 
     }
     await route.fulfill({ response: res, json: body });
   });
-  await replyPicker(page);
+  await replyPicker(page, guide);
   const receipt = page.getByTestId("msg-agent-config").last().getByTestId("agent-receipt");
   await expect(receipt).toHaveAttribute("data-snapshot", "1");
   await expect(receipt.getByTestId("agent-receipt-system")).toContainText("Editors as they ran");
