@@ -171,6 +171,10 @@ backend/app/
                    error / stalled / idle), discovery by folder, send (provider CLI on the session), open in
                    terminal, star / label / delete; kv monitor_folders / monitor_sessions / monitor_auto /
                    monitor_labels / monitor_starred; /monitor/…
+  monitor_items.py  POST /monitor/session/{provider}/{sid}/send accepts text, ordered items or both. Each item is
+                   {name, mediaType, text} or {name, mediaType, data_url}, validated by studio.mixed_inputs.
+                   The monitor lists items in order and transfers pictures and oversized documents as files to the
+                   session host. MESSAGE_TOO_LONG means the text still exceeds the CLI argument budget.
   monitor_context.py  Agents dashboard: cached local transcript summaries, catch-up since the last visit and UTC
                    daily activity; per-session organization, notes and visit cursors in monitor_meta / monitor_notes /
                    monitor_seen (kv). The monitor uses the same summaries for local and remote sessions.
