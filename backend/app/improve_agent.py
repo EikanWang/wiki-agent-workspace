@@ -2,7 +2,9 @@
 
 Every turn is one fresh session of the target's chosen agent CLI (`studio.planner._ask`: the Project Agent's provider
 execution — a scratch folder and nothing but the prompt). The agent only answers; it never runs, saves or applies
-anything. Three kinds of turn:
+anything. Which agent (`choice`): the Agent Studio preferences, then the target's own settings, then the action's
+`agent`; it is frozen on a message when it is sent and on a session when it is created (its judged results record
+it), and its instructions are a section of every prompt. Never a team. Three kinds of turn:
 
 - discussion (`discuss` / `find-gaps`): `{"reply", "gaps", "suggestedCases"}` (plain text is accepted as the reply);
 - improve (an iteration of a session): `{"reply", "gaps", "summary", "rationale", "definition"}` or `"changes"`
@@ -57,10 +59,151 @@ def availability(ctx: Any) -> dict[str, Any]:
     return {"available": a["available"], "reason": a["reason"], "providers": list(a["providers"])}
 
 
-def choice(ctx: Any, stored: dict[str, Any]) -> dict[str, str]:
+PREFS_FEATURE = "studio"  # the agent preferences of Agent Studio (with the Project Agent's project key)
+FIELDS = ("provider", "model", "variant", "instructions")
+
+
+def _bad_config(location: str):
+    return ev.bad(f"{location}: an agent configuration {{provider, model, variant, instructions}}", location=location)
+
+
+def config_of(raw: Any, location: str = "agent") -> dict[str, str]:
+    """A request's agent configuration (one agent CLI: a team is refused), checked: the fields it sets ("" clears)."""
+    from . import agent_prefs
+    from .sessions import clean_model
+
+    if not isinstance(raw, dict):
+        raise _bad_config(location)
+    if raw.get("system_id") not in (None, ""):
+        raise ev.bad("Validate & Improve asks one agent CLI: an agent system (team) cannot answer here",
+                     "agent_system_not_here", f"{location}.system_id")
+    try:
+        cfg = agent_prefs.config_dict(agent_prefs.AgentConfig.model_validate(
+            {k: v for k, v in raw.items() if k != "system_id"}))
+    except ValueError:
+        raise _bad_config(location) from None
+    if (cfg.get("model") or cfg.get("variant")) and not cfg.get("provider") and "provider" in cfg:
+        raise ev.bad("a model or reasoning level needs the provider it is for (the provider was cleared)",
+                     "model_needs_provider", f"{location}.provider")
+    try:
+        model, variant = clean_model(cfg.get("model"), cfg.get("variant"))
+    except Exception:  # noqa: BLE001 - an id that cannot be a CLI argument
+        raise ev.bad("invalid model id or reasoning level", "invalid_model", f"{location}.model") from None
+    for k, v in (("model", model), ("variant", variant)):
+        if k in cfg:
+            cfg[k] = v or ""
+    return {k: v for k, v in cfg.items() if k in FIELDS}
+
+
+def action_of(body: Any) -> dict[str, str] | None:
+    """The `agent` choice of one action (None: none, the target's settings apply; so is a choice that sets nothing,
+    such as `{}` or only null fields)."""
+    raw = body.get("agent") if isinstance(body, dict) else None
+    return (config_of(raw) or None) if raw is not None else None
+
+
+def saved(stored: dict[str, Any] | None) -> dict[str, str]:
+    """The target's own settings as saved: an explicit agent CLI (all three; provider "" is the configured default
+    agent with its own default model) and/or its instructions ({}: the preferences)."""
+    stored = stored if isinstance(stored, dict) else {}
+    out: dict[str, str] = {}
+    if isinstance(stored.get("provider"), str):
+        out = {k: stored.get(k) if isinstance(stored.get(k), str) else "" for k in ("provider", "model", "variant")}
+    if isinstance(stored.get("instructions"), str):
+        out["instructions"] = stored["instructions"]
+    return out
+
+
+def unavailable_provider(provider: str, providers: list[str], location: str):
+    from .errors import ApiError
+
+    return ApiError(400, "provider_unavailable", f"the agent CLI {provider!r} is not enabled on this host",
+                    {"providers": providers}, location=location)
+
+
+def configured_provider(ctx: Any, providers: list[str] | None = None) -> str:
+    """The agent CLI a cleared provider ("") stands for: the configured default agent CLI (`agent_prefs`'s
+    `default_provider`, when it is configured and this host enables it), else the host's first enabled one."""
+    providers = availability(ctx)["providers"] if providers is None else providers
+    configured = getattr(getattr(ctx, "settings", None), "default_provider", None)
+    adapters = getattr(getattr(ctx, "providers", None), "adapters", None) or {}
+    if configured and configured in adapters and configured in providers:
+        return configured
+    return providers[0] if providers else ""
+
+
+def choice(ctx: Any, stored: dict[str, Any] | None, action: dict[str, str] | None = None,
+           project: str | None = None) -> dict[str, str]:
+    """The effective agent of a turn, {provider, model, variant, instructions}: the agent preferences of Agent Studio
+    (global → feature `studio` → its project, the Project Agent's), then the target's explicit agent CLI (all three:
+    an empty model is the provider's default) and instructions, then the action's own choice (`action`, checked:
+    `config_of`). A model and reasoning level belong to the provider they were chosen with: another provider drops
+    them, another model the reasoning level. A preferred CLI this host does not enable gives way to the first one it
+    does, and so does a target's saved CLI (its saved instructions still apply; the saved settings are kept as they
+    are); an action's CLI must be enabled. A cleared provider ("", saved or asked) is the configured default agent CLI
+    (`configured_provider`) with its default model and level."""
+    from . import agent_prefs
+
     a = availability(ctx)
-    prov = stored.get("provider") or (a["providers"][0] if a["providers"] else "")
-    return {"provider": prov, "model": stored.get("model") or "", "variant": stored.get("variant") or ""}
+    providers = a["providers"]
+    try:
+        prefs = agent_prefs.resolve(ctx, PREFS_FEATURE, project=project)
+    except Exception as exc:  # noqa: BLE001 - unreadable preferences: the host's first CLI
+        log_prefs(exc)
+        prefs = {}
+    eff = {k: prefs.get(k) or "" for k in FIELDS}
+    if eff["provider"] not in providers:
+        eff.update(provider=providers[0] if providers else "", model="", variant="")
+    own = saved(stored)
+    if "provider" in own:
+        if not own["provider"]:
+            eff.update(provider=configured_provider(ctx, providers), model="", variant="")
+        elif own["provider"] in providers:
+            eff.update({k: own[k] for k in ("provider", "model", "variant")})
+        # (a saved CLI the host no longer enables: the inherited one answers, with its own model)
+    if "instructions" in own:
+        eff["instructions"] = own["instructions"]
+    act = action or {}
+    if "provider" in act:
+        if not act["provider"]:
+            eff.update(provider=configured_provider(ctx, providers), model="", variant="")
+        else:
+            if act["provider"] not in providers:
+                raise unavailable_provider(act["provider"], providers, "agent.provider")
+            if act["provider"] != eff["provider"]:
+                eff.update(model="", variant="")
+            eff["provider"] = act["provider"]
+    if "model" in act:
+        if act["model"] != eff["model"] and "variant" not in act:
+            eff["variant"] = ""
+        eff["model"] = act["model"]
+    if "variant" in act:
+        eff["variant"] = act["variant"]
+    if "instructions" in act:
+        eff["instructions"] = act["instructions"]
+    return eff
+
+
+def frozen(pick: Any) -> dict[str, str] | None:
+    """A recorded agent (of a session, a message or a result) with every field ("" for one recorded before)."""
+    if not isinstance(pick, dict) or not isinstance(pick.get("provider"), str):
+        return None
+    return {k: pick.get(k) if isinstance(pick.get(k), str) else "" for k in FIELDS}
+
+
+def log_prefs(exc: Exception) -> None:
+    import logging
+
+    logging.getLogger("waw.improve").warning("agent preferences could not be read: %r", exc)
+
+
+def instructions_text(pick: dict[str, Any] | None) -> str:
+    """The person's standing instructions as a prompt section ("" for none); never clipped with the material."""
+    from .studio import planner
+
+    text = (pick or {}).get("instructions") or ""
+    part = planner.instructions_part(text, "INSTRUCTIONS FROM THE USER'S AGENT PREFERENCES") if text else ""
+    return part + "\n\n" if part else ""
 
 
 async def ask(ctx: Any, pick: dict[str, str], prompt: str) -> str:
@@ -197,13 +340,14 @@ DISCUSS_FORMAT = ('Answer with one JSON object: {"reply": "<markdown answer>", "
                   'no-errors, judge {text}, max-usage {metric: calls|tokens|seconds, limit}.')
 
 
-def discussion_prompt(target, snap, cases, results, sessions, messages, text: str, mode: str) -> str:
+def discussion_prompt(target, snap, cases, results, sessions, messages, text: str, mode: str,
+                      pick: dict[str, Any] | None = None) -> str:
     task = ("Discuss the workflow with the user. Ground the answer in the real cases and their results."
             if mode == "discuss" else
             "Find the gaps: where does the workflow fail its cases or miss situations the cases do not cover yet? "
             "List each gap with the cases that show it, and suggest new cases (input and criteria) that would expose "
             "the uncovered ones.")
-    head = f"VALIDATE & IMPROVE — MODE: {mode}\n\n{SAFETY}\n\n{_target_line(target, snap)}\n\n"
+    head = f"VALIDATE & IMPROVE — MODE: {mode}\n\n{SAFETY}\n\n{instructions_text(pick)}{_target_line(target, snap)}\n\n"
     tail = f"\n\nTASK: {task}\n{DISCUSS_FORMAT}\n\nUSER MESSAGE:\n{text}"
     labels = ("DEFINITION (JSON):\n", "\n\nCASES AND LATEST RESULTS ON THIS VERSION:\n", "\n\nRECENT SESSIONS:\n",
               "\n\nCONVERSATION SO FAR:\n")
@@ -262,13 +406,13 @@ IMPROVE_FORMAT = ('Answer with one JSON object: {"reply": "<short markdown analy
 
 
 def improve_prompt(target, snap, definition, cases, results, sessions, iteration: int, guidance: str,
-                   goal: str, tried: list[str]) -> str:
+                   goal: str, tried: list[str], pick: dict[str, Any] | None = None) -> str:
     """The improve turn. The rules, the user's goal and guidance, the task and the answer format are always whole;
     the definition (served first), the cases, earlier iterations and sessions share the rest of the budget, which
     keeps room for a repair turn."""
     failing = [c for c in training(cases) if (results.get(c["id"]) or {}).get("verdict") != "pass"]
     tried_text = "\n".join(f"- iteration {i + 1}: {t}" for i, t in enumerate(tried)) or "(none)"
-    head = (f"VALIDATE & IMPROVE — MODE: improve (iteration {iteration})\n\n{SAFETY}\n\n"
+    head = (f"VALIDATE & IMPROVE — MODE: improve (iteration {iteration})\n\n{SAFETY}\n\n{instructions_text(pick)}"
             + (f"GOAL FROM THE USER:\n{goal}\n\n" if goal else "")
             + (f"GUIDANCE FROM THE USER FOR THIS ITERATION:\n{guidance}\n\n" if guidance else "")
             + f"{_target_line(target, snap)}\n\n")
@@ -306,8 +450,9 @@ def read_improve(text: str, definition: Any, case_ids: set[str]) -> dict[str, An
 
 
 # ====================================================================== judge
-def judge_prompt(case: dict[str, Any], crits: list[dict[str, Any]], res: dict[str, Any]) -> str:
-    head = (f"VALIDATE & IMPROVE — MODE: judge\n\n{SAFETY}\n\nYou judge one recorded run against criteria. Judge "
+def judge_prompt(case: dict[str, Any], crits: list[dict[str, Any]], res: dict[str, Any],
+                 pick: dict[str, Any] | None = None) -> str:
+    head = (f"VALIDATE & IMPROVE — MODE: judge\n\n{SAFETY}\n\n{instructions_text(pick)}You judge one recorded run against criteria. Judge "
             f"only from the recorded output below; if it does not let you decide, answer \"unknown\".\n\n"
             f"CASE: {case['title']}\n")
     tail = ("\n\nCRITERIA:\n" + "\n".join(f"- {c['id']}: {c['text']}" for c in crits)

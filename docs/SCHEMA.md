@@ -1018,8 +1018,8 @@ Improve (`backend/app/improve*.py`). The target itself lives where it always doe
 | `store` | TEXT, nullable | The Agent Studio store (Studio targets). |
 | `project` | TEXT, nullable | The Agent Studio project (Studio targets). |
 | `title` | TEXT | The target's title when last seen. |
-| `agent_json` | TEXT (JSON) | The agent CLI chosen for this target: `{provider, model, variant}` (empty = the first enabled one). |
-| `schedule_json` | TEXT (JSON), nullable | The local owner's schedule: `enabled`, `everyHours`, `mode` (`evaluate`, `discuss`, `autopilot`), `maxIterations`, `nextAt`, `lastAt`, `lastSessionId`, `lastKey` (version digest and cases hash of the last scheduled run, to skip when nothing changed), `lastSkip`. Null = no schedule. |
+| `agent_json` | TEXT (JSON) | Settings saved on this target: `provider`, `model`, `variant`, `instructions`. An empty object inherits Agent Studio preferences. |
+| `schedule_json` | TEXT (JSON), nullable | The local owner's schedule: `enabled`, `everyHours`, `mode` (`evaluate`, `discuss`, `autopilot`), `maxIterations`, `project` (workspace for agent preferences), `nextAt`, `lastAt`, `lastSessionId`, `lastKey` (identifies the version, cases and agent settings of the last scheduled run, to skip when nothing changed), `lastSkip`. Null = no schedule. |
 | `created` | FLOAT | Opened (unix seconds). |
 | `updated` | FLOAT | Last change (unix seconds). |
 
@@ -1035,7 +1035,7 @@ Improve (`backend/app/improve*.py`). The target itself lives where it always doe
 | `status` | VARCHAR(8) | `pending` (the agent is answering), `done` or `failed`. |
 | `text` | TEXT | The message (markdown). |
 | `error` | TEXT, nullable | Why an agent reply failed. |
-| `data_json` | TEXT (JSON) | `gaps`, `suggestedCases`, `agent` (the CLI that answered) and `ask` (the question, for a retry). Never holdout material. |
+| `data_json` | TEXT (JSON) | `gaps`, `suggestedCases`, `agent` (the CLI, model, reasoning level and instructions for this reply) and `ask` (the question, for a retry). Never holdout material. |
 | `session_id` | VARCHAR(32), nullable | The session that wrote it. |
 | `created` | FLOAT | Written (unix seconds). |
 
@@ -1070,7 +1070,7 @@ Improve (`backend/app/improve*.py`). The target itself lives where it always doe
 | `max_iterations` | INTEGER | At most this many improvement iterations (1–5). |
 | `iteration` | INTEGER | Iterations begun. |
 | `best_candidate_id` | VARCHAR(32), nullable | The best candidate so far (chosen on training cases only). |
-| `data_json` | TEXT (JSON) | `base` (the version it started on), `caseIds`, `holdoutIds`, `goal`, `stage`, `progress`, `baseline` and `final` (result ids), `baselineVerdicts`, `training` (tally), `iterations`, `ref`, `tried`, `guidance`, `usage` (case runs, agent turns, tokens and limits) and `outcome`. |
+| `data_json` | TEXT (JSON) | `base` (the version it started on), `agent` (settings frozen at session start), `caseIds`, `holdoutIds`, `goal`, `stage`, `progress`, `baseline` and `final` (result ids), `baselineVerdicts`, `training` (tally), `iterations`, `ref`, `tried`, `guidance`, `usage` (case runs, agent turns, tokens and limits) and `outcome`. |
 | `error` | TEXT, nullable | Why it failed or stopped. |
 | `created` | FLOAT | Started (unix seconds). |
 | `updated` | FLOAT | Last change (unix seconds). |
@@ -1106,7 +1106,7 @@ Improve (`backend/app/improve*.py`). The target itself lives where it always doe
 | `holdout` | BOOLEAN | The case was a holdout. |
 | `digest` | VARCHAR(128) | Digest of what was run (the version's digest, or the candidate's). |
 | `verdict` | VARCHAR(8) | `pass`, `fail`, `error` (not run) or `unknown`. |
-| `data_json` | TEXT (JSON) | `version`, `execution` (kind, runId, status, seconds, error), `criteria` verdicts, `synthetic`, `exit`, `usage`, `errors` and `output` (truncated past 20,000 characters). |
+| `data_json` | TEXT (JSON) | `version`, `execution` (kind, runId, status, seconds, error), `criteria` verdicts, `agent` (settings used for a judging turn, when present), `synthetic`, `exit`, `usage`, `errors` and `output` (truncated past 20,000 characters). |
 | `created` | FLOAT | Run (unix seconds). |
 
 ## `vi_history` — the history of a target

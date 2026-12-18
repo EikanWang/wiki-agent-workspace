@@ -1528,6 +1528,22 @@ Choose **Validate** in the project Designer's side panel, in **Task Forces** (th
 **Workflows** on a saved workflow. Each has its own conversation, case library and improvement history. Check the version
 shown in the panel before starting: the agent works from the saved design. Save any edits you want included.
 
+The panel starts with your **Agent Studio** preferences for the current workspace. A saved CLI choice for this
+target takes precedence. Choose **Use preferences** to follow your preferences again.
+If the host no longer enables the saved CLI, the panel uses an available inherited agent and keeps the target's
+instructions. Check the displayed provider before sharing case data.
+For a single request or run, you can override the agent, model, reasoning level or instructions. Check the
+effective settings before starting. Each discussion, improvement or judging turn uses a fresh session with one
+agent. The agents in the design being tested keep their own settings.
+
+An improvement session keeps its starting settings when you continue it. A retry uses the failed reply's settings
+unless you choose an override. Check the recorded settings on past replies and runs to see which agent was used.
+Scheduled checks read the saved settings for the schedule's workspace when they start. A change to these settings
+can trigger a new check at the next scheduled time even if the design and cases stayed the same.
+When comparing a candidate, a cached judgment is reused only if the same agent settings produced a pass or fail
+for every judged criterion. An incomplete judgment or a change of instructions can incur another judging call.
+If a scheduled judgment fails or stays unknown, the next scheduled check tries again.
+
 1. **Discuss a real case.** Choose an agent and describe what happened and what should have happened. For
    example: “When a customer requested a CSV export and instructions, we assigned only the export. What would
    catch a missing documentation assignment?” Use **Find gaps** to ask for concrete examples to add to the library.

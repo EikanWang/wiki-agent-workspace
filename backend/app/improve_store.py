@@ -142,6 +142,16 @@ def session_errors(ctx: Any, sid: str) -> int:
                                                                          ViResult.verdict == "error")) or 0
 
 
+def session_unjudged(ctx: Any, sid: str) -> int:
+    """How many case results of a session have a judged criterion without a verdict (its judge turn failed, did not
+    happen or answered unknown): judged again rather than taken as the session's finding."""
+    with ctx.db.read() as s:
+        rows = s.scalars(select(ViResult.data_json).where(ViResult.session_id == sid))
+        return sum(1 for d in rows if any(isinstance(c, dict) and c.get("basis") == "agent"
+                                          and c.get("verdict") not in ("pass", "fail")
+                                          for c in loads(d, {}).get("criteria") or []))
+
+
 def touch(ctx: Any, tid: str) -> None:
     with ctx.db.write() as s:
         row = s.get(ViTarget, tid)
@@ -355,7 +365,7 @@ def result_view(r: ViResult) -> dict[str, Any]:
             "digest": r.digest, "execution": d.get("execution") or {}, "verdict": r.verdict,
             "criteria": d.get("criteria") or [], "synthetic": bool(d.get("synthetic")), "exit": d.get("exit"),
             "usage": d.get("usage") or {}, "errors": d.get("errors") or [], "output": d.get("output"),
-            "created": r.created}
+            "agent": d.get("agent"), "created": r.created}
 
 
 def _vid(v: Any) -> str | None:
@@ -391,6 +401,8 @@ def add_result(ctx: Any, tid: str, case: dict[str, Any], session_id: str | None,
     data = {"version": version, "execution": res.get("execution") or {}, "criteria": res.get("criteria") or [],
             "synthetic": bool(res.get("synthetic")), "exit": res.get("exit"), "usage": res.get("usage") or {},
             "errors": [str(e)[:2000] for e in (res.get("errors") or [])[:50]], "output": out}
+    if res.get("agent"):  # who judged its judged criteria
+        data["agent"] = res["agent"]
     with ctx.db.write() as s:
         r = ViResult(id=new_id("vr"), target_id=tid, case_id=case["id"], case_generation=case["generation"],
                      session_id=session_id, subject=subject, candidate_id=candidate_id, holdout=case["holdout"],
@@ -450,13 +462,13 @@ def session_view(ctx: Any, sid: str) -> dict[str, Any]:
                 "candidateId": data.get("candidateId"), "goal": data.get("goal", ""),
                 "baseline": sc(data.get("baseline") or []),
                 "final": sc(data.get("final")), "iterations": its, "outcome": data.get("outcome"),
-                "usage": data.get("usage") or {}}
+                "usage": data.get("usage") or {}, "agent": data.get("agent")}
 
 
 def session_summary(d: dict[str, Any]) -> dict[str, Any]:
     data = d.get("data") or {}
     return {k: d[k] for k in ("id", "mode", "trigger", "status", "iteration", "maxIterations", "bestCandidateId",
-                              "created", "finished")} | {"outcome": data.get("outcome")}
+                              "created", "finished")} | {"outcome": data.get("outcome"), "agent": data.get("agent")}
 
 
 def get_session(ctx: Any, sid: str) -> dict[str, Any]:

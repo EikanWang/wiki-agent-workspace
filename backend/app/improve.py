@@ -36,6 +36,16 @@ def _c(request: Request):
     return request.app.state.ctx
 
 
+def _project(request: Request) -> str | None:
+    """The project of the agent preferences: the request's workspace, as for the Project Agent."""
+    from .deps import scoped
+
+    try:
+        return scoped(_c(request), request).workspace_id or None
+    except Exception:  # noqa: BLE001 - no workspace for this request: the global and feature preferences
+        return None
+
+
 def conflict(code: str, message: str, **details: Any) -> ApiError:
     return ApiError(409, code, message, details)
 
@@ -115,7 +125,14 @@ async def target_view(request: Request, t: dict[str, Any], snap: dict[str, Any])
             "exists": bool(snap.get("exists", True)), "current": snap.get("current"),
             "execution": {"available": bool(ex.get("available")), "kind": ex.get("kind"), "reason": ex.get("reason"),
                           "notes": list(ex.get("notes") or [])},
-            "agent": a | {"settings": agent.choice(ctx, t.get("agent") or {})}, "counts": counts,
+            "agent": a | {"settings": agent.choice(ctx, t.get("agent") or {}, project=_project(request)),
+                          "custom": bool(agent.saved(t.get("agent"))), "saved": agent.saved(t.get("agent")),
+                          "configuredProvider": agent.configured_provider(ctx, a["providers"]),
+                          # what a scheduled session would start with now: the schedule's saved workspace (the
+                          # request's for a target without a schedule)
+                          "scheduleSettings": agent.choice(ctx, t.get("agent") or {}, project=(
+                              (t.get("schedule") or {}).get("project") if t.get("schedule") else _project(request)))},
+            "counts": counts,
             "lastSession": st.session_summary(sess[0]) if sess else None, "schedule": t.get("schedule"),
             "created": t["created"], "updated": t["updated"]}
 
@@ -170,18 +187,21 @@ async def set_agent(tid: str, request: Request, body: dict[str, Any] = Body(...)
 
 
 async def _set_agent(request: Request, tid: str, body: dict[str, Any]) -> dict[str, Any]:
+    """The target's own agent settings, replacing the earlier ones: an explicit agent CLI ({provider, model, variant},
+    an empty model or level being the provider's default; provider "" is the configured default agent CLI) and/or
+    instructions; `{}` goes back to the preferences."""
     t, snap = await _target(request, tid, "edit")
-    prov = body.get("provider")
-    a = agent.availability(_c(request))
-    if not isinstance(prov, str) or prov not in a["providers"]:
-        raise ApiError(400, "provider_unavailable", f"the agent CLI {prov!r} is not enabled on this host",
-                       {"providers": a["providers"]}, location="provider")
-    pick = {"provider": prov}
-    for k in ("model", "variant"):
-        v = body.get(k) or ""
-        if not isinstance(v, str) or len(v) > 200:
-            raise ev.bad(f"{k}: a short identifier", location=k)
-        pick[k] = v
+    cfg = agent.config_of({k: v for k, v in body.items() if k != "requestId"}, "agent")
+    if ("model" in cfg or "variant" in cfg) and "provider" not in cfg:
+        raise ev.bad("a model or reasoning level needs the provider it is for", "model_needs_provider", "provider")
+    pick: dict[str, str] = {}
+    if "provider" in cfg:
+        a = agent.availability(_c(request))
+        if cfg["provider"] and cfg["provider"] not in a["providers"]:
+            raise agent.unavailable_provider(cfg["provider"], a["providers"], "provider")
+        pick = {"provider": cfg["provider"], "model": cfg.get("model", ""), "variant": cfg.get("variant", "")}
+    if "instructions" in cfg:
+        pick["instructions"] = cfg["instructions"]
     t = await asyncio.to_thread(st.update_target, _c(request), tid, agent=pick)
     st.publish(_c(request), tid, "target")
     return await target_view(request, t, snap)
@@ -212,14 +232,15 @@ async def post_message(tid: str, request: Request, body: dict[str, Any] = Body(.
         mode = body.get("mode", "discuss")
         if mode not in ("discuss", "find-gaps"):
             raise ev.bad("mode: discuss or find-gaps", location="mode")
+        act = agent.action_of(body)
         a = agent.availability(c)
         if not a["available"]:
             raise conflict("agent_unavailable", a["reason"] or "no agent CLI can answer on this host")
-        user, rep = await asyncio.to_thread(st.ask_agent, c, tid, mode, text.strip(),
-                                            {"agent": agent.choice(c, t.get("agent") or {}), "ask": text.strip()})
+        pick = agent.choice(c, t.get("agent") or {}, act, _project(request))
+        user, rep = await asyncio.to_thread(st.ask_agent, c, tid, mode, text.strip(), {"agent": pick, "ask": text.strip()})
         await asyncio.to_thread(st.touch, c, tid)
         st.publish(c, tid, "message")
-        runner.spawn(_app(request), runner.reply(_app(request), t, rep["id"], mode, text.strip(), snap))
+        runner.spawn(_app(request), runner.reply(_app(request), t, rep["id"], mode, text.strip(), snap, pick))
         return {"user": user, "reply": rep}
     return await _receipted(request, f"{tid}:message", body, go, 202)
 
@@ -235,11 +256,16 @@ async def retry_message(mid: str, request: Request, body: dict[str, Any] = Body(
         t, snap = await _target(request, m["targetId"], "edit")
         if m["role"] != "agent" or m["status"] != "failed" or m["mode"] == "session":
             raise conflict("not_retryable", "only a failed agent reply of the discussion can be retried")
+        act = agent.action_of(body)
         a = agent.availability(c)
         if not a["available"]:
             raise conflict("agent_unavailable", a["reason"] or "no agent CLI can answer on this host")
+        # the agent the message was sent with, unless the retry chooses another (over the settings now)
+        pick = (agent.choice(c, t.get("agent") or {}, act, _project(request)) if act
+                else agent.frozen(m.get("agent")) or agent.choice(c, t.get("agent") or {}, None, _project(request)))
         out, ask = await asyncio.to_thread(st.claim_retry, c, mid)
-        runner.spawn(_app(request), runner.reply(_app(request), t, mid, m["mode"], ask, snap))
+        out = await asyncio.to_thread(st.update_message, c, mid, data={"agent": pick})
+        runner.spawn(_app(request), runner.reply(_app(request), t, mid, m["mode"], ask, snap, pick))
         st.publish(c, t["id"], "message")
         return out
     return await _receipted(request, f"{mid}:retry", body, go, 202)
@@ -372,8 +398,11 @@ def _selected(cases: list[dict[str, Any]], body: dict[str, Any], evaluate: bool)
 
 async def create_session(app, t: dict[str, Any], token, body: dict[str, Any], *, trigger: str = "user",
                          snap: dict[str, Any] | None = None, evaluate: bool = False,
-                         candidate: dict[str, Any] | None = None) -> dict[str, Any]:
+                         candidate: dict[str, Any] | None = None, project: str | None = None) -> dict[str, Any]:
+    """Create and start a session. Its agent (`body.agent` over the target's settings now, see
+    `improve_agent.choice`) is frozen on it for every turn and judged run until it ends, continuations included."""
     ctx = app.state.ctx
+    act = agent.action_of(body)
     snap = snap or await runner.snapshot(app, t["ref"], token, "run", fresh=True)
     _require_exists(snap)
     mode = "evaluate" if evaluate or candidate else body.get("mode")
@@ -394,11 +423,12 @@ async def create_session(app, t: dict[str, Any], token, body: dict[str, Any], *,
     by = {c["id"]: c for c in cases}
     picked = [by[i] for i in train + hold]
     budget_mode = "candidate" if candidate else mode
+    pick = agent.choice(ctx, t.get("agent") or {}, act, project)
     cached: Any = ()
-    if candidate is not None:  # the candidate check reuses the valid baseline results of this version
-        cached = set(await asyncio.to_thread(st.baseline_results, ctx, t["id"], runner.current_digest(snap) or "",
-                                             {i: by[i]["generation"] for i in train + hold},
-                                             runner.current_version(snap)))
+    if candidate is not None:  # the candidate check reuses the valid baseline results of this version (same judge)
+        cached = set(runner.reusable(await asyncio.to_thread(
+            st.baseline_results, ctx, t["id"], runner.current_digest(snap) or "",
+            {i: by[i]["generation"] for i in train + hold}, runner.current_version(snap)), by, pick))
     runs, turns = runner.needs([by[i] for i in train], [by[i] for i in hold], budget_mode, cached)
     if runs > runner.MAX_CASE_RUNS:
         raise ev.bad(f"this session needs at least {runs} case runs, more than the limit of {runner.MAX_CASE_RUNS}: "
@@ -411,7 +441,7 @@ async def create_session(app, t: dict[str, Any], token, body: dict[str, Any], *,
     data: dict[str, Any] = {"base": snap.get("current"), "caseIds": train, "holdoutIds": hold, "goal": goal.strip(),
                             "progress": {"done": 0, "total": len(train) + len(hold)}, "stage": "baseline",
                             "trigger": trigger, "cases": runner.case_marks(picked),
-                            "reserve": runner.reserve_for(picked, mode)}
+                            "reserve": runner.reserve_for(picked, mode), "agent": pick}
     if not ex.get("available"):
         if mode != "discuss":
             raise conflict("execution_unavailable", ex.get("reason") or "cases cannot be executed for this target")
@@ -437,7 +467,8 @@ async def evaluate(tid: str, request: Request, body: dict[str, Any] = Body(defau
 
     async def go():
         t, snap = await _target(request, tid, "run")
-        return await create_session(_app(request), t, _token(request), body, snap=snap, evaluate=True)
+        return await create_session(_app(request), t, _token(request), body, snap=snap, evaluate=True,
+                                    project=_project(request))
     return await _receipted(request, f"{tid}:evaluate", body, go, 202)
 
 
@@ -450,7 +481,7 @@ async def new_session(tid: str, request: Request, body: dict[str, Any] = Body(..
         t, snap = await _target(request, tid, "run")
         if body.get("mode") not in MODES:
             raise ev.bad("mode: discuss, assisted or autopilot", location="mode")
-        return await create_session(_app(request), t, _token(request), body, snap=snap)
+        return await create_session(_app(request), t, _token(request), body, snap=snap, project=_project(request))
     return await _receipted(request, f"{tid}:session", body, go, 202)
 
 
@@ -479,6 +510,9 @@ async def continue_session(sid: str, request: Request, body: dict[str, Any] = Bo
 
     async def go():
         s, t, _ = await _session_target(request, sid, "run")
+        if body.get("agent") is not None:
+            raise ev.bad("a session keeps the agent it was started with: start a new session to use another",
+                         "agent_frozen", "agent")
         if s["status"] != "awaiting_user":
             raise conflict("not_awaiting", "the session is not waiting for you")
         g = body.get("guidance") or ""
@@ -598,7 +632,8 @@ async def evaluate_candidate(cid: str, request: Request, body: dict[str, Any] = 
         if c["state"] in FINAL_STATES:
             raise conflict("stale_target" if c["state"] == "stale" else "not_applicable",
                            f"the candidate is {c['state']}", current=snap.get("current"))
-        return await create_session(_app(request), t, _token(request), body, snap=snap, candidate=c)
+        return await create_session(_app(request), t, _token(request), body, snap=snap, candidate=c,
+                                    project=_project(request))
     return await _receipted(request, f"{cid}:evaluate", body, go, 202)
 
 
@@ -743,7 +778,8 @@ async def _put_schedule(request: Request, tid: str, body: dict[str, Any]) -> dic
     old = t.get("schedule") or {}
     sch = {"enabled": en, "everyHours": hours, "mode": mode, "maxIterations": n,
            "nextAt": st.now() + hours * 3600 if en else None, "lastAt": old.get("lastAt"),
-           "lastSessionId": old.get("lastSessionId"), "lastSkip": old.get("lastSkip")}
+           "lastSessionId": old.get("lastSessionId"), "lastSkip": old.get("lastSkip"),
+           "project": _project(request)}  # (scheduled sessions use the agent settings of this project when they start)
     t = await asyncio.to_thread(st.update_target, _c(request), tid, schedule=sch)
     await asyncio.to_thread(st.add_history, _c(request), tid, "schedule",
                             summary=f"Schedule {'on' if en else 'off'}: {mode} every {hours} h")

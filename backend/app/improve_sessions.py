@@ -273,24 +273,49 @@ async def ask(ctx, pick, prompt: str, budget: Budget | None, final: bool = False
         raise RuntimeError(f"the agent did not answer within {int(AGENT_TIMEOUT)} s") from None
 
 
-async def _judge(app, pick, case, crits, res, budget: Budget | None, final: bool) -> dict[str, dict[str, Any]]:
+async def _judge(app, pick, case, crits, res, budget: Budget | None, final: bool
+                 ) -> tuple[dict[str, dict[str, Any]], bool]:
+    """(verdicts, whether an agent turn was asked)."""
     ctx = _ctx(app)
     if not agent.availability(ctx)["available"]:
-        return {}
+        return {}, False
     try:
-        text = await ask(ctx, pick, agent.judge_prompt(case, crits, res), budget, final)
+        text = await ask(ctx, pick, agent.judge_prompt(case, crits, res, pick), budget, final)
     except (asyncio.CancelledError, BudgetExhausted):
         raise
     except Exception as exc:  # noqa: BLE001 - the criteria stay unknown
         log.info("judge turn failed: %r", exc)
-        return {}
-    return agent.read_judge(text, crits)
+        return {}, True
+    return agent.read_judge(text, crits), True
+
+
+def judge_key(pick: Any) -> tuple[str, ...] | None:
+    """What makes two judge turns comparable: the same agent CLI, model, reasoning level and instructions."""
+    p = agent.frozen(pick)
+    return None if p is None else tuple(p[k] for k in agent.FIELDS)
+
+
+def reusable(have: dict[str, dict[str, Any]], by: dict[str, dict[str, Any]], pick: Any) -> dict[str, dict[str, Any]]:
+    """The cached baseline results a session may reuse: a case with judged criteria only when its result was judged
+    by the session's own agent (another judge's verdicts are not comparable with the candidate's) and every judged
+    criterion got its verdict (pass or fail): a judge turn that failed, or left a criterion unknown, is judged again."""
+    key = judge_key(pick)
+
+    def complete(case: dict[str, Any], r: dict[str, Any]) -> bool:
+        got = {v.get("id"): v for v in r.get("criteria") or [] if isinstance(v, dict)}
+        return all((got.get(c["id"]) or {}).get("basis") == "agent"
+                   and (got.get(c["id"]) or {}).get("verdict") in ("pass", "fail")
+                   for c in case["criteria"] if c["kind"] == "judge")
+
+    return {i: r for i, r in have.items()
+            if i in by and (not judged(by[i]) or (key is not None and judge_key(r.get("agent")) == key
+                                                  and complete(by[i], r)))}
 
 
 async def run_case(app, target: dict[str, Any], token, case: dict[str, Any], definition: Any, *, subject: str,
                    digest: str, version: str | None, exec_kind: str, session_id: str | None = None,
                    candidate_id: str | None = None, budget: Budget | None = None, final: bool = False,
-                   unavailable: str | None = None) -> dict[str, Any]:
+                   unavailable: str | None = None, pick: dict[str, str] | None = None) -> dict[str, Any]:
     """Execute one case (or record why it could not be) and score it; the stored CaseResult."""
     ctx = _ctx(app)
     timeout = CASE_TIMEOUT
@@ -309,7 +334,10 @@ async def run_case(app, target: dict[str, Any], token, case: dict[str, Any], def
     judged: dict[str, dict[str, Any]] = {}
     jc = [c for c in case["criteria"] if c["kind"] == "judge"]
     if jc and executed:
-        judged = await _judge(app, agent.choice(ctx, target.get("agent") or {}), case, jc, res, budget, final)
+        pick = pick or agent.choice(ctx, target.get("agent") or {})
+        judged, asked = await _judge(app, pick, case, jc, res, budget, final)
+        if asked:
+            res["agent"] = pick  # (who judged it: a cached baseline is reused only with the same judge)
     for c in case["criteria"]:
         if not executed:
             verdicts.append({"id": c["id"], "verdict": "unknown", "basis": "agent" if c["kind"] == "judge"
@@ -325,7 +353,9 @@ async def run_case(app, target: dict[str, Any], token, case: dict[str, Any], def
 
 
 # ====================================================================== discussion replies
-async def reply(app, target: dict[str, Any], msg_id: str, mode: str, text: str, snap: dict[str, Any]) -> None:
+async def reply(app, target: dict[str, Any], msg_id: str, mode: str, text: str, snap: dict[str, Any],
+                pick: dict[str, str]) -> None:
+    """Answer a discussion message with `pick`, the agent frozen on it when it was sent (or retried)."""
     ctx = _ctx(app)
     tid = target["id"]
     try:
@@ -336,8 +366,7 @@ async def reply(app, target: dict[str, Any], msg_id: str, mode: str, text: str, 
         if msgs and msgs[-1]["role"] == "user" and msgs[-1]["text"] == text:
             msgs = msgs[:-1]
         sess = [_prompt_session(s) for s in await asyncio.to_thread(st.sessions, ctx, tid, 5)]
-        prompt = agent.discussion_prompt(target, snap, cs, results, sess, msgs, text, mode)
-        pick = agent.choice(ctx, target.get("agent") or {})
+        prompt = agent.discussion_prompt(target, snap, cs, results, sess, msgs, text, mode, pick)
         answer = await asyncio.wait_for(agent.ask(ctx, pick, prompt), AGENT_TIMEOUT)
         got = agent.read_discussion(target["ref"]["kind"], answer, {c["id"] for c in agent.training(cs)})
         await asyncio.to_thread(st.update_message, ctx, msg_id, status="done", text=got["text"], error=None,
@@ -499,6 +528,9 @@ class _Run:
         self.mode, self.max = d["mode"], d["maxIterations"]
         self.data = d["data"]
         self.budget = Budget(self.data.get("usage"), self.data.get("reserve"))
+        # the agent frozen when the session was created (a session made before: the target's settings now, kept)
+        self.pick = agent.frozen(self.data.get("agent")) or agent.choice(self.ctx, target.get("agent") or {})
+        self.data["agent"] = self.pick
 
     async def save(self, expect: tuple[str, ...] | None = ("running",), **f) -> None:
         self.data["usage"] = self.budget.view()
@@ -540,7 +572,8 @@ class _Run:
                                exec_kind=ex.get("kind") or "none", session_id=self.sid, candidate_id=candidate_id,
                                budget=self.budget, final=final,
                                unavailable=None if ex.get("available", True) else (ex.get("reason")
-                                                                                   or "execution is not available"))
+                                                                                   or "execution is not available"),
+                               pick=self.pick)
             out.append(r)
             if sink is not None:
                 sink.append(r["id"])
@@ -615,8 +648,8 @@ async def _propose(run: _Run, snap, definition, cases, results, n: int) -> tuple
             if s["id"] != run.sid]
     guidance = run.data.pop("guidance", "") or ""
     prompt = agent.improve_prompt(run.target, snap, definition, cases, results, sess, n, guidance,
-                                  run.data.get("goal", ""), run.data.get("tried") or [])
-    pick = agent.choice(ctx, run.target.get("agent") or {})
+                                  run.data.get("goal", ""), run.data.get("tried") or [], run.pick)
+    pick = run.pick
     ids = {c["id"] for c in agent.training(cases)}
     problems: list[str] = []
     got: dict[str, Any] = {}
@@ -670,7 +703,8 @@ async def _iterate(run: _Run) -> str:
     if run.mode != "discuss" and not run.budget.fits(len(training), 1 + sum(map(judged, training))):
         return await _to_final(run, "the session's budget outside the final check's reserve is used up")
     await asyncio.to_thread(st.update_session, ctx, run.sid, iteration=n, phase="analysing")
-    msg = await asyncio.to_thread(st.add_message, ctx, tid, "agent", "session", "pending", session_id=run.sid)
+    msg = await asyncio.to_thread(st.add_message, ctx, tid, "agent", "session", "pending", session_id=run.sid,
+                                  data={"agent": run.pick})
     st.publish(ctx, tid, "message")
     it = {"n": n, "status": "running", "messageId": msg["id"], "gaps": [], "candidateId": None, "results": None,
           "note": ""}
@@ -833,8 +867,8 @@ async def _candidate_eval(run: _Run) -> None:
     await run.save(phase="baseline")
     by = await run.cases()
     ids = [i for i in run.data["caseIds"] + run.data["holdoutIds"] if i in by]
-    have = await asyncio.to_thread(st.baseline_results, ctx, tid, run.data["base"]["digest"],
-                                   {i: by[i]["generation"] for i in ids}, _version(run))
+    have = reusable(await asyncio.to_thread(st.baseline_results, ctx, tid, run.data["base"]["digest"],
+                                            {i: by[i]["generation"] for i in ids}, _version(run)), by, run.pick)
     need = [by[i] for i in ids if i not in have]
     p = run.data.setdefault("progress", {"done": 0, "total": 0})
     p["total"] = len(need) + len(ids)
@@ -870,7 +904,8 @@ async def _candidate_eval(run: _Run) -> None:
 
 # ====================================================================== schedule
 def _last_ok(ctx, sid: str | None) -> bool:
-    """Whether the last scheduled session completed (a failed, stopped or stale one is tried again)."""
+    """Whether the last scheduled session completed with every case run and judged (a failed, stopped or stale one,
+    or one with execution errors or judged criteria left without a verdict, is tried again)."""
     if not sid:
         return False
     try:
@@ -879,7 +914,7 @@ def _last_ok(ctx, sid: str | None) -> bool:
         return False
     if d["status"] != "completed" or (d["data"].get("outcome") or {}).get("verdict") == "error":
         return False
-    return st.session_errors(ctx, sid) == 0  # a run that hit execution errors is tried again
+    return st.session_errors(ctx, sid) == 0 and st.session_unjudged(ctx, sid) == 0
 
 
 async def schedule_tick(app) -> list[str]:
@@ -901,8 +936,9 @@ async def schedule_tick(app) -> list[str]:
         try:
             snap = await snapshot(app, t["ref"], None, "run", fresh=True)
             cs = await asyncio.to_thread(st.cases, ctx, t["id"])
+            # (the agent settings now: a scheduled run uses them, and judged verdicts depend on them)
             key = {"digest": current_digest(snap), "version": current_version(snap), "cases": st.cases_digest(cs),
-                   "mode": sch["mode"]}
+                   "mode": sch["mode"], "agent": agent.choice(ctx, t.get("agent") or {}, project=sch.get("project"))}
             if not snap.get("exists", True):
                 skip = "the target no longer exists"
             elif await asyncio.to_thread(st.active_session, ctx, t["id"]) is not None:
@@ -914,8 +950,9 @@ async def schedule_tick(app) -> list[str]:
                 if sch["mode"] == "evaluate":
                     body = {"includeHoldouts": True}
                 s = await create_session(app, t, None, body, trigger="schedule", snap=snap,
-                                         evaluate=sch["mode"] == "evaluate")
-                sch |= {"lastSessionId": s["id"], "lastKey": key, "lastSkip": None}
+                                         evaluate=sch["mode"] == "evaluate", project=sch.get("project"))
+                # (the agent the session froze, not the one resolved above: settings saved meanwhile are its)
+                sch |= {"lastSessionId": s["id"], "lastKey": key | {"agent": s.get("agent")}, "lastSkip": None}
                 started.append(s["id"])
         except ApiError as exc:
             skip = exc.message
