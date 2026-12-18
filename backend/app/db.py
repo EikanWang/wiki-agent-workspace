@@ -14,6 +14,8 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from .models import Base
 
+_ALEMBIC_LOCK = threading.Lock()
+
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
@@ -75,7 +77,9 @@ class Database:
             for name in leftovers:
                 conn.exec_driver_sql(f'DROP TABLE "{name}"')
             conn.commit()  # the SELECT above autobegan a transaction; end it before alembic's own begin()
-            with conn.begin():
+            # Alembic's `context` and `op` are process-wide proxies: two upgrades in different threads (a Studio store
+            # init next to an Improve case's scratch engine) would run each other's operations on the wrong connection.
+            with _ALEMBIC_LOCK, conn.begin():
                 cfg.attributes["connection"] = conn
                 command.upgrade(cfg, "head")
             problems = conn.exec_driver_sql("PRAGMA foreign_key_check").fetchall()

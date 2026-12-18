@@ -64,3 +64,32 @@ def test_upgrade_from_initial_schema_with_data(tmp_path: Path):
     # the app's own connections keep enforcing foreign keys after migration
     with db.read() as s:
         assert s.execute(__import__("sqlalchemy").text("pragma foreign_keys")).scalar() == 1
+
+
+def test_concurrent_migrations_of_separate_databases(tmp_path: Path):
+    """Alembic's `op` / `context` are process-wide: a Studio store init and an Improve scratch engine migrating at the
+    same time must not run each other's operations on the wrong connection."""
+    import threading
+
+    errors: list[BaseException] = []
+    start = threading.Barrier(4)
+
+    def run(i: int) -> None:
+        db = Database(tmp_path / f"db{i}.sqlite3")
+        try:
+            start.wait()
+            db.migrate()
+        except BaseException as exc:  # noqa: BLE001 - reported below
+            errors.append(exc)
+        finally:
+            db.engine.dispose()
+
+    threads = [threading.Thread(target=run, args=(i,)) for i in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    heads = {sqlite3.connect(tmp_path / f"db{i}.sqlite3").execute("SELECT version_num FROM alembic_version").fetchall()[0]
+             for i in range(4)}
+    assert len(heads) == 1
