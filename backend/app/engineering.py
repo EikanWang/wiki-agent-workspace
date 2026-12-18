@@ -1,0 +1,121 @@
+"""/engineering/* — Engineering: repositories, their GitHub backlog and own tasks worked through by Agent Force teams,
+with pull requests, feedback, revisions and merges. The server's owner signed in with GitHub only. The work itself is
+in engineering_queue.py (docs/ENGINEERING_QUEUE.md)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Body, Depends, Request
+
+from . import engineering_queue as q
+from .deps import AppContext
+from .errors import ApiError
+from .github_hub import require_owner, require_owner_mutating
+
+router = APIRouter(prefix="/engineering")
+
+ACTIONS = ("queue", "hold", "retry", "publish", "refresh", "merge", "revise", "edit", "ready")
+
+
+def _body(body: Any) -> dict[str, Any]:
+    if body is None:
+        return {}
+    if not isinstance(body, dict):
+        raise ApiError(400, "VALIDATION_ERROR", "a JSON object")
+    return body
+
+
+@router.get("")
+async def engineering(request: Request, auth: tuple[AppContext, str] = Depends(require_owner)):
+    ctx = auth[0]
+    out = q.overview(ctx)
+    teams, errors = await q.teams(request.app)
+    out["teams"] = teams
+    if errors:
+        out["errors"] = errors
+    return out
+
+
+@router.post("/repos")
+def add_repo(body: Any = Body(None), auth: tuple[AppContext, str] = Depends(require_owner_mutating)):
+    b = _body(body)
+    return q.create_repo(auth[0], b.get("slug"), b.get("path"), b.get("base"))
+
+
+@router.post("/repos/{rid}")
+def repo_settings(rid: str, body: Any = Body(None), auth: tuple[AppContext, str] = Depends(require_owner_mutating)):
+    return q.update_repo(auth[0], rid, _body(body))
+
+
+@router.delete("/repos/{rid}")
+def remove_repo(rid: str, auth: tuple[AppContext, str] = Depends(require_owner_mutating)):
+    return q.delete_repo(auth[0], rid)
+
+
+@router.post("/repos/{rid}/sync")
+async def sync(rid: str, request: Request, auth: tuple[AppContext, str] = Depends(require_owner_mutating)):
+    return await q.sync_repo(request.app, rid)
+
+
+@router.post("/repos/{rid}/tasks")
+def add_task(rid: str, body: Any = Body(None), auth: tuple[AppContext, str] = Depends(require_owner_mutating)):
+    b = _body(body)
+    queue = b.get("queue", True)
+    if not isinstance(queue, bool):
+        raise ApiError(400, "VALIDATION_ERROR", "queue: true or false", location="queue")
+    return q.create_task(auth[0], rid, b.get("title"), b.get("body"), queue)
+
+
+@router.post("/repos/{rid}/dispatch")
+def dispatch(rid: str, body: Any = Body(None), auth: tuple[AppContext, str] = Depends(require_owner_mutating)):
+    """Bulk dispatch: queue the listed items (`ids`), or every backlog item of the repository."""
+    ctx = auth[0]
+    b = _body(body)
+    ids = b.get("ids")
+    if ids is not None and (not isinstance(ids, list) or len(ids) > 5000 or not all(isinstance(x, str) for x in ids)):
+        raise ApiError(400, "VALIDATION_ERROR", "ids: a list of item ids", location="ids")
+    with ctx.db.read() as s:
+        q._repo(s, rid)
+        rows = q._repo_items(s, rid)
+        pick = [i.id for i in rows if (i.id in ids if ids is not None else i.status == "backlog")]
+    if ids is not None and len(pick) != len(set(ids)):
+        raise ApiError(400, "VALIDATION_ERROR", "ids: items of this repository", location="ids")
+    queued, skipped = [], []
+    for iid in pick:
+        try:
+            queued.append(q.queue_item(ctx, iid)["id"])
+        except ApiError as exc:
+            skipped.append({"id": iid, "code": exc.code, "message": exc.message})
+    return {"queued": queued, "skipped": skipped}
+
+
+@router.post("/items/{iid}/{action}")
+async def item_action(iid: str, action: str, request: Request, body: Any = Body(None),
+                      auth: tuple[AppContext, str] = Depends(require_owner_mutating)):
+    ctx, app = auth[0], request.app
+    b = _body(body)
+    if action not in ACTIONS:
+        raise ApiError(404, "NOT_FOUND", f"unknown action {action}")
+    if action == "queue":
+        return q.queue_item(ctx, iid)
+    if action == "hold":
+        return q.hold_item(ctx, iid)
+    if action == "retry":
+        return q.retry_item(ctx, iid)
+    if action == "revise":
+        return q.revise_item(ctx, iid, b.get("feedback"))
+    if action == "edit":
+        return q.edit_item(ctx, iid, b)
+    if action == "publish":
+        return await q.publish_item(app, iid)
+    if action == "merge":
+        return await q.merge_item(app, iid)
+    if action == "ready":
+        return await q.ready_item(app, iid)
+    try:
+        return (await q.refresh_item(app, iid)) or {"ok": True}
+    except ApiError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise ApiError(502, "REFRESH_FAILED", q._err(exc)) from exc

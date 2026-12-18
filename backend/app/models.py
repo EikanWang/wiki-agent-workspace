@@ -1129,3 +1129,70 @@ class ViReceipt(Base):
     status: Mapped[int] = mapped_column(Integer, nullable=False)
     response_json: Mapped[str] = mapped_column(Text, nullable=False)
     created: Mapped[float] = mapped_column(Float, nullable=False)
+
+
+class EngineeringRepo(Base):
+    """Engineering: a repository whose GitHub backlog and own tasks an Agent Force team works through."""
+
+    __tablename__ = "engineering_repos"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    slug: Mapped[str] = mapped_column(String(200), nullable=False, unique=True)  # owner/name on GitHub
+    path: Mapped[str] = mapped_column(Text, nullable=False)
+    base: Mapped[str] = mapped_column(String(200), nullable=False, default="main")
+    project_id: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    team_id: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    setup: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    mode: Mapped[str] = mapped_column(String(12), nullable=False, default="assisted")
+    paused: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    concurrency: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    labels: Mapped[str] = mapped_column(Text, nullable=False, default="[]")  # JSON list
+    auto_sync: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    error: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+class EngineeringItem(Base):
+    """Engineering: one GitHub issue or task of yours, from the backlog through runs, its pull request and merge."""
+
+    __tablename__ = "engineering_items"
+    __table_args__ = (UniqueConstraint("repo_id", "number", name="uq_engineering_items_repo_number"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    repo_id: Mapped[str] = mapped_column(ForeignKey("engineering_repos.id", ondelete="CASCADE"), nullable=False, index=True)
+    source: Mapped[str] = mapped_column(String(8), nullable=False, default="github")  # github | manual
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    url: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    labels: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    priority: Mapped[str] = mapped_column(String(8), nullable=False, default="medium")
+    depends_on: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    conflicts: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    pinned: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    status: Mapped[str] = mapped_column(String(10), nullable=False, default="backlog")
+    held_from: Mapped[str] = mapped_column(String(10), nullable=False, default="")
+    detail: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    attempt: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    run_key: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    mission_id: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    missions: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    commit: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    branch: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    base_sha: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    evidence: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    pr_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    pr_url: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    pr_state: Mapped[str] = mapped_column(String(10), nullable=False, default="")
+    ci: Mapped[str] = mapped_column(String(10), nullable=False, default="")
+    feedback: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    feedback_done: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    revised_head: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    head_sha: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    published_sha: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    approved: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    intent: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)

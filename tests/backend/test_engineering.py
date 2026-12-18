@@ -1,0 +1,636 @@
+"""Engineering queue: repositories, backlog sync, tasks, scheduling, automation, GitHub actions and restarts, with
+fake Agent Force / GitHub adapters (never the real ones)."""
+
+from __future__ import annotations
+
+import json
+import sys
+import types
+
+import pytest
+
+from backend.app import engineering_queue as q
+from backend.app.models import EngineeringItem, EngineeringRepo, LoginSession
+from conftest import make_workspace
+
+OWNER = "Owner"
+
+
+class Fake:
+    """Both adapters, recording every call; scripted per test."""
+
+    def __init__(self):
+        self.teams = [{"project_id": "p1", "team_id": "t1", "name": "Builders", "description": "writes code"}]
+        self.issues: list[dict] = []
+        self.launches: list[dict] = []
+        self.launch_error: str | None = None
+        self.missions: dict[str, dict] = {}
+        self.published: list[dict] = []
+        self.publish_error: str | None = None
+        self.prs: dict[str, dict] = {}  # item id → check_pr answer
+        self.merged: list[dict] = []
+        self.on_check = None
+        self.on_launch = None
+        self.next_pr = 100
+        self.eligible: dict[int, object] = {}  # issue number → False or an exception (default: eligible)
+        self.eligibility: list[int] = []
+        self.readied: list[dict] = []
+
+    def modules(self):
+        force = types.ModuleType("backend.app.engineering_force")
+        gh = types.ModuleType("backend.app.engineering_github")
+
+        async def teams(app):
+            return self.teams
+
+        async def launch(app, repo, item):
+            if self.on_launch:
+                self.on_launch(app, repo, item)
+            self.launches.append(item)
+            if self.launch_error:
+                raise RuntimeError(self.launch_error)
+            mid = f"m-{item['run_key']}"
+            self.missions.setdefault(mid, {"status": "running", "detail": "working"})
+            return mid
+
+        async def inspect_mission(app, repo, item):
+            return self.missions[item["mission_id"]]
+
+        async def sync_issues(repo):
+            return [dict(i) for i in self.issues]
+
+        async def publish(repo, item):
+            self.published.append(item)
+            if self.publish_error:
+                raise RuntimeError(self.publish_error)
+            if item["pr_number"]:
+                return {"pr_number": item["pr_number"], "pr_url": item["pr_url"]}
+            self.next_pr += 1
+            return {"pr_number": self.next_pr, "pr_url": f"https://github.com/acme/app/pull/{self.next_pr}"}
+
+        async def check_pr(repo, item):
+            if self.on_check:
+                self.on_check(repo, item)
+            return self.prs.get(item["id"], {"pr_state": "open", "ci": "pending", "feedback": "", "head_sha": "h1", "approved": False})
+
+        async def merge(repo, item):
+            self.merged.append(item)
+
+        async def eligible(repo, item):
+            self.eligibility.append(item["number"])
+            v = self.eligible.get(item["number"], True)
+            if isinstance(v, Exception):
+                raise v
+            return v
+
+        async def ready(repo, item):
+            self.readied.append(item)
+            return {"pr_state": "open", "pr_url": item["pr_url"], "pr_number": item["pr_number"]}
+
+        force.teams, force.launch, force.inspect_mission = teams, launch, inspect_mission
+        gh.sync_issues, gh.publish, gh.check_pr, gh.merge = sync_issues, publish, check_pr, merge
+        gh.eligible, gh.ready = eligible, ready
+        return force, gh
+
+    def finish(self, item, status="verified", **kw):
+        self.missions[item["mission_id"]] = {"status": status, "detail": kw.pop("detail", status), "commit": "c0ffee1",
+                                             "branch": kw.pop("branch", f"eng/{item['id'][:8]}"), "base_sha": "b45e",
+                                             "evidence": "tests pass", **kw}
+
+
+@pytest.fixture
+def fake(monkeypatch):
+    f = Fake()
+    force, gh = f.modules()
+    monkeypatch.setitem(sys.modules, "backend.app.engineering_force", force)
+    monkeypatch.setitem(sys.modules, "backend.app.engineering_github", gh)
+    monkeypatch.setattr(q, "TICK", 3600.0)  # passes run when the test says (q.tick)
+    return f
+
+
+def as_owner(h):
+    h.ctx.extra["gh_owner"] = lambda: OWNER
+    with h.ctx.db.write() as s:
+        for row in s.query(LoginSession).all():
+            row.identity = f"github:{OWNER}"
+
+
+async def start(running_app, tmp_path, settings=None):
+    h = await running_app(settings)
+    as_owner(h)
+    return h
+
+
+async def add_repo(h, tmp_path, slug="acme/app", **settings):
+    path = tmp_path / slug.replace("/", "-")
+    if not path.exists():
+        make_workspace(path)
+    r = await h.api.post("/api/v1/engineering/repos", json={"slug": slug, "path": str(path), "base": "main"})
+    assert r.status_code == 200, r.text
+    repo = r.json()
+    body = {"project_id": "p1", "team_id": "t1", **settings}
+    r = await h.api.post(f"/api/v1/engineering/repos/{repo['id']}", json=body)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def items(h, repo_id=None) -> dict[str, dict]:
+    r = await h.api.get("/api/v1/engineering")
+    assert r.status_code == 200, r.text
+    return {i["id"]: i for i in r.json()["items"] if repo_id is None or i["repo_id"] == repo_id}
+
+
+async def by_title(h, title) -> dict:
+    return next(i for i in (await items(h)).values() if i["title"] == title)
+
+
+async def act(h, item, action, body=None, status=200):
+    r = await h.api.post(f"/api/v1/engineering/items/{item['id']}/{action}", json=body or {})
+    assert r.status_code == status, r.text
+    return r.json()
+
+
+async def task(h, repo, title, body="", status=200):
+    r = await h.api.post(f"/api/v1/engineering/repos/{repo['id']}/tasks", json={"title": title, "body": body})
+    assert r.status_code == status, r.text
+    return r.json()
+
+
+async def tick(h):
+    await q.tick(h.app)
+
+
+def db_item(h, iid) -> EngineeringItem:
+    with h.ctx.db.read() as s:
+        it = s.get(EngineeringItem, iid)
+        s.expunge(it)
+        return it
+
+
+def set_item(h, iid, **fields):
+    with h.ctx.db.write() as s:
+        it = s.get(EngineeringItem, iid)
+        for k, v in fields.items():
+            setattr(it, k, v)
+
+
+# ---------------------------------------------------------------------- access, repositories
+
+
+async def test_owner_only_and_overview(running_app, tmp_path, fake):
+    h = await running_app()
+    h.ctx.extra["gh_owner"] = lambda: OWNER
+    assert (await h.api.get("/api/v1/engineering")).status_code == 403
+    assert (await h.api.post("/api/v1/engineering/repos", json={"slug": "a/b", "path": "/", "base": "main"})).status_code == 403
+    as_owner(h)
+    body = (await h.api.get("/api/v1/engineering")).json()
+    assert body == {"repos": [], "items": [], "teams": fake.teams}
+
+
+async def test_missing_adapters_are_reported(running_app, tmp_path, monkeypatch):
+    for name in ("force", "github"):
+        monkeypatch.setitem(sys.modules, f"backend.app.engineering_{name}", None)  # importing it fails
+    monkeypatch.setattr(q, "TICK", 3600.0)
+    h = await start(running_app, tmp_path)
+    body = (await h.api.get("/api/v1/engineering")).json()
+    assert body["teams"] == [] and "Agent Force" in body["errors"][0]
+    repo = await add_repo(h, tmp_path)
+    r = await h.api.post(f"/api/v1/engineering/repos/{repo['id']}/sync")
+    assert r.status_code == 502 and "adapter" in r.json()["error"]["message"]
+    t = await task(h, repo, "Do it")
+    await tick(h)
+    it = (await items(h))[t["id"]]
+    assert it["status"] == "failed" and "adapter" in it["detail"] and it["attempt"] == 1
+
+
+async def test_repositories_and_settings(running_app, tmp_path, fake):
+    h = await start(running_app, tmp_path)
+    a = await add_repo(h, tmp_path, "acme/app")
+    b = await add_repo(h, tmp_path, "acme/lib")
+    assert a["mode"] == "assisted" and not a["paused"] and a["concurrency"] == 1 and a["max_attempts"] == 3
+    assert a["labels"] == [] and a["auto_sync"] is False and a["error"] == "" and a["team_id"] == "t1"
+    path = tmp_path / "acme-app"
+    dup = await h.api.post("/api/v1/engineering/repos", json={"slug": "ACME/app", "path": str(path), "base": "main"})
+    assert dup.status_code == 409
+    for bad in ({"slug": "nope", "path": str(path), "base": "main"}, {"slug": "x/y", "path": "rel", "base": "main"},
+                {"slug": "x/y", "path": str(tmp_path), "base": "main"}, {"slug": "x/y", "path": str(path), "base": "a..b"}):
+        assert (await h.api.post("/api/v1/engineering/repos", json=bad)).status_code == 400, bad
+    url = f"/api/v1/engineering/repos/{a['id']}"
+    r = (await h.api.post(url, json={"mode": "automatic", "labels": ["bug", "bug", "good first"], "concurrency": 3})).json()
+    assert r["mode"] == "automatic" and r["labels"] == ["bug", "good first"] and r["concurrency"] == 3 and r["max_attempts"] == 3
+    for bad in ({"mode": "wild"}, {"concurrency": 0}, {"max_attempts": True}, {"paused": "yes"}, {"slug": "o/p"}):
+        assert (await h.api.post(url, json=bad)).status_code == 400, bad
+    body = (await h.api.get("/api/v1/engineering")).json()
+    assert [x["slug"] for x in body["repos"]] == ["acme/app", "acme/lib"]
+    assert (await h.api.delete(f"/api/v1/engineering/repos/{b['id']}")).status_code == 200
+    assert [x["slug"] for x in (await h.api.get("/api/v1/engineering")).json()["repos"]] == ["acme/app"]
+
+
+# ---------------------------------------------------------------------- backlog sync
+
+
+async def test_full_sync_and_reconcile(running_app, tmp_path, fake):
+    h = await start(running_app, tmp_path)
+    repo = await add_repo(h, tmp_path)
+    fake.issues = [
+        {"number": 1, "title": "Crash", "body": "boom", "labels": ["bug", "P1"], "url": "u1"},
+        {"number": 2, "title": "Docs", "body": "Depends on #1 and #3", "labels": ["docs", "low-priority"], "url": "u2"},
+        {"number": 3, "title": "Refactor", "body": "blocked by #2", "labels": [], "url": "u3"},
+        {"number": 4, "title": "Gone soon", "body": "", "labels": [], "url": "u4"},
+    ]
+    r = await h.api.post(f"/api/v1/engineering/repos/{repo['id']}/sync")
+    assert r.status_code == 200 and r.json()["added"] == 4
+    its = {i["number"]: i for i in (await items(h)).values()}
+    assert {n: i["priority"] for n, i in its.items()} == {1: "high", 2: "low", 3: "medium", 4: "medium"}
+    assert all(i["status"] == "backlog" and i["source"] == "github" for i in its.values())
+    assert its[2]["depends_on"] == [its[1]["id"], its[3]["id"]]
+    assert its[3]["depends_on"] == []  # #3 → #2 would close a cycle
+    # your edit sticks across syncs; a closed issue closes its idle item, one with work only gets a note
+    await act(h, its[1], "edit", {"priority": "low"})
+    set_item(h, its[3]["id"], status="review", branch="eng/3", pr_number=9, pr_state="open")
+    fake.issues = [{"number": 1, "title": "Crash!", "body": "boom", "labels": ["bug", "P1"], "url": "u1"},
+                   {"number": 2, "title": "Docs", "body": "", "labels": [], "url": "u2"}]
+    r = (await h.api.post(f"/api/v1/engineering/repos/{repo['id']}/sync")).json()
+    assert r["closed"] == 1 and r["added"] == 0
+    its = {i["number"]: i for i in (await items(h)).values()}
+    assert its[1]["title"] == "Crash!" and its[1]["priority"] == "low"
+    assert its[2]["depends_on"] == [] and its[2]["priority"] == "medium"
+    assert its[4]["status"] == "closed" and its[3]["status"] == "review" and "closed on GitHub" in its[3]["detail"]
+    fake.issues.append({"number": 4, "title": "Gone soon", "body": "", "labels": [], "url": "u4"})
+    assert (await h.api.post(f"/api/v1/engineering/repos/{repo['id']}/sync")).json()["reopened"] == 1
+    assert {i["number"]: i for i in (await items(h)).values()}[4]["status"] == "backlog"
+    fake.issues = "oops"
+    r = await h.api.post(f"/api/v1/engineering/repos/{repo['id']}/sync")
+    assert r.status_code == 502
+    assert (await h.api.get("/api/v1/engineering")).json()["repos"][0]["error"].startswith("Sync failed")
+
+
+async def test_periodic_sync_is_opt_in(running_app, tmp_path, fake):
+    h = await start(running_app, tmp_path)
+    repo = await add_repo(h, tmp_path)
+    fake.issues = [{"number": 5, "title": "Five", "body": "", "labels": [], "url": ""}]
+    await tick(h)
+    assert await items(h) == {}
+    await h.api.post(f"/api/v1/engineering/repos/{repo['id']}", json={"auto_sync": True})
+    await tick(h)
+    assert [i["number"] for i in (await items(h)).values()] == [5]
+    fake.issues.append({"number": 6, "title": "Six", "body": "", "labels": [], "url": ""})
+    await tick(h)  # synced moments ago: not again yet
+    assert len(await items(h)) == 1
+
+
+# ---------------------------------------------------------------------- tasks, dispatch, scheduling
+
+
+async def test_task_launch_persists_attempt_identity_first(running_app, tmp_path, fake):
+    h = await start(running_app, tmp_path)
+    repo = await add_repo(h, tmp_path)
+    t = await task(h, repo, "", "Add a --verbose flag to the CLI\n\nPrint every step.")
+    assert t["title"] == "Add a --verbose flag to the CLI" and t["status"] == "queued" and t["number"] is None
+    await task(h, repo, "", "   ", status=400)
+    seen = {}
+
+    def check(app, r, item):
+        row = db_item(h, item["id"])
+        seen.update(status=row.status, attempt=row.attempt, run_key=row.run_key, missions=json.loads(row.missions))
+    fake.on_launch = check
+    await tick(h)
+    assert seen["status"] == "running" and seen["attempt"] == 1 and seen["run_key"] == f"{t['id']}:1"
+    assert seen["missions"][0]["status"] == "launching" and seen["missions"][0]["run_key"] == seen["run_key"]
+    it = (await items(h))[t["id"]]
+    assert it["mission_id"] == f"m-{t['id']}:1" and it["missions"][0]["mission_id"] == it["mission_id"]
+    assert fake.launches[0]["body"].startswith("Add a --verbose") and fake.launches[0]["run_key"] == f"{t['id']}:1"
+    fake.finish(it)
+    await tick(h)
+    it = (await items(h))[t["id"]]
+    assert it["status"] == "verified" and it["commit"] == "c0ffee1" and it["evidence"] == "tests pass"
+    assert it["missions"][0]["status"] == "verified" and fake.published == []  # assisted: you publish
+
+
+async def test_bulk_dispatch_priority_labels_and_concurrency(running_app, tmp_path, fake):
+    h = await start(running_app, tmp_path)
+    repo = await add_repo(h, tmp_path, concurrency=2, labels=["area"])
+    fake.issues = [{"number": n, "title": f"I{n}", "body": "", "labels": lab, "url": ""} for n, lab in
+                   ((1, []), (2, ["low"]), (3, ["urgent"]), (4, ["area"]), (5, []))]
+    await h.api.post(f"/api/v1/engineering/repos/{repo['id']}/sync")
+    its = {i["number"]: i for i in (await items(h)).values()}
+    r = (await h.api.post(f"/api/v1/engineering/repos/{repo['id']}/dispatch", json={"ids": [its[n]["id"] for n in (1, 2, 3, 4)]})).json()
+    assert len(r["queued"]) == 4 and r["skipped"] == []
+    await tick(h)
+    assert [x["number"] for x in fake.launches] == [3, 4]  # high first, then the label you asked for
+    await tick(h)
+    assert len(fake.launches) == 2  # two at a time
+    fake.finish(fake.launches[0] | {"mission_id": f"m-{fake.launches[0]['run_key']}"}, status="failed")
+    await tick(h)
+    assert [x["number"] for x in fake.launches] == [3, 4, 1]
+    # everything left in the backlog at once
+    r = (await h.api.post(f"/api/v1/engineering/repos/{repo['id']}/dispatch", json={})).json()
+    assert r["queued"] == [its[5]["id"]]
+    assert (await h.api.post(f"/api/v1/engineering/repos/{repo['id']}/dispatch", json={"ids": ["nope"]})).status_code == 400
+
+
+async def test_paused_and_teamless_repos_do_not_launch(running_app, tmp_path, fake):
+    h = await start(running_app, tmp_path)
+    repo = await add_repo(h, tmp_path, paused=True)
+    await task(h, repo, "Wait")
+    await tick(h)
+    assert fake.launches == []
+    await h.api.post(f"/api/v1/engineering/repos/{repo['id']}", json={"paused": False, "team_id": ""})
+    await tick(h)
+    body = (await h.api.get("/api/v1/engineering")).json()
+    assert fake.launches == [] and "team" in body["repos"][0]["error"]
+    await h.api.post(f"/api/v1/engineering/repos/{repo['id']}", json={"team_id": "t1"})
+    await tick(h)
+    assert len(fake.launches) == 1
+
+
+async def test_dependencies_and_conflicts_hold_until_landing(running_app, tmp_path, fake):
+    h = await start(running_app, tmp_path)
+    repo = await add_repo(h, tmp_path, concurrency=4)
+    a = await task(h, repo, "A")
+    b = await task(h, repo, "B")
+    c = await task(h, repo, "C")
+    d = await task(h, repo, "D")
+    await act(h, b, "edit", {"depends_on": [a["id"]]})
+    await act(h, a, "edit", {"depends_on": [b["id"]]}, status=409)  # a cycle
+    await act(h, a, "edit", {"depends_on": [a["id"]]}, status=400)
+    await act(h, a, "edit", {"conflicts": ["Parser"]})
+    await act(h, c, "edit", {"conflicts": ["parser", "lexer"]})
+    await act(h, d, "edit", {"priority": "urgent"}, status=400)
+    await tick(h)
+    assert {x["title"] for x in fake.launches} == {"A", "D"}
+    its = await items(h)
+    assert "Waiting for" in its[b["id"]]["detail"] and "parser" in its[c["id"]]["detail"]
+    fake.finish(its[a["id"]])
+    await tick(h)
+    await act(h, its[a["id"]], "publish")
+    its = await items(h)
+    assert its[a["id"]]["status"] == "review" and its[a["id"]]["pr_number"] == 101
+    await tick(h)
+    assert {x["title"] for x in fake.launches} == {"A", "D"}  # in review: not landed, B and C still wait
+    fake.prs[a["id"]] = {"pr_state": "merged", "ci": "passed", "feedback": "", "head_sha": "h2", "approved": True}
+    await act(h, its[a["id"]], "refresh")
+    assert (await items(h))[a["id"]]["status"] == "merged"
+    await tick(h)
+    assert {x["title"] for x in fake.launches} == {"A", "B", "C", "D"}
+
+
+async def test_abandoned_pull_request_releases_conflicts(running_app, tmp_path, fake):
+    h = await start(running_app, tmp_path)
+    repo = await add_repo(h, tmp_path, concurrency=2)
+    a = await task(h, repo, "A")
+    await act(h, a, "edit", {"conflicts": ["db"]})
+    await tick(h)
+    c = await task(h, repo, "C")
+    await act(h, c, "edit", {"conflicts": ["db"]})
+    fake.finish((await items(h))[a["id"]])
+    await tick(h)
+    await act(h, (await items(h))[a["id"]], "publish")
+    await act(h, (await items(h))[a["id"]], "hold")
+    await tick(h)
+    assert [x["title"] for x in fake.launches] == ["A"]  # held with an open pull request: still holds "db"
+    fake.prs[a["id"]] = {"pr_state": "closed", "ci": "unknown", "feedback": "", "head_sha": "h1", "approved": False}
+    it = await act(h, (await items(h))[a["id"]], "refresh")
+    assert it["status"] == "held" and "closed without merging" in it["detail"]
+    await tick(h)
+    assert [x["title"] for x in fake.launches] == ["A", "C"]
+    it = await act(h, it, "queue")  # start over: the abandoned work is cleared, missions kept
+    assert it["status"] == "queued" and it["pr_number"] is None and it["branch"] == "" and len(it["missions"]) == 1
+
+
+# ---------------------------------------------------------------------- retry bounds and revisions
+
+
+async def test_attempt_budget_bounds_retries_and_revisions(running_app, tmp_path, fake):
+    h = await start(running_app, tmp_path)
+    repo = await add_repo(h, tmp_path, mode="development", max_attempts=2)
+    t = await task(h, repo, "Flaky")
+    fake.launch_error = "no capacity"
+    await tick(h)
+    it = (await items(h))[t["id"]]
+    assert it["status"] == "failed" and "no capacity" in it["detail"] and it["attempt"] == 1
+    await tick(h)  # automatic retry: attempt 2
+    await tick(h)
+    it = (await items(h))[t["id"]]
+    assert it["status"] == "failed" and it["attempt"] == 2 and len(fake.launches) == 2
+    assert [m["run_key"] for m in it["missions"]] == [f"{t['id']}:1", f"{t['id']}:2"]
+    r = await h.api.post(f"/api/v1/engineering/items/{t['id']}/retry", json={})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "ATTEMPTS_EXHAUSTED"
+    await h.api.post(f"/api/v1/engineering/repos/{repo['id']}", json={"max_attempts": 4, "mode": "assisted"})
+    fake.launch_error = None
+    await act(h, it, "retry")
+    await tick(h)
+    it = (await items(h))[t["id"]]
+    assert it["attempt"] == 3
+    fake.finish(it)
+    await tick(h)
+    await act(h, it, "publish")
+    it = await act(h, it, "revise", {"feedback": "Rename the flag"})
+    assert it["status"] == "queued" and it["feedback"] == "Rename the flag"
+    await tick(h)
+    it = (await items(h))[t["id"]]
+    assert it["attempt"] == 4 and it["missions"][-1]["kind"] == "revision" and fake.launches[-1]["feedback"] == "Rename the flag"
+    fake.finish(it)
+    await tick(h)
+    it = (await items(h))[t["id"]]
+    await act(h, it, "revise", {"feedback": "again"}, status=409)  # the budget spans revisions too
+
+
+async def test_automatic_flow_dedups_feedback_and_merges(running_app, tmp_path, fake):
+    h = await start(running_app, tmp_path)
+    repo = await add_repo(h, tmp_path, mode="automatic", labels=["ready"], max_attempts=5)
+    fake.issues = [{"number": 7, "title": "Seven", "body": "", "labels": ["ready"], "url": ""},
+                   {"number": 8, "title": "Eight", "body": "", "labels": [], "url": ""}]
+    await h.api.post(f"/api/v1/engineering/repos/{repo['id']}/sync")
+    await tick(h)
+    assert [x["number"] for x in fake.launches] == [7]  # only labelled issues are queued automatically
+    it = await by_title(h, "Seven")
+    fake.finish(it)
+    await tick(h)  # verified → published
+    it = await by_title(h, "Seven")
+    assert it["status"] == "review" and len(fake.published) == 1 and it["published_sha"] == "c0ffee1"
+    assert fake.eligibility == [7]  # GitHub confirmed the issue before its fresh run
+    ci = "CI failed: test_parse (https://ci.example/run/111) at 3f2a9bc1"
+    fake.prs[it["id"]] = {"pr_state": "open", "ci": "failed", "feedback": ci, "head_sha": "h1", "approved": False}
+    await act(h, it, "refresh")
+    await tick(h)
+    it = await by_title(h, "Seven")
+    assert it["status"] == "running" and it["attempt"] == 2 and it["missions"][-1]["kind"] == "revision"
+    assert fake.launches[-1]["feedback"] == ci
+    fake.finish(it, commit="d00d2")
+    await tick(h)  # revision verified → the same pull request is updated
+    it = await by_title(h, "Seven")
+    assert it["published_sha"] == "d00d2" and fake.eligibility == [7]  # revisions are not re-checked
+    assert it["status"] == "review" and it["pr_number"] == 101 and len(fake.published) == 2 and fake.published[-1]["pr_number"] == 101
+    # the same failure again (another run link and SHA): no second automatic revision
+    fake.prs[it["id"]] = {"pr_state": "open", "ci": "failed", "head_sha": "h2", "approved": False,
+                          "feedback": "CI failed: test_parse (https://ci.example/run/222) at 9e8d7c6b"}
+    await act(h, it, "refresh")
+    await tick(h)
+    it = await by_title(h, "Seven")
+    assert it["status"] == "review" and it["attempt"] == 2 and "same feedback" in it["detail"]
+    fake.prs[it["id"]] = {"pr_state": "open", "ci": "passed", "feedback": "", "head_sha": "h3", "approved": True}
+    await act(h, it, "refresh")
+    assert (await by_title(h, "Seven"))["published_sha"] == "d00d2"  # independent of the head GitHub reports
+    await tick(h)
+    it = await by_title(h, "Seven")
+    assert it["status"] == "merged" and len(fake.merged) == 1 and len(it["missions"]) == 2
+
+
+async def test_policy_downgrade_stops_automation(running_app, tmp_path, fake):
+    h = await start(running_app, tmp_path)
+    repo = await add_repo(h, tmp_path, mode="automatic")
+    t = await task(h, repo, "Ship")
+    await tick(h)
+    fake.finish((await items(h))[t["id"]])
+    await h.api.post(f"/api/v1/engineering/repos/{repo['id']}", json={"mode": "assisted"})
+    await tick(h)
+    assert fake.published == [] and (await items(h))[t["id"]]["status"] == "verified"
+    await h.api.post(f"/api/v1/engineering/repos/{repo['id']}", json={"mode": "automatic"})
+    await tick(h)
+    it = (await items(h))[t["id"]]
+    assert it["status"] == "review"
+    fake.prs[t["id"]] = {"pr_state": "open", "ci": "passed", "feedback": "", "head_sha": "h", "approved": True}
+
+    def downgrade(r, item):  # the owner switches to manual while the pull request is being checked
+        with h.ctx.db.write() as s:
+            s.get(EngineeringRepo, repo["id"]).mode = "manual"
+    fake.on_check = downgrade
+    await act(h, it, "refresh")
+    fake.on_check = None
+    await tick(h)
+    assert fake.merged == [] and (await items(h))[t["id"]]["status"] == "review"
+    await h.api.post(f"/api/v1/engineering/repos/{repo['id']}", json={"mode": "automatic", "paused": True})
+    await tick(h)
+    assert fake.merged == []
+    it = await act(h, it, "merge")  # you can always merge yourself
+    assert it["status"] == "merged" and len(fake.merged) == 1
+
+
+async def test_actions_and_status_rules(running_app, tmp_path, fake):
+    h = await start(running_app, tmp_path)
+    repo = await add_repo(h, tmp_path, mode="manual")
+    t = await task(h, repo, "Thing")
+    it = await act(h, t, "hold")
+    assert it["status"] == "held" and it["held_from"] == "queued"
+    await tick(h)
+    assert fake.launches == []
+    it = await act(h, it, "queue")
+    assert it["status"] == "queued"
+    await act(h, it, "publish", status=409)
+    await act(h, it, "merge", status=409)
+    await act(h, it, "revise", {"feedback": "x"}, status=409)
+    await act(h, it, "fly", status=404)
+    await tick(h)
+    it = (await items(h))[t["id"]]
+    await act(h, it, "hold", status=409)  # running
+    it = await act(h, it, "refresh")  # inspects the mission
+    assert it["status"] == "running"
+    fake.finish(it)
+    it = await act(h, it, "refresh")
+    assert it["status"] == "verified"
+    fake.publish_error = "network down"
+    r = await h.api.post(f"/api/v1/engineering/items/{t['id']}/publish", json={})
+    assert r.status_code == 502
+    it = (await items(h))[t["id"]]
+    assert it["status"] == "verified" and it["intent"] == "" and "network down" in it["detail"]
+    fake.publish_error = None
+    it = await act(h, it, "publish")
+    assert it["status"] == "review"
+    fake.prs[t["id"]] = {"pr_state": "draft", "ci": "pending", "feedback": "", "head_sha": "h", "approved": False}
+    it = await act(h, it, "refresh")
+    await act(h, it, "merge", status=409)  # a draft
+    await tick(h)
+    assert fake.merged == [] and (await items(h))[t["id"]]["status"] == "review"  # manual: nothing on its own
+
+
+# ---------------------------------------------------------------------- restarts
+
+
+async def test_restart_resends_lost_launch_and_guards_remote_intents(running_app, tmp_path, settings, fake):
+    h = await start(running_app, tmp_path)
+    repo = await add_repo(h, tmp_path, mode="automatic", concurrency=3)
+    lost = await task(h, repo, "Lost launch")
+    pub = await task(h, repo, "Publishing")
+    mer = await task(h, repo, "Merging")
+    await act(h, pub, "hold")
+    await act(h, mer, "hold")
+    # as the server left them when it stopped
+    set_item(h, lost["id"], status="running", attempt=1, run_key=f"{lost['id']}:1", mission_id="",
+             missions=json.dumps([{"attempt": 1, "run_key": f"{lost['id']}:1", "mission_id": "", "status": "launching"}]))
+    set_item(h, pub["id"], status="verified", attempt=1, branch="eng/p", intent=json.dumps({"op": "publish", "key": "k"}))
+    set_item(h, mer["id"], status="review", attempt=1, branch="eng/m", pr_number=5, pr_state="open", ci="passed",
+             approved=True, intent=json.dumps({"op": "merge", "key": "k"}))
+    await h.stop()
+    h = await start(running_app, tmp_path, settings)
+    its = await items(h)
+    assert its[pub["id"]]["status"] == "held" and its[pub["id"]]["held_from"] == "verified" and "restart" in its[pub["id"]]["detail"]
+    assert its[mer["id"]]["status"] == "review" and its[mer["id"]]["ci"] == "unknown" and its[mer["id"]]["intent"] == ""
+    fake.prs[mer["id"]] = {"pr_state": "merged", "ci": "passed", "feedback": "", "head_sha": "h", "approved": True}
+    await tick(h)
+    its = await items(h)
+    assert [x["run_key"] for x in fake.launches] == [f"{lost['id']}:1"]  # same identity, not a new attempt
+    assert its[lost["id"]]["attempt"] == 1 and its[lost["id"]]["mission_id"] == f"m-{lost['id']}:1"
+    assert fake.published == [] and fake.merged == []  # interrupted remote actions are never repeated on their own
+    assert its[mer["id"]]["status"] == "merged"  # the check found the merge had happened
+    it = await act(h, its[pub["id"]], "queue")  # you confirm: back to verified, then publish
+    assert it["status"] == "verified"
+    await act(h, it, "publish")
+    assert len(fake.published) == 1
+
+
+async def test_running_missions_survive_restart(running_app, tmp_path, settings, fake):
+    h = await start(running_app, tmp_path)
+    repo = await add_repo(h, tmp_path)
+    t = await task(h, repo, "Long")
+    await tick(h)
+    mid = (await items(h))[t["id"]]["mission_id"]
+    await h.stop()
+    h = await start(running_app, tmp_path, settings)
+    fake.missions[mid] = {"status": "verified", "detail": "done", "commit": "abc", "branch": "eng/long", "base_sha": "b", "evidence": "e"}
+    await tick(h)
+    it = (await items(h))[t["id"]]
+    assert it["status"] == "verified" and it["attempt"] == 1 and len(fake.launches) == 1 and it["branch"] == "eng/long"
+
+
+def test_feedback_digest_ignores_volatile_parts():
+    a = q.feedback_digest("CI failed: test_x (https://ci/run/1) at 3f2a9bc1, 12 errors")
+    b = q.feedback_digest("ci failed:  test_x (https://ci/run/987) at 9e8d7c6b, 13 errors")
+    assert a == b and a != q.feedback_digest("CI failed: test_y")
+    assert q.body_dependencies("Depends on #4, #5 and #6. Blocked by: #9") == [4, 5, 6, 9]
+    assert q.label_priority(["P10"]) == "medium" and q.label_priority(["priority: high"]) == "high"
+
+
+async def test_eligibility_is_confirmed_before_a_fresh_run(running_app, tmp_path, fake):
+    h = await start(running_app, tmp_path)
+    repo = await add_repo(h, tmp_path, concurrency=3)
+    fake.issues = [{"number": n, "title": f"I{n}", "body": "", "labels": [], "url": ""} for n in (1, 2, 3)]
+    await h.api.post(f"/api/v1/engineering/repos/{repo['id']}/sync")
+    await h.api.post(f"/api/v1/engineering/repos/{repo['id']}/dispatch", json={})
+    await task(h, repo, "Mine")
+    fake.eligible = {1: False, 2: RuntimeError("rate limited")}
+    await tick(h)
+    its = {i["title"]: i for i in (await items(h)).values()}
+    assert sorted(x["title"] for x in fake.launches) == ["I3", "Mine"] and sorted(fake.eligibility) == [1, 2, 3]
+    assert its["I1"]["status"] == "held" and "no longer eligible" in its["I1"]["detail"] and its["I1"]["attempt"] == 0
+    assert its["I2"]["status"] == "held" and "rate limited" in its["I2"]["detail"]
+    fake.eligible = {}
+    assert (await act(h, its["I2"], "queue"))["status"] == "queued"
+    await tick(h)
+    assert sorted(x["title"] for x in fake.launches) == ["I2", "I3", "Mine"]
+
+
+async def test_ready_marks_a_draft_ready(running_app, tmp_path, fake):
+    h = await start(running_app, tmp_path)
+    repo = await add_repo(h, tmp_path, mode="manual")
+    t = await task(h, repo, "Draft it")
+    await tick(h)
+    fake.finish((await items(h))[t["id"]])
+    it = await act(h, (await items(h))[t["id"]], "refresh")
+    await act(h, it, "ready", status=409)  # verified: no pull request yet
+    it = await act(h, it, "publish")
+    await act(h, it, "ready", status=409)  # open, not a draft
+    fake.prs[t["id"]] = {"pr_state": "draft", "ci": "pending", "feedback": "", "head_sha": "h", "approved": False}
+    it = await act(h, it, "refresh")
+    it = await act(h, it, "ready")
+    assert it["pr_state"] == "open" and it["pr_number"] == 101 and it["intent"] == "" and len(fake.readied) == 1

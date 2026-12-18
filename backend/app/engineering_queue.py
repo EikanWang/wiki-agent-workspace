@@ -1,0 +1,1192 @@
+"""Engineering: the work queue behind /engineering (docs/ENGINEERING_QUEUE.md).
+
+Repositories (`engineering_repos`) hold a GitHub backlog (synced in full and reconciled) and tasks of the owner's
+own; each item (`engineering_items`) goes backlog → queued → running → verified → review → merged, or failed / held /
+closed. Runs are Agent Force missions (`engineering_force`), pull requests are GitHub's (`engineering_github`); both
+adapters are imported when used, so this module works (and reports their absence) without them.
+
+Safety rules kept here, whatever the adapters do:
+- an attempt's identity (`attempt`, `run_key` = `<item id>:<attempt>`) is stored before the mission is launched; a
+  launch the server lost (restart) is sent again with the same run_key, never as a new attempt;
+- attempts are counted across retries and revisions and bounded by the repository's `max_attempts`;
+- an item with work that has not landed holds its conflict keys until its pull request is merged or abandoned;
+- a remote action (publish, merge) records its intent first; one interrupted by a restart is never repeated
+  automatically; automation re-reads the repository's mode and pause right before every action;
+- automatic revisions skip feedback already revised for (volatile parts such as URLs, SHAs and numbers ignored).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import hashlib
+import importlib
+import json
+import logging
+import re
+import uuid
+from pathlib import Path
+from typing import Any, Callable
+
+from .errors import ApiError
+from .models import EngineeringItem as Item
+from .models import EngineeringRepo as Repo
+
+log = logging.getLogger("waw.engineering")
+
+MODES = ("manual", "assisted", "development", "maintenance", "automatic")
+# what the scheduler may do on its own in each mode (queued items always run; the owner's actions are never limited)
+CAPS: dict[str, frozenset[str]] = {
+    "manual": frozenset(),
+    "assisted": frozenset({"refresh"}),
+    "development": frozenset({"refresh", "retry", "queue", "publish", "republish", "revise"}),
+    "maintenance": frozenset({"refresh", "retry", "republish", "revise"}),
+    "automatic": frozenset({"refresh", "retry", "queue", "publish", "republish", "revise", "merge"}),
+}
+PRIORITIES = ("high", "medium", "low")
+STATUSES = ("backlog", "queued", "running", "failed", "verified", "review", "merged", "closed", "held")
+DONE = ("merged", "closed")
+PR_STATES = ("draft", "open", "merged", "closed", "conflict")
+CI_STATES = ("pending", "passed", "failed", "unknown")
+
+TICK = 30.0  # seconds between scheduler passes
+SYNC_SECONDS = 1800.0  # a repository with auto_sync is synced this often
+REFRESH_SECONDS = 300.0  # an open pull request is checked this often (modes with automatic refresh)
+CALL_TIMEOUT = 300.0  # one adapter call
+TEAMS_TIMEOUT = 20.0
+MAX_CONCURRENCY = 16
+MAX_ATTEMPTS = 20
+MAX_KEYS = 20
+
+SLUG = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$")
+BRANCH = re.compile(r"^(?!-)(?!.*\.\.)(?!.*//)(?!.*@\{)[A-Za-z0-9._/-]{1,200}(?<!/)(?<!\.lock)$")
+HIGH = re.compile(r"(^|[^a-z0-9])(p0|p1|high|urgent|critical|blocker)([^a-z0-9]|$)")
+LOW = re.compile(r"(^|[^a-z0-9])(p3|p4|low|minor|trivial)([^a-z0-9]|$)")
+DEPS = re.compile(r"\b(?:depends\s+on|blocked\s+by)\s*:?\s*((?:#\d+(?:\s*(?:,|and)?\s*)?)+)", re.I)
+
+
+# ---------------------------------------------------------------------- helpers
+
+def _now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def _iso(v: dt.datetime | None) -> str:
+    if v is None:
+        return ""
+    return (v if v.tzinfo else v.replace(tzinfo=dt.timezone.utc)).isoformat()
+
+
+def _age(v: dt.datetime | None) -> float:
+    if v is None:
+        return float("inf")
+    return (_now() - (v if v.tzinfo else v.replace(tzinfo=dt.timezone.utc))).total_seconds()
+
+
+def _list(raw: str | None) -> list:
+    try:
+        v = json.loads(raw or "[]")
+    except ValueError:
+        return []
+    return v if isinstance(v, list) else []
+
+
+def _dump(v: Any) -> str:
+    return json.dumps(v, ensure_ascii=False)
+
+
+def _str(v: Any, limit: int = 100_000) -> str:
+    return ("" if v is None else str(v))[:limit]
+
+
+def _int(v: Any) -> int | None:
+    try:
+        return int(v) if v is not None and str(v).strip() != "" else None
+    except (TypeError, ValueError):
+        return None
+
+
+def state(ctx: Any) -> dict[str, Any]:
+    """Per-app memory: items with an adapter call in flight, repositories being synced, the scheduler pass lock."""
+    st = ctx.extra.get("engineering")
+    if st is None:
+        st = ctx.extra["engineering"] = {"busy": set(), "syncing": set(), "lock": None, "task": None}
+    if st["lock"] is None:
+        st["lock"] = asyncio.Lock()
+    return st
+
+
+def adapter(name: str) -> Any:
+    """`engineering_force` or `engineering_github`, imported when used (tests put fakes in sys.modules)."""
+    try:
+        return importlib.import_module(f"{__package__}.engineering_{name}")
+    except ImportError as exc:
+        raise ApiError(503, "ENGINEERING_ADAPTER_MISSING",
+                       f"the Engineering {'Agent Force' if name == 'force' else 'GitHub'} adapter is not available: {exc}") from exc
+
+
+def notify(ctx: Any, repo_id: str = "", item_id: str = "") -> None:
+    if ctx.events:
+        ctx.events.publish("global", {"type": "engineering.changed", "repo": repo_id, "item": item_id})
+
+
+def _err(exc: BaseException) -> str:
+    if isinstance(exc, ApiError):
+        return exc.message
+    if isinstance(exc, asyncio.TimeoutError):
+        return "timed out"
+    return str(exc) or type(exc).__name__
+
+
+async def _call(coro, timeout: float = CALL_TIMEOUT) -> Any:
+    return await asyncio.wait_for(coro, timeout)
+
+
+# ---------------------------------------------------------------------- public shapes
+
+def repo_dict(r: Repo) -> dict[str, Any]:
+    return {"id": r.id, "slug": r.slug, "path": r.path, "base": r.base, "project_id": r.project_id, "team_id": r.team_id,
+            "setup": r.setup, "mode": r.mode, "paused": bool(r.paused), "concurrency": r.concurrency,
+            "max_attempts": r.max_attempts, "labels": _list(r.labels), "auto_sync": bool(r.auto_sync), "error": r.error,
+            "synced_at": _iso(r.synced_at)}
+
+
+def item_dict(i: Item) -> dict[str, Any]:
+    intent = _intent(i)
+    return {"id": i.id, "repo_id": i.repo_id, "source": i.source, "title": i.title, "body": i.body, "number": i.number,
+            "url": i.url, "labels": _list(i.labels), "priority": i.priority, "depends_on": _list(i.depends_on),
+            "conflicts": _list(i.conflicts), "status": i.status, "held_from": i.held_from, "detail": i.detail,
+            "mission_id": i.mission_id, "missions": _list(i.missions), "attempt": i.attempt, "run_key": i.run_key,
+            "commit": i.commit, "branch": i.branch, "base_sha": i.base_sha, "evidence": i.evidence,
+            "pr_number": i.pr_number, "pr_url": i.pr_url, "pr_state": i.pr_state, "ci": i.ci, "feedback": i.feedback,
+            "head_sha": i.head_sha, "published_sha": i.published_sha, "approved": bool(i.approved), "intent": intent.get("op", ""),
+            "created_at": _iso(i.created_at), "updated_at": _iso(i.updated_at)}
+
+
+def _intent(i: Item) -> dict[str, Any]:
+    try:
+        v = json.loads(i.intent) if i.intent else {}
+    except ValueError:
+        v = {"op": "unknown"}
+    return v if isinstance(v, dict) else {"op": "unknown"}
+
+
+# ---------------------------------------------------------------------- rules
+
+def label_priority(labels: list[str]) -> str:
+    low = [str(x).lower() for x in labels]
+    if any(HIGH.search(x) for x in low):
+        return "high"
+    if any(LOW.search(x) for x in low):
+        return "low"
+    return "medium"
+
+
+def body_dependencies(body: str) -> list[int]:
+    out: list[int] = []
+    for m in DEPS.finditer(body or ""):
+        for n in re.findall(r"#(\d+)", m.group(1)):
+            if int(n) not in out:
+                out.append(int(n))
+    return out
+
+
+def feedback_digest(text: str) -> str:
+    """Feedback compared without what changes between CI runs (links, SHAs, numbers, timestamps, spacing)."""
+    t = re.sub(r"https?://\S+", " ", text.lower())
+    t = re.sub(r"\b[0-9a-f]{7,64}\b", " ", t)
+    t = re.sub(r"\d+", " ", t)
+    t = re.sub(r"[\s`'\"*_>#-]+", " ", t).strip()
+    return hashlib.sha256(t.encode()).hexdigest()[:24]
+
+
+def unlanded(i: Item) -> bool:
+    """Work of the item that has not landed or been abandoned: it holds the item's conflict keys."""
+    if i.status in DONE:
+        return False
+    if i.status in ("running", "verified", "review"):
+        return True
+    return bool(i.branch or i.pr_number) and i.pr_state not in ("merged", "closed")
+
+
+def caps(r: Repo) -> frozenset[str]:
+    return frozenset() if r.paused else CAPS.get(r.mode, frozenset())
+
+
+def _budget_left(i: Item, r: Repo) -> bool:
+    return i.attempt < r.max_attempts
+
+
+def _exhausted(i: Item, r: Repo) -> ApiError:
+    return ApiError(409, "ATTEMPTS_EXHAUSTED", f"all {r.max_attempts} attempts are used ({i.attempt} made): raise the "
+                    "repository's max attempts to try again", details={"attempt": i.attempt, "max_attempts": r.max_attempts})
+
+
+def _blocker(s: Any, i: Item, items: list[Item]) -> str:
+    """Why a queued item cannot start now ('' = it can)."""
+    by_id = {x.id: x for x in items}
+    waiting = [by_id[d] for d in _list(i.depends_on) if d in by_id and by_id[d].status not in DONE]
+    if waiting:
+        return "Waiting for " + ", ".join(_label(x) for x in waiting[:5])
+    keys = set(_list(i.conflicts))
+    if keys:
+        for x in items:
+            if x.id != i.id and unlanded(x):
+                shared = keys & set(_list(x.conflicts))
+                if shared:
+                    return f"Waiting: {_label(x)} shares {', '.join(sorted(shared))} and has not landed"
+    return ""
+
+
+def _label(i: Item) -> str:
+    return f"#{i.number}" if i.number is not None else f"“{i.title[:60]}”"
+
+
+def _order(i: Item, wanted: set[str]) -> tuple:
+    revision = 0 if (i.feedback and (i.branch or i.pr_number)) else 1
+    match = 0 if wanted and wanted & {x.lower() for x in _list(i.labels)} else 1
+    return (PRIORITIES.index(i.priority) if i.priority in PRIORITIES else 1, match, revision,
+            i.number if i.number is not None else 1 << 40, _iso(i.created_at), i.id)
+
+
+def _reaches(graph: dict[str, list[str]], start: str, goal: str) -> bool:
+    seen: set[str] = set()
+    stack = [start]
+    while stack:
+        n = stack.pop()
+        if n == goal:
+            return True
+        if n in seen:
+            continue
+        seen.add(n)
+        stack.extend(graph.get(n, ()))
+    return False
+
+
+# ---------------------------------------------------------------------- validation
+
+def _labels_in(v: Any, field: str = "labels") -> list[str]:
+    if not isinstance(v, list) or len(v) > 50:
+        raise ApiError(400, "VALIDATION_ERROR", f"{field}: a list of at most 50 strings", location=field)
+    out: list[str] = []
+    for x in v:
+        if not isinstance(x, str) or not x.strip() or len(x) > 100:
+            raise ApiError(400, "VALIDATION_ERROR", f"{field}: each a non-empty string of at most 100 characters", location=field)
+        if x.strip() not in out:
+            out.append(x.strip())
+    return out
+
+
+def _path_in(v: Any) -> str:
+    if not isinstance(v, str) or not v.strip():
+        raise ApiError(400, "VALIDATION_ERROR", "path: the repository's folder on this server", location="path")
+    p = Path(v.strip()).expanduser()
+    if not p.is_absolute():
+        raise ApiError(400, "VALIDATION_ERROR", "path: an absolute folder", location="path")
+    if not p.is_dir():
+        raise ApiError(400, "PATH_NOT_FOUND", f"no folder {p}", location="path")
+    if not (p / ".git").exists():
+        raise ApiError(400, "NOT_A_GIT_REPOSITORY", f"{p} is not a Git checkout", location="path")
+    return str(p.resolve())
+
+
+def _base_in(v: Any) -> str:
+    if not isinstance(v, str) or not BRANCH.match(v.strip()):
+        raise ApiError(400, "VALIDATION_ERROR", "base: a branch name", location="base")
+    return v.strip()
+
+
+def _repo(s: Any, rid: str) -> Repo:
+    r = s.get(Repo, rid)
+    if r is None:
+        raise ApiError(404, "NOT_FOUND", "no such repository")
+    return r
+
+
+def _item(s: Any, iid: str) -> Item:
+    i = s.get(Item, iid)
+    if i is None:
+        raise ApiError(404, "NOT_FOUND", "no such item")
+    return i
+
+
+def _repo_items(s: Any, rid: str) -> list[Item]:
+    return s.query(Item).filter(Item.repo_id == rid).all()
+
+
+# ---------------------------------------------------------------------- repositories
+
+def overview(ctx: Any) -> dict[str, Any]:
+    with ctx.db.read() as s:
+        repos = [repo_dict(r) for r in s.query(Repo).order_by(Repo.created_at, Repo.slug).all()]
+        items = [item_dict(i) for i in s.query(Item).order_by(Item.created_at, Item.id).all()]
+    return {"repos": repos, "items": items}
+
+
+async def teams(app: Any) -> tuple[list[dict[str, Any]], list[str]]:
+    try:
+        rows = await _call(adapter("force").teams(app), TEAMS_TIMEOUT)
+    except Exception as exc:  # noqa: BLE001 - reported to the owner, the rest of the page still works
+        return [], [f"Agent Force teams: {_err(exc)}"]
+    out = [{"project_id": _str(t.get("project_id")), "team_id": _str(t.get("team_id")), "name": _str(t.get("name")),
+            "description": _str(t.get("description"))} for t in rows or [] if isinstance(t, dict)]
+    return out, []
+
+
+def create_repo(ctx: Any, slug: Any, path: Any, base: Any) -> dict[str, Any]:
+    if not isinstance(slug, str) or not SLUG.match(slug.strip()):
+        raise ApiError(400, "VALIDATION_ERROR", "slug: owner/name of the GitHub repository", location="slug")
+    slug = slug.strip()
+    path = _path_in(path)
+    base = _base_in(base or "main")
+    with ctx.db.write() as s:
+        if s.query(Repo).filter(Repo.slug.ilike(slug)).first() is not None:
+            raise ApiError(409, "REPO_EXISTS", f"{slug} is already added")
+        r = Repo(id=str(uuid.uuid4()), slug=slug, path=path, base=base)
+        s.add(r)
+        s.flush()
+        out = repo_dict(r)
+    notify(ctx, out["id"])
+    return out
+
+
+SETTINGS = ("path", "base", "project_id", "team_id", "setup", "mode", "paused", "concurrency", "max_attempts", "labels", "auto_sync")
+
+
+def update_repo(ctx: Any, rid: str, body: dict[str, Any]) -> dict[str, Any]:
+    unknown = [k for k in body if k not in SETTINGS]
+    if unknown:
+        raise ApiError(400, "VALIDATION_ERROR", f"unknown settings: {', '.join(unknown)}", location=unknown[0])
+    ch: dict[str, Any] = {}
+    for k, v in body.items():
+        if k == "path":
+            ch[k] = _path_in(v)
+        elif k == "base":
+            ch[k] = _base_in(v)
+        elif k in ("project_id", "team_id", "setup"):
+            if not isinstance(v, str) or len(v) > (20_000 if k == "setup" else 200):
+                raise ApiError(400, "VALIDATION_ERROR", f"{k}: a string", location=k)
+            ch[k] = v.strip() if k != "setup" else v
+        elif k == "mode":
+            if v not in MODES:
+                raise ApiError(400, "VALIDATION_ERROR", f"mode: one of {', '.join(MODES)}", location=k)
+            ch[k] = v
+        elif k in ("paused", "auto_sync"):
+            if not isinstance(v, bool):
+                raise ApiError(400, "VALIDATION_ERROR", f"{k}: true or false", location=k)
+            ch[k] = v
+        elif k in ("concurrency", "max_attempts"):
+            hi = MAX_CONCURRENCY if k == "concurrency" else MAX_ATTEMPTS
+            if not isinstance(v, int) or isinstance(v, bool) or not 1 <= v <= hi:
+                raise ApiError(400, "VALIDATION_ERROR", f"{k}: a whole number from 1 to {hi}", location=k)
+            ch[k] = v
+        elif k == "labels":
+            ch[k] = _dump(_labels_in(v))
+    with ctx.db.write() as s:
+        r = _repo(s, rid)
+        for k, v in ch.items():
+            setattr(r, k, v)
+        if "team_id" in ch and r.team_id and r.error.startswith("Choose"):
+            r.error = ""
+        s.flush()
+        out = repo_dict(r)
+    notify(ctx, rid)
+    return out
+
+
+def delete_repo(ctx: Any, rid: str) -> dict[str, Any]:
+    with ctx.db.write() as s:
+        r = _repo(s, rid)
+        if any(i.status == "running" or i.intent for i in _repo_items(s, rid)) or rid in state(ctx)["syncing"]:
+            raise ApiError(409, "REPO_BUSY", "a run or a GitHub action of this repository is in progress")
+        s.query(Item).filter(Item.repo_id == rid).delete()
+        s.delete(r)
+    notify(ctx, rid)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------- backlog sync
+
+async def sync_repo(app: Any, rid: str) -> dict[str, Any]:
+    """Fetch the complete list of open issues and reconcile the backlog with it."""
+    ctx = app.state.ctx
+    st = state(ctx)
+    if rid in st["syncing"]:
+        raise ApiError(409, "SYNC_RUNNING", "this repository is being synced")
+    st["syncing"].add(rid)
+    try:
+        with ctx.db.read() as s:
+            repo = repo_dict(_repo(s, rid))
+        try:
+            issues = await _call(adapter("github").sync_issues(repo))
+            if not isinstance(issues, list):
+                raise ValueError("the GitHub adapter did not return a list of issues")
+        except Exception as exc:  # noqa: BLE001
+            msg = f"Sync failed: {_err(exc)}"
+            with ctx.db.write() as s:
+                r = s.get(Repo, rid)
+                if r is not None:
+                    r.error, r.synced_at = msg, _now()
+            notify(ctx, rid)
+            raise ApiError(502, "SYNC_FAILED", msg) from exc
+        out = _reconcile(ctx, rid, issues)
+    finally:
+        st["syncing"].discard(rid)
+    notify(ctx, rid)
+    return out
+
+
+def _reconcile(ctx: Any, rid: str, issues: list[Any]) -> dict[str, Any]:
+    counts = {"added": 0, "updated": 0, "closed": 0, "reopened": 0}
+    with ctx.db.write() as s:
+        r = _repo(s, rid)
+        items = _repo_items(s, rid)
+        existing = {i.number: i for i in items if i.number is not None}
+        seen: dict[int, Item] = {}
+        bodies: dict[int, str] = {}
+        for iss in issues:
+            n = _int(iss.get("number")) if isinstance(iss, dict) else None
+            if n is None or n <= 0 or n in seen:
+                continue
+            labels = [str(x)[:100] for x in (iss.get("labels") or []) if isinstance(x, (str, int))][:50]
+            title = _str(iss.get("title"), 500).strip() or f"Issue #{n}"
+            body = _str(iss.get("body"))
+            url = _str(iss.get("url"), 1000)
+            it = existing.get(n)
+            if it is None:
+                it = Item(id=str(uuid.uuid4()), repo_id=rid, source="github", number=n, title=title, body=body, url=url,
+                          labels=_dump(labels), priority=label_priority(labels), status="backlog")
+                s.add(it)
+                items.append(it)
+                counts["added"] += 1
+            else:
+                if (it.title, it.body, it.url, _list(it.labels)) != (title, body, url, labels):
+                    counts["updated"] += 1
+                it.title, it.body, it.url, it.labels = title, body, url, _dump(labels)
+                if not it.pinned:
+                    it.priority = label_priority(labels)
+                if it.status == "closed":
+                    it.status, it.detail = "backlog", "Reopened on GitHub"
+                    counts["reopened"] += 1
+            seen[n] = it
+            bodies[n] = body
+        s.flush()
+        # dependencies written in issue bodies ("depends on #12", "blocked by #3, #4"), never making a cycle
+        graph = {i.id: list(_list(i.depends_on)) for i in items}
+        for n, it in seen.items():
+            if it.pinned:
+                continue
+            deps: list[str] = []
+            graph[it.id] = []
+            for d in body_dependencies(bodies[n]):
+                dep = seen.get(d) or existing.get(d)
+                if dep is None or dep.id == it.id or _reaches(graph, dep.id, it.id):
+                    continue
+                deps.append(dep.id)
+                graph[it.id] = deps
+            it.depends_on = _dump(deps)
+        for n, it in existing.items():
+            if n in seen or it.status in DONE:
+                continue
+            if it.status in ("backlog", "queued", "held", "failed") and not unlanded(it) and not it.intent:
+                it.status, it.detail, it.held_from = "closed", "Closed on GitHub", ""
+                counts["closed"] += 1
+            elif "closed on GitHub" not in it.detail:
+                it.detail = (it.detail + " · " if it.detail else "") + "Its issue was closed on GitHub"
+        r.synced_at, r.error = _now(), ""
+    return {"ok": True, **counts}
+
+
+# ---------------------------------------------------------------------- the owner's tasks and edits
+
+def create_task(ctx: Any, rid: str, title: Any, body: Any, queue: bool = True) -> dict[str, Any]:
+    body = body if isinstance(body, str) else ""
+    title = title.strip() if isinstance(title, str) else ""
+    if not title:
+        title = next((ln.strip().lstrip("#").strip() for ln in body.splitlines() if ln.strip()), "")
+        title = title[:120]
+    if not title:
+        raise ApiError(400, "VALIDATION_ERROR", "describe the task", location="title")
+    if len(title) > 500 or len(body) > 100_000:
+        raise ApiError(400, "VALIDATION_ERROR", "the task is too long", location="body")
+    with ctx.db.write() as s:
+        _repo(s, rid)
+        it = Item(id=str(uuid.uuid4()), repo_id=rid, source="manual", title=title, body=body, number=None,
+                  status="queued" if queue else "backlog", priority="medium")
+        s.add(it)
+        s.flush()
+        out = item_dict(it)
+    notify(ctx, rid, out["id"])
+    return out
+
+
+def edit_item(ctx: Any, iid: str, body: dict[str, Any]) -> dict[str, Any]:
+    unknown = [k for k in body if k not in ("priority", "depends_on", "conflicts")]
+    if unknown:
+        raise ApiError(400, "VALIDATION_ERROR", f"unknown fields: {', '.join(unknown)}", location=unknown[0])
+    with ctx.db.write() as s:
+        it = _item(s, iid)
+        if "priority" in body:
+            if body["priority"] not in PRIORITIES:
+                raise ApiError(400, "VALIDATION_ERROR", "priority: high, medium or low", location="priority")
+            it.priority = body["priority"]
+        if "depends_on" in body:
+            deps = body["depends_on"]
+            if not isinstance(deps, list) or len(deps) > 50 or not all(isinstance(d, str) for d in deps):
+                raise ApiError(400, "VALIDATION_ERROR", "depends_on: a list of item ids", location="depends_on")
+            items = _repo_items(s, it.repo_id)
+            ids = {x.id for x in items}
+            deps = list(dict.fromkeys(deps))
+            bad = [d for d in deps if d not in ids or d == it.id]
+            if bad:
+                raise ApiError(400, "VALIDATION_ERROR", "depends_on: other items of the same repository", location="depends_on")
+            graph = {x.id: _list(x.depends_on) for x in items}
+            graph[it.id] = []
+            if any(_reaches(graph, d, it.id) for d in deps):
+                raise ApiError(409, "DEPENDENCY_CYCLE", "these dependencies would make a cycle")
+            it.depends_on = _dump(deps)
+        if "conflicts" in body:
+            keys = _labels_in(body["conflicts"], "conflicts")
+            if len(keys) > MAX_KEYS:
+                raise ApiError(400, "VALIDATION_ERROR", f"conflicts: at most {MAX_KEYS} keys", location="conflicts")
+            it.conflicts = _dump(list(dict.fromkeys(k.lower() for k in keys)))
+        it.pinned = True  # a sync no longer changes what you set
+        s.flush()
+        out = item_dict(it)
+    notify(ctx, out["repo_id"], iid)
+    return out
+
+
+def _fresh(it: Item) -> None:
+    """Start over: the previous work was abandoned (missions and the attempt count are kept)."""
+    it.mission_id = it.commit = it.branch = it.base_sha = it.evidence = ""
+    it.pr_number, it.pr_url, it.pr_state, it.ci, it.head_sha, it.approved = None, "", "", "", "", False
+    it.published_sha = ""
+    it.feedback, it.revised_head, it.checked_at = "", "", None
+
+
+def _transition(ctx: Any, iid: str, fn: Callable[[Any, Item, Repo], None]) -> dict[str, Any]:
+    with ctx.db.write() as s:
+        it = _item(s, iid)
+        r = _repo(s, it.repo_id)
+        if iid in state(ctx)["busy"] or it.intent:
+            raise ApiError(409, "ITEM_BUSY", "a run or GitHub action of this item is in progress")
+        fn(s, it, r)
+        s.flush()
+        out = item_dict(it)
+    notify(ctx, out["repo_id"], iid)
+    return out
+
+
+def queue_item(ctx: Any, iid: str) -> dict[str, Any]:
+    def fn(s, it: Item, r: Repo) -> None:
+        if it.status == "queued":
+            return
+        if it.status == "held" and it.held_from in ("verified", "review"):
+            it.status, it.held_from, it.detail = it.held_from, "", "Released"
+            return
+        if it.status not in ("backlog", "held", "failed", "closed"):
+            raise ApiError(409, "BAD_STATUS", f"a {it.status} item cannot be queued")
+        if not _budget_left(it, r):
+            raise _exhausted(it, r)
+        if it.status in ("backlog", "closed") or it.pr_state == "closed":
+            _fresh(it)
+        it.status, it.held_from, it.detail = "queued", "", "Queued"
+    return _transition(ctx, iid, fn)
+
+
+def hold_item(ctx: Any, iid: str) -> dict[str, Any]:
+    def fn(s, it: Item, r: Repo) -> None:
+        if it.status == "held":
+            return
+        if it.status == "running":
+            raise ApiError(409, "BAD_STATUS", "a running item is held when its mission ends: wait for it")
+        if it.status in DONE:
+            raise ApiError(409, "BAD_STATUS", f"a {it.status} item cannot be held")
+        it.held_from, it.status, it.detail = it.status, "held", "Held by you"
+    return _transition(ctx, iid, fn)
+
+
+def retry_item(ctx: Any, iid: str) -> dict[str, Any]:
+    def fn(s, it: Item, r: Repo) -> None:
+        if not (it.status == "failed" or (it.status == "held" and it.held_from == "failed")):
+            raise ApiError(409, "BAD_STATUS", "only a failed item is retried")
+        if not _budget_left(it, r):
+            raise _exhausted(it, r)
+        it.status, it.held_from, it.detail = "queued", "", f"Retry queued (attempt {it.attempt + 1} of {r.max_attempts})"
+    return _transition(ctx, iid, fn)
+
+
+def revise_item(ctx: Any, iid: str, feedback: Any) -> dict[str, Any]:
+    def fn(s, it: Item, r: Repo) -> None:
+        text = feedback.strip() if isinstance(feedback, str) else ""
+        text = text or it.feedback.strip()
+        if not text:
+            raise ApiError(400, "VALIDATION_ERROR", "feedback: what to change", location="feedback")
+        if len(text) > 50_000:
+            raise ApiError(400, "VALIDATION_ERROR", "feedback: too long", location="feedback")
+        if it.status not in ("verified", "review", "failed", "held") or not (it.branch or it.pr_number):
+            raise ApiError(409, "BAD_STATUS", "only finished work (a branch or pull request) can be revised")
+        if it.pr_state in ("merged", "closed"):
+            raise ApiError(409, "BAD_STATUS", f"its pull request is {it.pr_state}")
+        if not _budget_left(it, r):
+            raise _exhausted(it, r)
+        _mark_revision(it, text)
+        it.detail = "Revision queued"
+    return _transition(ctx, iid, fn)
+
+
+def _mark_revision(it: Item, text: str) -> None:
+    done = _list(it.feedback_done)
+    d = feedback_digest(text)
+    if d not in done:
+        done.append(d)
+    it.feedback_done = _dump(done[-50:])
+    it.feedback, it.revised_head = text, it.head_sha
+    it.status, it.held_from = "queued", ""
+
+
+# ---------------------------------------------------------------------- runs (Agent Force missions)
+
+def _mission_entry(it: Item, **ch: Any) -> None:
+    ms = _list(it.missions)
+    for m in reversed(ms):
+        if isinstance(m, dict) and m.get("run_key") == it.run_key:
+            m.update(ch)
+            break
+    it.missions = _dump(ms)
+
+
+async def launch_item(app: Any, iid: str) -> bool:
+    """Claim a queued item (stored attempt and run_key first), then launch its mission. False: not launched."""
+    ctx = app.state.ctx
+    st = state(ctx)
+    if iid in st["busy"]:
+        return False
+    st["busy"].add(iid)
+    try:
+        with ctx.db.write() as s:
+            it = s.get(Item, iid)
+            r = s.get(Repo, it.repo_id) if it else None
+            if it is None or r is None or it.status != "queued" or it.intent or r.paused:
+                return False
+            if not _budget_left(it, r):
+                it.status = "failed"
+                it.detail = f"All {r.max_attempts} attempts are used: raise Max attempts to try again"
+                return False
+            it.attempt += 1
+            it.run_key = f"{it.id}:{it.attempt}"
+            it.status, it.mission_id = "running", ""
+            it.detail = f"Launching (attempt {it.attempt} of {r.max_attempts})"
+            ms = _list(it.missions)
+            ms.append({"attempt": it.attempt, "run_key": it.run_key, "mission_id": "",
+                       "kind": "revision" if it.feedback and (it.branch or it.pr_number) else "run",
+                       "status": "launching", "started_at": _iso(_now()), "finished_at": ""})
+            it.missions = _dump(ms[-100:])
+            s.flush()
+            repo, item = repo_dict(r), item_dict(it)
+        notify(ctx, repo["id"], iid)
+        await _send_launch(app, repo, item)
+        return True
+    finally:
+        st["busy"].discard(iid)
+
+
+async def _send_launch(app: Any, repo: dict[str, Any], item: dict[str, Any]) -> None:
+    ctx = app.state.ctx
+    key = item["run_key"]
+    try:
+        mid = _str(await _call(adapter("force").launch(app, repo, item)), 200).strip()
+        if not mid:
+            raise ValueError("Agent Force returned no mission id")
+    except Exception as exc:  # noqa: BLE001
+        with ctx.db.write() as s:
+            it = s.get(Item, item["id"])
+            if it is not None and it.status == "running" and it.run_key == key and not it.mission_id:
+                it.status, it.detail = "failed", f"Launch failed: {_err(exc)}"
+                _mission_entry(it, status="failed", finished_at=_iso(_now()), detail=it.detail)
+        notify(ctx, repo["id"], item["id"])
+        return
+    with ctx.db.write() as s:
+        it = s.get(Item, item["id"])
+        if it is not None and it.status == "running" and it.run_key == key:
+            it.mission_id, it.detail = mid, "Running"
+            _mission_entry(it, mission_id=mid, status="running")
+    notify(ctx, repo["id"], item["id"])
+
+
+async def relaunch_item(app: Any, iid: str) -> bool:
+    """A claimed attempt whose launch the server lost (it stopped meanwhile): send it again with the same run_key."""
+    ctx = app.state.ctx
+    st = state(ctx)
+    if iid in st["busy"]:
+        return False
+    st["busy"].add(iid)
+    try:
+        with ctx.db.read() as s:
+            it = s.get(Item, iid)
+            r = s.get(Repo, it.repo_id) if it else None
+            if it is None or r is None or it.status != "running" or it.mission_id or not it.run_key or r.paused:
+                return False
+            repo, item = repo_dict(r), item_dict(it)
+        await _send_launch(app, repo, item)
+        return True
+    finally:
+        st["busy"].discard(iid)
+
+
+async def inspect_item(app: Any, iid: str) -> dict[str, Any] | None:
+    ctx = app.state.ctx
+    with ctx.db.read() as s:
+        it = s.get(Item, iid)
+        if it is None or it.status != "running" or not it.mission_id:
+            return None
+        repo, item = repo_dict(_repo(s, it.repo_id)), item_dict(it)
+    res = await _call(adapter("force").inspect_mission(app, repo, item))
+    res = res if isinstance(res, dict) else {}
+    status = res.get("status")
+    if status not in ("running", "failed", "verified"):
+        raise ValueError(f"unknown mission status {status!r}")
+    with ctx.db.write() as s:
+        it = s.get(Item, iid)
+        if it is None or it.status != "running" or it.mission_id != item["mission_id"]:
+            return None
+        detail = _str(res.get("detail"), 5000)
+        if status == "running":
+            it.detail = detail or "Running"
+        else:
+            for k in ("commit", "branch", "base_sha", "evidence"):
+                v = _str(res.get(k)).strip()
+                if v or status == "verified":
+                    setattr(it, k, v or getattr(it, k))
+            it.status = status
+            it.detail = detail or ("Verified" if status == "verified" else "The mission failed")
+            _mission_entry(it, status=status, finished_at=_iso(_now()), detail=it.detail[:500])
+        s.flush()
+        out = item_dict(it)
+    notify(ctx, out["repo_id"], iid)
+    return out
+
+
+# ---------------------------------------------------------------------- GitHub (pull requests)
+
+def _begin_remote(ctx: Any, iid: str, op: str, check: Callable[[Item, Repo], None], cap: str | None) -> tuple[dict, dict] | None:
+    """Record the intent of a remote action, checking the item (and, for automation, the repository's current
+    policy) in the same transaction. None: automation is no longer allowed."""
+    with ctx.db.write() as s:
+        it = _item(s, iid)
+        r = _repo(s, it.repo_id)
+        if it.intent:
+            raise ApiError(409, "ITEM_BUSY", f"a {_intent(it).get('op', 'GitHub')} of this item is in progress or was interrupted")
+        check(it, r)
+        if cap is not None and cap not in caps(r):
+            return None
+        it.intent = _dump({"op": op, "key": it.run_key, "head": it.head_sha, "at": _iso(_now())})
+        s.flush()
+        return repo_dict(r), item_dict(it)
+
+
+async def _remote(app: Any, iid: str, op: str, check: Callable[[Item, Repo], None], cap: str | None,
+                  call: Callable[[dict, dict], Any], done: Callable[[Item, Any], None], failed: Callable[[Item, str], None]) -> dict[str, Any] | None:
+    ctx = app.state.ctx
+    st = state(ctx)
+    if iid in st["busy"]:
+        raise ApiError(409, "ITEM_BUSY", "a run or GitHub action of this item is in progress")
+    st["busy"].add(iid)
+    try:
+        begun = _begin_remote(ctx, iid, op, check, cap)
+        if begun is None:
+            return None
+        repo, item = begun
+        notify(ctx, repo["id"], iid)
+        try:
+            res = await _call(call(repo, item))
+        except Exception as exc:  # noqa: BLE001
+            msg = _err(exc)
+            with ctx.db.write() as s:
+                it = s.get(Item, iid)
+                if it is not None:
+                    it.intent = ""
+                    failed(it, msg)
+            notify(ctx, repo["id"], iid)
+            if cap is None:
+                raise ApiError(502, "GITHUB_FAILED", msg) from exc
+            return None
+        with ctx.db.write() as s:
+            it = s.get(Item, iid)
+            if it is None:
+                return None
+            it.intent = ""
+            done(it, res)
+            s.flush()
+            out = item_dict(it)
+        notify(ctx, repo["id"], iid)
+        return out
+    finally:
+        st["busy"].discard(iid)
+
+
+async def publish_item(app: Any, iid: str, auto: bool = False) -> dict[str, Any] | None:
+    def check(it: Item, r: Repo) -> None:
+        if it.status != "verified":
+            raise ApiError(409, "BAD_STATUS", "only verified work is published")
+        if not it.branch:
+            raise ApiError(409, "NO_BRANCH", "the run left no branch to publish")
+
+    def done(it: Item, res: Any) -> None:
+        res = res if isinstance(res, dict) else {}
+        n = _int(res.get("pr_number")) or it.pr_number
+        if n is None:
+            it.held_from, it.status = it.status, "held"
+            it.detail = "GitHub did not say which pull request was published — held: check GitHub, then Publish again"
+            return
+        updated = it.pr_number is not None
+        it.pr_number, it.pr_url = n, _str(res.get("pr_url"), 1000) or it.pr_url
+        it.published_sha = it.commit or it.published_sha
+        state_ = res.get("pr_state")
+        it.pr_state = state_ if state_ in PR_STATES else "open"
+        # the feedback was addressed by this push; the next check of the pull request brings what is left
+        it.status, it.ci, it.approved, it.checked_at, it.feedback = "review", "pending", False, None, ""
+        it.detail = f"Pull request #{n} {'updated' if updated else 'opened'}"
+
+    def failed(it: Item, msg: str) -> None:
+        it.detail = f"Publishing failed: {msg}"
+        if auto:
+            it.held_from, it.status = it.status, "held"
+            it.detail += " — held: check GitHub, then Publish again (the branch is reused)"
+
+    with app.state.ctx.db.read() as s:
+        cap = ("republish" if _item(s, iid).pr_number else "publish") if auto else None
+    return await _remote(app, iid, "publish", check, cap, lambda r, i: adapter("github").publish(r, i), done, failed)
+
+
+def apply_pr(it: Item, res: dict[str, Any]) -> None:
+    pr_state = res.get("pr_state")
+    ci = res.get("ci")
+    it.pr_state = pr_state if pr_state in PR_STATES else it.pr_state
+    it.ci = ci if ci in CI_STATES else "unknown"
+    it.feedback = _str(res.get("feedback"), 50_000).strip() if it.status not in ("queued", "running") else it.feedback
+    it.head_sha = _str(res.get("head_sha"), 64).strip() or it.head_sha
+    it.approved = bool(res.get("approved"))
+    it.checked_at = _now()
+    if it.status in ("queued", "running"):
+        return  # a revision is under way: its result decides
+    if it.pr_state == "merged":
+        it.status, it.held_from, it.detail = "merged", "", "Merged"
+    elif it.pr_state == "closed" and it.status in ("review", "verified", "held"):
+        it.status, it.held_from, it.detail = "held", "backlog", "The pull request was closed without merging"
+    elif it.status == "review":
+        bits = [f"CI {it.ci}"] + (["approved"] if it.approved else []) + (["changes requested"] if it.feedback else []) \
+            + (["conflicts with the base"] if it.pr_state == "conflict" else [])
+        it.detail = "Pull request: " + ", ".join(bits)
+
+
+async def refresh_item(app: Any, iid: str) -> dict[str, Any] | None:
+    ctx = app.state.ctx
+    with ctx.db.read() as s:
+        it = _item(s, iid)
+        repo, item = repo_dict(_repo(s, it.repo_id)), item_dict(it)
+    if item["pr_number"] is None:
+        if item["status"] == "running" and item["mission_id"]:
+            return await inspect_item(app, iid) or item
+        return item
+    res = await _call(adapter("github").check_pr(repo, item))
+    res = res if isinstance(res, dict) else {}
+    with ctx.db.write() as s:
+        it = s.get(Item, iid)
+        if it is None or it.pr_number != item["pr_number"]:
+            return None
+        apply_pr(it, res)
+        s.flush()
+        out = item_dict(it)
+    notify(ctx, out["repo_id"], iid)
+    return out
+
+
+async def merge_item(app: Any, iid: str, auto: bool = False) -> dict[str, Any] | None:
+    def check(it: Item, r: Repo) -> None:
+        if it.status != "review" or it.pr_number is None:
+            raise ApiError(409, "BAD_STATUS", "only an item in review is merged")
+        if it.pr_state != "open":
+            raise ApiError(409, "PR_NOT_OPEN", f"the pull request is {it.pr_state or 'unknown'}: refresh it first")
+        if auto and not (it.approved and it.ci == "passed" and not it.feedback and it.checked_at is not None):
+            raise ApiError(409, "NOT_READY", "not approved with passing checks")
+
+    def done(it: Item, res: Any) -> None:
+        it.status, it.pr_state, it.detail = "merged", "merged", "Merged"
+
+    def failed(it: Item, msg: str) -> None:
+        it.detail = f"Merging failed: {msg}"
+        if auto:
+            it.held_from, it.status = it.status, "held"
+            it.detail += " — held: check the pull request"
+
+    return await _remote(app, iid, "merge", check, "merge" if auto else None,
+                         lambda r, i: adapter("github").merge(r, i), done, failed)
+
+
+async def ready_item(app: Any, iid: str) -> dict[str, Any] | None:
+    """Mark a draft pull request ready for review."""
+    def check(it: Item, r: Repo) -> None:
+        if it.status != "review" or it.pr_number is None:
+            raise ApiError(409, "BAD_STATUS", "only an item in review has a pull request to mark ready")
+        if it.pr_state != "draft":
+            raise ApiError(409, "PR_NOT_DRAFT", f"the pull request is {it.pr_state or 'unknown'}, not a draft")
+
+    def done(it: Item, res: Any) -> None:
+        res = res if isinstance(res, dict) else {}
+        st_ = res.get("pr_state")
+        it.pr_state = st_ if st_ in PR_STATES else "open"
+        it.pr_url = _str(res.get("pr_url"), 1000) or it.pr_url
+        it.pr_number = _int(res.get("pr_number")) or it.pr_number
+        it.checked_at = None  # checked again before any automatic merge
+        it.detail = "Pull request marked ready for review"
+
+    def failed(it: Item, msg: str) -> None:
+        it.detail = f"Marking ready failed: {msg}"
+
+    return await _remote(app, iid, "ready", check, None, lambda r, i: adapter("github").ready(r, i), done, failed)
+
+
+# ---------------------------------------------------------------------- restart
+
+def recover(ctx: Any) -> int:
+    """After a restart: remote actions that may or may not have happened are never repeated automatically. Runs
+    keep going (their missions are inspected again; a lost launch is re-sent with its run_key by the scheduler)."""
+    n = 0
+    with ctx.db.write() as s:
+        for it in s.query(Item).filter(Item.intent != "").all():
+            op = _intent(it).get("op")
+            it.intent = ""
+            if op in ("merge", "ready"):
+                it.ci, it.checked_at = "unknown", None  # the next check of the pull request tells whether it happened
+                it.detail = f"{'A merge' if op == 'merge' else 'Marking ready'} was interrupted by a restart: refresh to see whether it happened"
+            else:
+                if it.status != "held":
+                    it.held_from, it.status = it.status, "held"
+                it.detail = "Publishing was interrupted by a restart — check GitHub, then Publish again (the branch is reused)"
+            n += 1
+    return n
+
+
+# ---------------------------------------------------------------------- the scheduler
+
+async def tick(app: Any) -> None:
+    ctx = app.state.ctx
+    async with state(ctx)["lock"]:
+        with ctx.db.read() as s:
+            rids = [r.id for r in s.query(Repo).order_by(Repo.created_at).all()]
+        for rid in rids:
+            try:
+                await _tick_repo(app, rid)
+            except Exception as exc:  # noqa: BLE001 - one repository never stops the others
+                log.warning("engineering: pass of %s failed: %r", rid, exc)
+
+
+def _ids(ctx: Any, rid: str, pred: Callable[[Item], bool]) -> list[str]:
+    with ctx.db.read() as s:
+        return [i.id for i in _repo_items(s, rid) if pred(i)]
+
+
+def _repo_now(ctx: Any, rid: str) -> Repo | None:
+    with ctx.db.read() as s:
+        r = s.get(Repo, rid)
+        if r is not None:
+            s.expunge(r)
+        return r
+
+
+async def _tick_repo(app: Any, rid: str) -> None:
+    ctx = app.state.ctx
+    st = state(ctx)
+    r = _repo_now(ctx, rid)
+    if r is None:
+        return
+    if r.auto_sync and _age(r.synced_at) >= SYNC_SECONDS and rid not in st["syncing"]:
+        try:
+            await sync_repo(app, rid)
+        except ApiError:
+            pass  # recorded in the repository's error
+    for iid in _ids(ctx, rid, lambda i: i.status == "running" and bool(i.mission_id) and i.id not in st["busy"]):
+        try:
+            await inspect_item(app, iid)
+        except Exception as exc:  # noqa: BLE001
+            _note(ctx, iid, f"Could not check the mission: {_err(exc)}")
+    for iid in _ids(ctx, rid, lambda i: i.status == "running" and not i.mission_id and bool(i.run_key)):
+        await relaunch_item(app, iid)
+    r = _repo_now(ctx, rid)
+    if r is None:
+        return
+    can = caps(r)
+    if "refresh" in CAPS.get(r.mode, ()):  # read-only: also while paused
+        for iid in _ids(ctx, rid, lambda i: i.status == "review" and i.pr_number is not None and not i.intent
+                        and _age(i.checked_at) >= REFRESH_SECONDS):
+            try:
+                await refresh_item(app, iid)
+            except Exception as exc:  # noqa: BLE001
+                _note(ctx, iid, f"Could not check the pull request: {_err(exc)}")
+    if r.paused:
+        return
+    if "retry" in can:
+        _auto_requeue(ctx, rid, "retry", lambda i, rr: i.status == "failed", "Retrying automatically")
+    if "queue" in can:
+        wanted = {x.lower() for x in _list(r.labels)}
+        _auto_requeue(ctx, rid, "queue", lambda i, rr: i.status == "backlog" and (
+            not wanted or bool(wanted & {x.lower() for x in _list(i.labels)})), "Queued automatically")
+    if "publish" in can or "republish" in can:
+        for iid in _ids(ctx, rid, lambda i: i.status == "verified" and bool(i.branch) and not i.intent):
+            try:
+                await publish_item(app, iid, auto=True)
+            except ApiError:
+                pass
+    if "revise" in can:
+        for iid in _ids(ctx, rid, lambda i: i.status == "review" and not i.intent):
+            _auto_revise(ctx, iid)
+    if "merge" in can:
+        for iid in _ids(ctx, rid, lambda i: i.status == "review" and i.pr_state == "open" and i.approved
+                        and i.ci == "passed" and not i.feedback and i.checked_at is not None and not i.intent):
+            try:
+                await merge_item(app, iid, auto=True)
+            except ApiError:
+                pass
+    await _dispatch(app, rid)
+
+
+def _note(ctx: Any, iid: str, detail: str) -> None:
+    with ctx.db.write() as s:
+        it = s.get(Item, iid)
+        if it is not None and it.detail != detail:
+            it.detail = detail
+
+
+def _auto_requeue(ctx: Any, rid: str, cap: str, pred: Callable[[Item, Repo], bool], detail: str) -> None:
+    changed = False
+    with ctx.db.write() as s:
+        r = s.get(Repo, rid)
+        if r is None or cap not in caps(r):
+            return
+        for it in _repo_items(s, rid):
+            if it.intent or not pred(it, r) or not _budget_left(it, r):
+                continue
+            if it.status == "backlog":
+                _fresh(it)
+            it.status, it.detail = "queued", detail
+            changed = True
+    if changed:
+        notify(ctx, rid)
+
+
+def _auto_revise(ctx: Any, iid: str) -> None:
+    with ctx.db.write() as s:
+        it = s.get(Item, iid)
+        r = s.get(Repo, it.repo_id) if it else None
+        if it is None or r is None or it.status != "review" or it.intent or "revise" not in caps(r) or it.checked_at is None:
+            return
+        if it.pr_state not in ("open", "draft", "conflict"):
+            return
+        parts = [it.feedback.strip()] if it.feedback.strip() else []
+        if it.pr_state == "conflict":
+            parts.append("The pull request conflicts with the base branch: rebase it and resolve the conflicts.")
+        if it.ci == "failed" and not it.feedback.strip():
+            parts.append("CI checks failed on the pull request: fix them.")
+        text = "\n\n".join(parts)
+        if not text:
+            return
+        if feedback_digest(text) in _list(it.feedback_done):
+            note = "The same feedback came back after a revision: it needs you (Revise to try again)"
+            if it.detail != note:
+                it.detail = note
+            return
+        if it.head_sha and it.head_sha == it.revised_head:
+            return  # nothing new pushed since the last revision
+        if not _budget_left(it, r):
+            note = f"Feedback waits: all {r.max_attempts} attempts are used"
+            if it.detail != note:
+                it.detail = note
+            return
+        _mark_revision(it, text)
+        it.detail = "Revising for the pull request's feedback (automatic)"
+        rid = it.repo_id
+    notify(ctx, rid, iid)
+
+
+async def _dispatch(app: Any, rid: str) -> None:
+    ctx = app.state.ctx
+    while True:
+        with ctx.db.write() as s:
+            r = s.get(Repo, rid)
+            if r is None or r.paused:
+                return
+            items = _repo_items(s, rid)
+            queued = sorted((i for i in items if i.status == "queued" and not i.intent), key=lambda i: _order(i, {x.lower() for x in _list(r.labels)}))
+            if not queued:
+                return
+            if not r.team_id:
+                if not r.error:
+                    r.error = "Choose an Agent Force team to run queued items"
+                return
+            running = sum(1 for i in items if i.status == "running")
+            pick = None
+            for i in queued:
+                why = _blocker(s, i, items)
+                if why:
+                    if i.detail != why:
+                        i.detail = why
+                    continue
+                if pick is None and running < r.concurrency and i.id not in state(ctx)["busy"]:
+                    pick = i.id
+            if pick is None:
+                return
+            fresh = next(i for i in queued if i.id == pick)
+            check = fresh.source == "github" and not (fresh.feedback and (fresh.branch or fresh.pr_number))
+            repo, item = repo_dict(r), item_dict(fresh)
+        if check and not await _eligible(app, repo, item):
+            continue
+        if not await launch_item(app, pick):
+            return
+
+
+async def _eligible(app: Any, repo: dict[str, Any], item: dict[str, Any]) -> bool:
+    """GitHub confirms a fresh run of an issue (still open, same repository, matching the filter); else it is held."""
+    ctx = app.state.ctx
+    try:
+        fn = getattr(adapter("github"), "eligible", None)
+        ok = True if fn is None else bool(await _call(fn(repo, item)))
+        why = "" if ok else "Held: GitHub says the issue is no longer eligible (closed, moved or filtered out)"
+    except Exception as exc:  # noqa: BLE001
+        ok, why = False, f"Held: could not confirm the issue on GitHub: {_err(exc)}"
+    if ok:
+        return True
+    with ctx.db.write() as s:
+        it = s.get(Item, item["id"])
+        if it is not None and it.status == "queued":
+            it.status, it.held_from, it.detail = "held", "queued", why
+    notify(ctx, repo["id"], item["id"])
+    return False
+
+
+async def _loop(app: Any) -> None:
+    while True:
+        await asyncio.sleep(TICK)
+        try:
+            await tick(app)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            log.warning("engineering scheduler pass failed: %r", exc)
+
+
+async def start(app: Any) -> None:
+    ctx = app.state.ctx
+    n = await asyncio.to_thread(recover, ctx)
+    if n:
+        log.info("engineering: %d GitHub actions interrupted by the restart need checking", n)
+    state(ctx)["task"] = asyncio.ensure_future(_loop(app))
+
+
+async def stop(app: Any) -> None:
+    st = state(app.state.ctx)
+    t, st["task"] = st["task"], None
+    if t is not None:
+        t.cancel()
+        await asyncio.gather(t, return_exceptions=True)

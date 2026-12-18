@@ -305,9 +305,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         from . import improve_sessions
 
         await improve_sessions.start(app)  # Validate & Improve: interrupted sessions fail; the schedule
+        from . import engineering_queue
+
+        await engineering_queue.start(app)  # Engineering: interrupted GitHub actions held; runs followed again
         try:
             yield
         finally:
+            await engineering_queue.stop(app)
             await improve_sessions.stop(app)
             await studio_routes.stop(ctx)
             await workflow_routes.stop(ctx)
@@ -466,6 +470,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from . import improve
 
     api.include_router(improve.router)
+    from . import engineering
+
+    api.include_router(engineering.router)
     app.include_router(api)
     app.include_router(dev_proxy.router)  # /dev-editor/<id>/… (the editor, through the app's login)
 

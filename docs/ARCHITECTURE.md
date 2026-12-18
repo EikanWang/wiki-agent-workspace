@@ -295,6 +295,11 @@ backend/app/
                    discussions, cases, sessions, results and candidate definitions. improve_agent.py builds the CLI
                    requests; improve_eval.py checks acceptance criteria. improve_sessions.py drives baseline runs,
                    improvement rounds, final checks and scheduling. Applying a candidate is a separate user action.
+  engineering.py   Engineering (/engineering, the GitHub owner only): repositories, their synced GitHub backlog and
+                   your own tasks, run by Agent Force teams up to a merged pull request. engineering_queue.py keeps
+                   the queue (engineering_repos / engineering_items), the scheduler pass (sync, mission inspection,
+                   PR checks, mode-gated automation, dependency / conflict-aware dispatch) and restart recovery;
+                   engineering_force.py and engineering_github.py are its adapters. See ENGINEERING_QUEUE.md
   agent_systems.py Agent systems: teams of agents designed in the UI (roles, instructions, provider / model, skills,
                    machine, web search / read only / approval) linked by delegate / handoff / review; a node can be a
                    module (type "module", system_id of another saved system, optional max_turns) that works as one

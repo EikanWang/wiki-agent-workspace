@@ -47,6 +47,7 @@ github_pr_drafts, review_cases, review_lessons: per pull request / repository (o
 machines ── machine_jobs, machine_recipe_state *─1 machine_recipes   (by machine name)
 bench_defs, bench_runs (soft ref → dev_workspaces, dev_task_runs)
 kv_settings, todos, login_sessions, idempotency_keys, alembic_version: standalone
+engineering_repos 1─* engineering_items
 ```
 
 ---
@@ -266,6 +267,71 @@ once. Its discussions with the agent are `kv_settings` `insights_disc:@todos:tod
 | `created_at` | DATETIME | Added. |
 | `updated_at` | DATETIME | Last change. |
 | `done_at` | DATETIME, nullable | When it was marked done (null while not done). |
+
+## `engineering_repos` — Engineering repositories
+
+A repository whose GitHub backlog and your own tasks Agent Force teams work through (`backend/app/engineering_queue.py`,
+[ENGINEERING_QUEUE.md](ENGINEERING_QUEUE.md)). Removing one removes its items.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `id` | UUID, PK | Repository id. |
+| `slug` | VARCHAR(200), unique | `owner/name` on GitHub. |
+| `path` | TEXT | Its Git checkout on this server (absolute). |
+| `base` | VARCHAR(200) | The branch pull requests target (default `main`). |
+| `project_id`, `team_id` | TEXT | The Agent Force project and team that run its items (empty: none chosen; nothing is launched). |
+| `setup` | TEXT | Setup instructions given to the team with every run. |
+| `mode` | VARCHAR(12) | What the scheduler does on its own: `manual`, `assisted` (default), `development`, `maintenance`, `automatic`. |
+| `paused` | BOOLEAN | No launches and no automatic actions (missions and pull requests are still checked). |
+| `concurrency` | INTEGER | Missions running at once (1–16, default 1). |
+| `max_attempts` | INTEGER | Runs of one item, retries and revisions included (1–20, default 3). |
+| `labels` | TEXT (JSON) | Issue labels automatic queueing takes (empty: all) and that go first among equal priorities. |
+| `auto_sync` | BOOLEAN | Sync the backlog from GitHub every 30 minutes (default off). |
+| `error` | TEXT | The last sync failure or what blocks dispatch (empty: none). |
+| `synced_at` | DATETIME, nullable | Last sync (or failed attempt). |
+| `created_at` | DATETIME | Added. |
+| `updated_at` | DATETIME | Last change. |
+
+## `engineering_items` — Engineering backlog items and their runs
+
+One open GitHub issue (unique per repository and `number`) or task of yours (`number` null), from the backlog through
+its runs to a merged pull request.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `id` | UUID, PK | Item id. |
+| `repo_id` | UUID FK → `engineering_repos`, indexed | Its repository. |
+| `source` | VARCHAR(8) | `github` (a synced issue) or `manual` (your task). |
+| `title`, `body` | TEXT | The issue's or task's title and text. |
+| `number` | INTEGER, nullable | The issue number (null for a task). |
+| `url` | TEXT | The issue's link. |
+| `labels` | TEXT (JSON) | The issue's labels. |
+| `priority` | VARCHAR(8) | `high`, `medium` or `low` (from labels such as `P1` / `urgent` / `low` until you set it). |
+| `depends_on` | TEXT (JSON) | Ids of items of the same repository that must be merged or closed first (from "depends on #N" / "blocked by #N" until you set them; never a cycle). |
+| `conflicts` | TEXT (JSON) | Conflict keys (lower case): an item does not start while another one sharing a key has work that has not landed. |
+| `pinned` | BOOLEAN | You edited priority, dependencies or conflicts: syncs no longer change them. |
+| `status` | VARCHAR(10) | `backlog`, `queued`, `running`, `failed`, `verified`, `review`, `merged`, `closed`, `held`. |
+| `held_from` | VARCHAR(10) | The status before it was held (`backlog`: its pull request was closed; queueing it starts over). |
+| `detail` | TEXT | What is happening or why it waits. |
+| `attempt` | INTEGER | Runs launched so far, revisions included (never reset). |
+| `run_key` | VARCHAR(80) | The current attempt's identity `<id>:<attempt>`, stored before the launch and sent with it (idempotency key; a lost launch is re-sent with it). |
+| `mission_id` | TEXT | The current attempt's Agent Force mission (empty while launching). |
+| `missions` | TEXT (JSON) | Every attempt: `{attempt, run_key, mission_id, kind (run / revision), status, started_at, finished_at, detail}`. |
+| `commit`, `branch`, `base_sha`, `evidence` | TEXT | What the last verified (or failed) mission reported. |
+| `pr_number` | INTEGER, nullable | Its pull request. |
+| `pr_url` | TEXT | Its link. |
+| `pr_state` | VARCHAR(10) | `draft`, `open`, `merged`, `closed`, `conflict` (empty: none). |
+| `ci` | VARCHAR(10) | `pending`, `passed`, `failed`, `unknown`. |
+| `feedback` | TEXT | The pull request's actionable feedback, or what a queued revision addresses. |
+| `feedback_done` | TEXT (JSON) | Digests of feedback already revised for (links, SHAs and numbers ignored): not revised for again automatically. |
+| `revised_head` | VARCHAR(64) | The pull request head when the last revision was queued. |
+| `head_sha` | VARCHAR(64) | The pull request's head commit at the last check. |
+| `published_sha` | VARCHAR(64) | The commit last published successfully (the run's `commit`); kept across revisions, apart from `head_sha`. |
+| `approved` | BOOLEAN | Approved at the last check. |
+| `intent` | TEXT (JSON) | A GitHub action under way (`{op: publish / merge, key, head, at}`), recorded before it is sent; one left by a restart is never repeated automatically. |
+| `checked_at` | DATETIME, nullable | Last check of the pull request (null: needs one before automatic merges and revisions). |
+| `created_at` | DATETIME | Added. |
+| `updated_at` | DATETIME | Last change. |
 
 ## `documents` — identity of a Markdown file
 
