@@ -186,9 +186,11 @@ DOCUMENT_ENDS = {f"core.document-{name.lower()}-end@1": (name, media)
                  for name, media in {**DOCUMENT_FORMATS, "Markdown": "text/markdown"}.items()}
 
 
-def core_types(db: Any, used: set[str] | None = None) -> dict[str, Any]:
-    types = {r[0]: json.loads(r[1])["type"] for r in
-             db.execute("SELECT ref, descriptor FROM capability WHERE kind='type' ORDER BY ref")}
+def core_types(db: Any, used: set[str] | None = None, upto: int | None = None) -> dict[str, Any]:
+    """The catalog types (with the document presets `used` reaches); `upto`: those installed by that seq."""
+    types = {r[0]: json.loads(r[1])["type"] for r in db.execute(
+        "SELECT ref, descriptor FROM capability WHERE kind='type'" + ("" if upto is None else " AND installed_seq<=?")
+        + " ORDER BY ref", () if upto is None else (upto,))}
     # Offer document presets even in already initialized stores. Never reuse a name that an older
     # project owns: core names are store-wide and take precedence when pinning project types.
     if used is not None and used.isdisjoint(DOCUMENT_FORMATS):
@@ -253,8 +255,11 @@ def interface_types(iface: dict[str, Any]) -> set[str]:
     return names
 
 
-def collect(db: Any, kind: str, body: dict[str, Any], pins: list[tuple[str, str]], key: str = "draft") -> Closure:
-    """The closure of one component body (a draft or a revision) with the pins it holds."""
+def collect(db: Any, kind: str, body: dict[str, Any], pins: list[tuple[str, str]], key: str = "draft",
+            known: tuple[str, ...] = ()) -> Closure:
+    """The closure of one component body (a draft or a revision) with the pins it holds. `known`: the releases this
+    revision was realised as before; a pack installed since then adds catalog types (and so would rename the
+    release), so the catalog as one of them saw it is taken when it reproduces that release."""
     cl = Closure()
     used: set[str] = set()
     caps = descriptors(db)
@@ -340,6 +345,15 @@ def collect(db: Any, kind: str, body: dict[str, Any], pins: list[tuple[str, str]
     # The core type digest identifies a release. Unrelated workflows must keep their pre-preset
     # release IDs so that historical runs still reopen. The palette offers every available type.
     cl.core_types = core_types(db, None if key == "palette" else used)
+    if known and cl.release not in known:
+        current = cl.core_types
+        for (seq,) in db.execute("SELECT DISTINCT installed_seq FROM capability WHERE kind='type' "
+                                 "ORDER BY installed_seq DESC").fetchall():
+            cl.core_types = core_types(db, used, seq)
+            if cl.release in known:
+                break
+        else:
+            cl.core_types = current
     return cl
 
 

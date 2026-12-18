@@ -139,11 +139,19 @@ class HostCliProvider:
             from .. import force_runner
             found = force_runner.cwd_of(cur["host"], cur["run"])
             cwd = Path(found) if found else None
+        # the pictures of the run's own frozen inputs that this call's data names, in item order (`message_items`)
+        pictures = []
+        if cur:
+            from .. import message_items
+            try:
+                pictures = cur["host"].session.read(message_items.resolve, cur["run"], request.get("data"))
+            except message_items.PictureLost as exc:
+                raise Fail("image_unavailable", str(exc)) from None
         model = HostAgentModel(ctx, Path(ctx.settings.state_dir) / "workflow-sandbox")
         # the Studio Toolbox is not offered to a CLI: the request carries no tool
         req = dict(request, tools=[])
         fut = asyncio.run_coroutine_threadsafe(model.invoke(req, None, profile={"adapter": ADAPTER, "settings": st},
-                                                            remote=remote, cwd=cwd), loop)
+                                                            remote=remote, cwd=cwd, pictures=pictures), loop)
         t0, got, err = time.time(), None, None
         try:
             got = fut.result(st["timeoutSeconds"] + 30)

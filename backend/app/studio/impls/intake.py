@@ -228,12 +228,52 @@ def _view(st: dict[str, Any], ref: dict[str, Any]) -> dict[str, Any]:
 
 @impl("intake.open")
 def open_(desc: dict[str, Any]):
+    return _opener(mixed=False)
+
+
+@impl("intake.open-mixed")
+def open_mixed(desc: dict[str, Any]):
+    """Open for a MixedMessage request: the same state (sealed over the whole request, items included, so a repeat
+    verifies them too), and a history whose entries carry their message's items: the request's in order, an
+    answer's none (an answer is text)."""
+    return _opener(mixed=True)
+
+
+def _documents(ver: str, req: dict[str, Any]) -> list[dict[str, Any]]:
+    """The document items of a MixedMessage request as messages of their own: version `<request>#items[i]` (i its
+    place among all the items), the document's exact frozen text, so a candidate cites a span of one document by its
+    own byte offsets and never spans two documents or a document and the text."""
+    return [{"version": f"{ver}#items[{i}]", "name": it.get("name"), "text": it["text"]}
+            for i, it in enumerate(req.get("items") or []) if isinstance(it, dict) and isinstance(it.get("text"), str)]
+
+
+def _messages(st: dict[str, Any]) -> list[tuple[str, str, dict[str, Any] | None]]:
+    """The citable messages of an intake state in order: the request text, its documents, then the answers."""
+    return ([(st["request"]["version"], st["request"]["text"], None)] +
+            [(d["version"], d["text"], None) for d in st["request"].get("documents") or []] +
+            [(a["version"], a["text"], a) for a in st["answers"]])
+
+
+def _label(c: dict[str, Any]) -> str:
+    return c["value"] + (f" {c['unit']}" if c.get("unit") else "")
+
+
+def _held(old: dict[str, Any] | None) -> set[str]:
+    """The readings a combined field holds: its value, or every value of its conflict."""
+    if old is None:
+        return set()
+    return set(old["conflict"]) if "conflict" in old else {_label(old)}
+
+
+def _opener(mixed: bool):
     def run(ctx, values):
         req, slot, contract = values["request"], values["slot"], values["contract"]
         if slot.get("tag") == "uninitialized":
             if slot.get("state") is not None:
                 raise InvalidOutput("an uninitialized slot carries no state")
-            body = {"request": {"version": _request_version(ctx, req), "digest": _digest(req), "text": req["text"]},
+            ver = _request_version(ctx, req)
+            body = {"request": {"version": ver, "digest": _digest(req), "text": req["text"],
+                                **({"documents": _documents(ver, req)} if mixed else {})},
                     "contract": _digest(contract), "taskType": contract["taskType"], "answers": [],
                     "unresolved": [f["id"] for f in contract["fields"] if f["required"]], "deadline": None}
             ref = _put(ctx, "intake_state", body)
@@ -246,8 +286,12 @@ def open_(desc: dict[str, Any]):
                 raise InvalidOutput("the carried intake state belongs to another request or contract")
         history = [{"version": body["request"]["version"], "kind": "request", "text": body["request"]["text"],
                     "questionId": None}]
-        history += [{"version": a["version"], "kind": "answer", "text": a["text"], "questionId": a["questionId"]}
-                    for a in body["answers"]]
+        if mixed:  # the request carries its items; each document is then its own citable message
+            history[0]["items"] = list(req.get("items") or [])
+            history += [{"version": d["version"], "kind": "document", "text": d["text"], "questionId": None,
+                         "items": []} for d in body["request"].get("documents") or []]
+        history += [{"version": a["version"], "kind": "answer", "text": a["text"], "questionId": a["questionId"],
+                     **({"items": []} if mixed else {})} for a in body["answers"]]
         return NativeResult("done", {"state": _view(body, ref), "history": history},
                             note=f"{len(body['answers'])} replies so far")
     return run
@@ -315,7 +359,8 @@ def _combine(contract: dict[str, Any], st: dict[str, Any], accepted: list[dict[s
     """Field values in message order: a later message adds compatible facts, an addressed answer settles its asked
     fields, an explicit correction supersedes the value it cites; two readings without precedence conflict."""
     fields = {f["id"]: f for f in contract["fields"]}
-    order = [(st["request"]["version"], None)] + [(a["version"], a) for a in st["answers"]]
+    docs = {d["version"] for d in st["request"].get("documents") or []}
+    order = [(ver, ans) for ver, _, ans in _messages(st)]
     cur: dict[str, dict[str, Any]] = {}
     for ver, ans in order:
         cs = [c for c in accepted if c["version"] == ver]
@@ -336,7 +381,18 @@ def _combine(contract: dict[str, Any], st: dict[str, Any], accepted: list[dict[s
             readings: dict[str, list[dict[str, Any]]] = {}
             for c in mine:
                 readings.setdefault(canonical([c["value"], c["unit"]]), []).append(c)
-            if len(readings) > 1:
+            old = cur.get(fid)
+            doc_conflict = old is not None and "conflict" in old and any(o["version"] in docs for o in old["origins"])
+            if mine and old is not None and (ver in docs or (doc_conflict and fid not in asked)):
+                # a request's documents are read together: a reading never replaces another one of the request, the
+                # field holds every reading (a conflict) until an addressed answer or an explicit correction settles it
+                held = _held(old) | {_label(c) for c in mine}
+                origins = old["origins"] + [_origin(c) for c in mine]
+                # agreeing evidence keeps the field's metadata (what a correction superseded); a conflict keeps it too
+                meta = {k: v for k, v in old.items() if k not in ("value", "unit", "conflict", "origins")}
+                cur[fid] = ({**meta, "value": old["value"], "unit": old["unit"], "origins": origins} if len(held) == 1
+                            else {**meta, "conflict": sorted(held), "origins": origins})
+            elif len(readings) > 1:
                 cur[fid] = {"conflict": sorted({c["value"] + (f" {c['unit']}" if c["unit"] else "") for c in mine}),
                             "origins": [_origin(c) for c in mine]}
             elif readings:
@@ -383,7 +439,7 @@ def validate(desc: dict[str, Any]):
         if st["contract"] != _digest(contract):
             raise InvalidOutput("the intake state was opened under another task contract")
         fields = {f["id"]: f for f in contract["fields"]}
-        texts = {st["request"]["version"]: st["request"]["text"], **{a["version"]: a["text"] for a in st["answers"]}}
+        texts = {ver: text for ver, text, _ in _messages(st)}
         diagnostics: list[str] = []
         if proposal["taskType"] != contract["taskType"]:
             diagnostics.append(f"the proposal names task type {proposal['taskType']!r}; the contract's is used")

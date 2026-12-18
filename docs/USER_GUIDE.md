@@ -2375,6 +2375,15 @@ which close with Escape.
     / model / reasoning picker, Cancel and Retry. You need no workflow, nodes or Studio terms: write what you want in
     your own words, for example *"I want to ask questions about our wiki. Show me where the answer came from. If the
     documents disagree, tell me. Have somebody double-check the facts and the wording before I see it."*
+    - **Combine inputs.** For example, paste a sketch, add two JSON examples and an XML file, then ask
+      *“Design a workflow that converts these examples into this XML format.”* You can also send just a picture,
+      repeat a type, or interleave notes and files. Use **Add files…**, drop files, paste a screenshot, or type
+      a text, Markdown, JSON or XML item. Review the list, reorder items or remove them before sending.
+      Unsent items stay in this tab's memory; reloading the page discards them.
+      Choose a model that can read images. OpenCode in server mode accepts documents only. Retry resends the
+      items. Later messages list earlier inputs by name and type, so attach them again if a new agent needs
+      their contents. To supply data to a run,
+      use **Interact** with a workflow that takes a `MixedMessage`.
     - **Choose who answers, per message.** Under the message box, pick the agent (only those this host can start now
       are offered), its model and its reasoning level, as in any discussion. With nothing picked, the discussion's
       last agent and model answer (a new discussion: your *Agent Studio* preference in **Agent Preferences**, of
@@ -2708,12 +2717,15 @@ which close with Escape.
     - A version whose type does not match the chosen revision's input is dropped, and so is a typed value of an input
       that is gone or changed type.
   - **Inputs**: one field per run input of the chosen revision, with its type and the nodes that read it. The field
-    fits the type. A prompt, question, task or notes input is a multi-line text box. An input named like a folder,
+    fits the type. A `MixedMessage` lets you combine a prompt, images and documents as in **Interact**.
+    A prompt, question, task or notes input is a multi-line text box. An input named like a folder,
     directory, path or repository has a path box with **Browse…**, which browses the machine the run goes to. A list
     of folders has one row per folder, with **+ Add folder**, **Browse and add…**, ↑ and ✕. Numbers, true/false and
     choices have their own controls, a document its source editor, and a structured value the typed value editor.
     If the input already has value versions, pick one (**v1**, **v2** …) instead of **a new value…**. Choosing
     **a new value…** after a version starts from that version's value, not from what you typed before choosing it.
+    To reuse a message with its pictures unchanged, keep the saved version selected. When you copy it into
+    **a new value…**, the dialog copies the text and documents and lists the pictures to attach again.
     A version's value is shown, and copied, only when it has the input's type and that type is read and public in
     every part. Otherwise, the dialog shows 🔒 and the new value starts empty: for a version of another type, for a
     type with restricted fields, or while the types are still being read. Such a version can still be chosen. A list that is not given is left out (an optional one) or marked (a required one);
@@ -2811,7 +2823,7 @@ which close with Escape.
     work, changed mappings and the verdicts of each check.
   - Rules can be conditional (`"expr": "remaining == 7"`), limited to one call path (`"call": "Loop[2]/A"`), or set
     to hold every retry attempt (`"perAttempt": true`).
-- **Messages instead of JSON.** A workflow whose input is a `UserMessage` can be started with a plain-text message
+- **Messages instead of JSON.** A workflow whose input is a `UserMessage` or `MixedMessage` can be started with a message
   (`POST /api/v1/studio/stores/{store}/messages`, target `runtime`). Your text is kept exactly as written, sending
   the same request again (after a lost response) returns the same run, and Design Time messages are refused without
   changing anything. If the workflow interprets the message and something is missing or ambiguous, it asks a
@@ -2820,7 +2832,19 @@ which close with Escape.
   Text in a message or an answer is only data: it never approves anything or grants access. In a workflow's
   Designer, open **Interact** in the side panel. Check the workflow name and frozen revision (the newest is
   preselected; an older one you pick stays picked). Draft edits are excluded. You can write before freezing, but
-  starting a run requires a frozen revision. Enter adds a line; **Start run** or Ctrl/⌘+Enter starts a new run.
+  starting a run requires a frozen revision. For a list of items with or without a written prompt, install
+  the `intake` pack and use `MixedMessage` for the workflow input and the Agent port that reads it. If you
+  installed `intake` before mixed inputs were added, install it again to add the new type. If a project
+  already defines a type with one of the new names, installation stops with `type_name_conflict` and
+  identifies the project and type. Install the pack in a separate store in that case. Existing
+  `UserMessage` workflows keep their original text and reference fields. For an intake loop, choose
+  **Open (mixed message)** and connect its `MixedMessageHistory` output to the Agent that interprets the request.
+  The Agent can read pictures, but fields that require an exact quote need evidence in the prompt, a text
+  document or a clarification answer.
+  For example, add two screenshots and a note between them explaining what changed. **Interact** and Designer
+  **Discussion** each accept up to 32 items per message (16 MiB total): PNG, JPEG or WebP images up to 5 MiB
+  each, and UTF-8 documents such as plain text, Markdown, CSV, JSON and XML up to 128 KiB each.
+  Enter adds a line; **Start run** or Ctrl/⌘+Enter starts a new run.
   **Answer** continues the existing run. The run's transcript, its
   questions (each with its own **Answer** box) and its result appear there; **operation …** on the result opens the
   run on its last step. Approvals the run waits for are listed separately and are given in the run view, never from

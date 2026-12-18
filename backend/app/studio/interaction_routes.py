@@ -59,3 +59,27 @@ async def transcript(name: str, rid: str, request: Request, cut: int | None = No
     if cut is None:
         await interaction.tick(h)
     return await asyncio.to_thread(interaction.transcript, h, actor, rid, cut)
+
+
+@router.get("/stores/{name}/inputs/{ver}/items/{index}")
+async def input_item(name: str, ver: str, index: int, request: Request, ctx: AppContext = Depends(require_auth)):
+    """The content of item `index` of a frozen MixedMessage version (read access to its project): a picture as its
+    image type, a document as plain UTF-8 text (never rendered as its own type on this origin). A version of any
+    other type has no items here (404)."""
+    from fastapi.responses import Response
+
+    from . import message_items, service
+
+    h, actor = await _host_actor(ctx, name, request)
+
+    def get(db):
+        service.input_version(db, actor, ver)  # (404, or 403 without read on its project)
+        return message_items.item_of(db, ver, index)
+    item, raw = await asyncio.to_thread(h.session.read, get)
+    safe = {"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox; default-src 'none'",
+            "Cache-Control": "private, max-age=31536000, immutable"}
+    if "sha256" in item:
+        if raw is None:
+            raise service.missing("the picture is no longer stored")
+        return Response(raw, media_type=item["mediaType"], headers=safe)
+    return Response(str(item.get("text") or ""), media_type="text/plain; charset=utf-8", headers=safe)

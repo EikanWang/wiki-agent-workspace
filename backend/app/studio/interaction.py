@@ -30,7 +30,7 @@ from ..errors import ApiError
 from ..models import WfEvent, WfTransition, WfWait
 from ..workflows.native.grammar import inputs_of
 from ..workflows.native.types import resolve as resolve_type
-from . import release, runs, service
+from . import message_items, release, runs, service
 from .release import canonical, digest_of
 from .service import bad, conflict, forbidden, missing, rejected
 
@@ -38,7 +38,7 @@ TARGETS = ("runtime", "design")
 PURPOSE = "clarification"
 MESSAGE_LIMIT = 64 * 1024
 ATTACHMENT_LIMIT = 128 * 1024
-MESSAGE_KEYS = {"text", "attachmentRefs", "contextRefs", "locale", "fields"}
+MESSAGE_KEYS = {"text", "attachmentRefs", "contextRefs", "locale", "fields", "items"}
 ANSWER_TYPE = "UserRequest"
 URL = re.compile(r"(?i)^[a-z][a-z0-9+.-]*://")
 
@@ -94,15 +94,20 @@ def _refs(db, actor: str, project: str, refs: Any, where: str, kind: str) -> lis
     return list(refs)
 
 
-def _message_value(db, actor: str, project: str, msg: Any, t: dict[str, Any]) -> dict[str, Any]:
+def _message_value(db, actor: str, project: str, msg: Any, t: dict[str, Any], tname: str) -> dict[str, Any]:
     if not isinstance(msg, dict) or not isinstance(msg.get("text"), str):
-        raise bad("message is {text, attachmentRefs?, contextRefs?, locale?}", location="message")
+        raise bad("message is {text, attachmentRefs?, contextRefs?, locale?, items?}", location="message")
     extra = set(msg) - MESSAGE_KEYS
     if extra:
         raise bad(f"unknown message parts {sorted(extra)}", location="message")
     declared = {f["id"]: f for f in t.get("fields") or []}
     text = msg["text"]
-    if not text.strip():
+    items = msg.get("items")
+    mixed = message_items.is_mixed(db, tname)  # (only a MixedMessage input takes documents and pictures)
+    if items is not None and not mixed:
+        raise rejected(f"this input ({tname}) accepts no items: a MixedMessage input does", "unsupported_part",
+                       location="message.items")
+    if not text.strip() and not items:  # (documents and pictures alone are a message)
         raise rejected("the message is empty (whitespace only)", "empty_message", location="message.text")
     if len(text.encode()) > MESSAGE_LIMIT:
         raise rejected(f"the message exceeds {MESSAGE_LIMIT} bytes", "message_too_large", location="message.text")
@@ -118,6 +123,8 @@ def _message_value(db, actor: str, project: str, msg: Any, t: dict[str, Any]) ->
             if part not in declared:
                 raise rejected(f"this input accepts no {part}", "unsupported_part", location=f"message.{part}")
             value[part] = msg[part]
+    if mixed:  # checked, and its pictures kept, as the input is frozen (`message_items`)
+        value["items"] = [] if items is None else items
     return value
 
 
@@ -145,17 +152,22 @@ def send(host: Any, actor: str, body: dict[str, Any], machine: dict[str, Any] | 
 
     def freeze(db):
         def make():
-            value = _message_value(db, actor, project, body.get("message"), t)
+            value = _message_value(db, actor, project, body.get("message"), t, tname)
             origin, base_ver = "message", None
             if base is not None:
                 row = db.execute("SELECT project_id, inputs FROM run_meta WHERE run_id=?", (base,)).fetchone()
                 if row is None or row["project_id"] != project:
                     raise missing("the corrected run is not a run of this project")
                 origin, base_ver = "correction", json.loads(row["inputs"]).get(port)
-            res = service.freeze_input(db, actor, {"project": project, "port": port, "type": tname, "value": value,
-                                                   "origin": origin, "baseVersion": base_ver,
-                                                   "provenance": {"target": "runtime", "revision": rev,
-                                                                  **({"correctionOf": base} if base else {})}})
+            try:
+                res = service.freeze_input(db, actor, {"project": project, "port": port, "type": tname, "value": value,
+                                                       "origin": origin, "baseVersion": base_ver,
+                                                       "provenance": {"target": "runtime", "revision": rev,
+                                                                      **({"correctionOf": base} if base else {})}})
+            except ApiError as exc:  # (an item is named where the message gave it)
+                if (exc.location or "").startswith("value.items"):
+                    exc.location = "message." + exc.location[len("value."):]
+                raise
             return {"inputVersion": res["inputVersion"], "digest": res["digest"], "origin": origin}
         return service.receipt(db, actor, "message", key, service.strip_key(body), make)
     msg = host.session.write(freeze)
@@ -498,17 +510,20 @@ def transcript(host: Any, actor: str, rid: str, cut: int | None = None) -> dict[
     turns = host.session.read(lambda db: db.execute("SELECT * FROM turn WHERE run_id=? ORDER BY turn_no",
                                                     (rid,)).fetchall())
     vers = host.session.read(lambda db: {r["ver_id"]: r for r in db.execute(
-        "SELECT ver_id, value, digest, origin, base_ver FROM input_version WHERE ver_id IN (%s)" % ",".join(
+        "SELECT ver_id, type, value, digest, origin, base_ver, provenance FROM input_version WHERE ver_id IN (%s)" % ",".join(
             "?" * len(turns)), [t["ver_id"] for t in turns]).fetchall()} if turns else {})
     resumed = {e["op"]: e["cursor"] for e in evs if e["kind"] != "wait" and e["op"]}
     items: list[dict[str, Any]] = []
     for t in turns:
         b = json.loads(t["body"])
         v = vers.get(t["ver_id"])
-        text = json.loads(v["value"]).get("text") if v is not None else None
+        val = json.loads(v["value"]) if v is not None else {}
+        text = val.get("text") if isinstance(val, dict) else None
         if t["kind"] == "message":
+            parts = val.get("items") if v is not None and isinstance(val, dict) and message_items.mixed_version(v) else None
             items.append({"kind": "message", "turn": t["turn_no"], "version": t["ver_id"], "text": text,
                           "digest": v["digest"] if v is not None else None, "origin": b.get("origin"), "cursor": 0,
+                          **({"items": parts} if parts else {}),
                           **({"correctionOf": b["correctionOf"]} if b.get("correctionOf") else {})})
     for e in evs:
         if e["kind"] != "wait":

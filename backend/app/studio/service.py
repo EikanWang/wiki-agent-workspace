@@ -1398,8 +1398,12 @@ def freeze_input(db, actor: str, body: dict[str, Any]) -> dict[str, Any]:
         port, t = body.get("port"), body.get("type")
         if not (isinstance(port, str) and grammar.ID_RE.fullmatch(port)):
             raise bad("port is an identifier", location="port")
+        from . import message_items
+
         types = release.known_types(db)
+        mixed = message_items.is_mixed(db, t)  # (the catalog MixedMessage only, never a project type)
         provenance: dict[str, Any] = dict(body.get("provenance") or {})
+        provenance.pop("typeRevision", None)  # (recorded below for a project type only: never the caller's)
         if isinstance(t, str) and t not in types:
             rid = latest_type(db, project, t)
             if rid is None:
@@ -1410,12 +1414,13 @@ def freeze_input(db, actor: str, body: dict[str, Any]) -> dict[str, Any]:
                 types[site[5:]] = json.loads(release._rev(db, dep)["body"])["type"]
         if not isinstance(t, str) or t not in types:
             raise rejected("type names a type of this project or the catalog", "unknown_type", location="type")
-        value = body.get("value")
+        # a MixedMessage's items: documents kept inline, pictures by digest (their bytes stored below)
+        value, blobs = message_items.normalize(body.get("value"), mixed)
         problems = check_value(value, {"ref": t}, types, port)
         if problems:
             raise rejected(problems[0]["message"], problems[0]["code"], problems, location=problems[0]["path"] or port)
         raw = canonical(value)
-        if len(raw) > RUN_INPUT_LIMIT:
+        if len(raw) > (message_items.VALUE_LIMIT if mixed else RUN_INPUT_LIMIT):
             raise bad("input too large", location="value")
         origin = body.get("origin", "input")
         if origin not in ("input", "message", "correction"):
@@ -1424,6 +1429,7 @@ def freeze_input(db, actor: str, body: dict[str, Any]) -> dict[str, Any]:
         if base is not None and not db.execute("SELECT 1 FROM input_version WHERE ver_id=? AND project_id=?",
                                                (base, project)).fetchone():
             raise missing("base version not found")
+        message_items.store(db, blobs)
         vid = "iv_" + new_id()[:16]
         dg = digest_of({"type": t, "value": value})
         db.execute("INSERT INTO input_version(ver_id,project_id,port,type,value,digest,origin,base_ver,provenance,"
@@ -1514,6 +1520,20 @@ def install_packs(db, actor: str, packs: list[str]) -> dict[str, Any]:
     for p in packs:
         if p not in known:
             raise missing(f"{p} is not a capability pack of this build ({', '.join(known)})")
+    # catalog type names are store-wide and win over a project's: a type the packs would add under a name a project
+    # already owns is refused before anything is installed (an installed one stays as it is)
+    have = {r[0] for r in db.execute("SELECT ref FROM capability WHERE kind='type'")}
+    added = sorted({n for p in packs for n in json.loads((CATALOG_DIR / f"{p}.json").read_bytes()).get("types", {})}
+                   - have)
+    owners = db.execute(f"SELECT DISTINCT d.name, p.name FROM definition d JOIN project p USING(project_id) "
+                        f"WHERE d.kind='type' AND d.name IN ({','.join('?' * len(added))}) ORDER BY d.name, p.name",
+                        added).fetchall() if added else []
+    if owners:
+        raise conflict("the packs would add catalog types that projects already define: "
+                       + "; ".join(f"{n} (project {proj})" for n, proj in owners)
+                       + ". This store keeps its project types as they are; install the packs in a separate store",
+                       "type_name_conflict",
+                       types=sorted({r[0] for r in owners}))
     try:
         installed = install_catalog(db, tuple(packs))
     except InterfaceChanged as exc:

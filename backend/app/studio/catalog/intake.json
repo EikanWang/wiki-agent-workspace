@@ -49,6 +49,115 @@
     }
    ]
   },
+  "MessageItem": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "name",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "mediaType",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "text",
+     "type": {
+      "ref": "Text"
+     },
+     "required": false,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "sha256",
+     "type": {
+      "ref": "Text"
+     },
+     "required": false,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "bytes",
+     "type": {
+      "ref": "Integer"
+     },
+     "required": false,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "MixedMessage": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "text",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "attachmentRefs",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "Text"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "contextRefs",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "Text"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "locale",
+     "type": {
+      "ref": "Text"
+     },
+     "required": false,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "items",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "MessageItem"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
   "MessageView": {
    "kind": "record",
    "fields": [
@@ -94,6 +203,65 @@
    "kind": "list",
    "item": {
     "ref": "MessageView"
+   }
+  },
+  "MixedMessageView": {
+   "kind": "record",
+   "fields": [
+    {
+     "id": "version",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "kind",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "text",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    },
+    {
+     "id": "questionId",
+     "type": {
+      "ref": "Text"
+     },
+     "required": true,
+     "nullable": true,
+     "visibility": "public"
+    },
+    {
+     "id": "items",
+     "type": {
+      "kind": "list",
+      "item": {
+       "ref": "MessageItem"
+      }
+     },
+     "required": true,
+     "nullable": false,
+     "visibility": "public"
+    }
+   ]
+  },
+  "MixedMessageHistory": {
+   "kind": "list",
+   "item": {
+    "ref": "MixedMessageView"
    }
   },
   "IntakeRef": {
@@ -989,6 +1157,29 @@
    "outputs": {
     "state": "IntakeState",
     "history": "MessageHistory"
+   },
+   "outcomes": {
+    "done": [
+     "state",
+     "history"
+    ]
+   }
+  },
+  {
+   "ref": "intake.open-mixed@1",
+   "kind": "task",
+   "impl": "intake.open-mixed",
+   "effect": "none",
+   "label": "Open (mixed message)",
+   "description": "First pass (uninitialized slot): builds the intake state from the immutable request and the pinned contract with zero replies. Repeat (active slot): unwraps the carried state and verifies the same request and contract. Emits the state and the restricted message history (the request and the admitted answers only). The mixed version: the request is a MixedMessage. The request entry of the history carries its items in order; each document item follows it as an entry of its own (kind document, version <request>#items[i], its exact text), so a candidate quotes one document by that document's own byte offsets and never across two of them or the request text; the validator accepts those spans against the sealed documents. Pictures are seen, never quoted.",
+   "inputs": {
+    "request": "MixedMessage",
+    "slot": "IntakeSlot",
+    "contract": "IntakeContract"
+   },
+   "outputs": {
+    "state": "IntakeState",
+    "history": "MixedMessageHistory"
    },
    "outcomes": {
     "done": [

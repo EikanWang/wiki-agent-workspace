@@ -271,10 +271,10 @@ class _ScratchHost(hostmod.Host):
         super().__init__(path)
         self._booting = False
 
-    def ensure_release(self, rev_id: str, history: bool = False):
+    def ensure_release(self, rev_id: str, history: bool = False, known: str | None = None):
         if history and self._booting:
             return None
-        return super().ensure_release(rev_id, history)
+        return super().ensure_release(rev_id, history, known)
 
     def secret(self, name: str) -> str | None:
         if not release.SECRET_NAME.fullmatch(name or ""):

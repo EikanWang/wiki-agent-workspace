@@ -614,7 +614,30 @@ All routes are under `/api/v1/studio/stores/{s}`.
 - **Threads.** `GET workflows/{def}/discussions` lists one workflow's threads; `POST discussions/threads {workflow}`
   starts one (no agent is chosen up front), `GET discussions/threads/{t}` reads it. A thread titled
   `Copilot · …` (v9) reads `Discussion · …`, and a stored answer's role `copilot` reads `agent`.
-- **Turns.** `POST discussions/threads/{t}/messages {text, mode: discuss|propose, target?, workflow, model_choice?}`
+- **Mixed inputs.** Discussion and runtime messages accept an optional ordered `items` array. With items,
+  `text` may be empty. Types can repeat. Each item has `name`, `mediaType` and one content field: `text` for
+  UTF-8 documents (`text/*`, JSON, XML and structured `+json` or `+xml` types), or `data_url` for a base64
+  PNG, JPEG or WebP data URL. Limits: 32 items, 128 KiB per document, 5 MiB per picture, 16 MiB total before
+  base64 encoding. Discussion responses show item names and media types without the content.
+  The store keeps the contents as blobs with the message. The current turn, automatic repair and retry receive
+  the documents in the prompt and temporary image files. History includes only names and media types. A provider
+  with `images: false` (OpenCode in server mode) refuses pictures with `409 images_unsupported`.
+
+  For example, these fields ask the agent to compare two JSON documents with the same filename. Their positions
+  distinguish the two versions. The intervening note is a separate item.
+
+  ```json
+  {
+    "text": "Compare the reports.",
+    "items": [
+      {"name": "report.json", "mediaType": "application/json", "text": "{\"count\": 7}"},
+      {"name": "note.txt", "mediaType": "text/plain", "text": "The second report excludes archived entries."},
+      {"name": "report.json", "mediaType": "application/json", "text": "{\"count\": 5}"}
+    ]
+  }
+  ```
+
+- **Turns.** `POST discussions/threads/{t}/messages {text, items?, mode: discuss|propose, target?, workflow, model_choice?}`
   stores the author's message and a pending answer (`202`; `409 discussion_busy` while one is answered) and answers
   in the background. `model_choice` is `{provider, model, variant}` as in every discussion: none (or the one in use)
   keeps the thread's session (`SessionService.session_for_model`); another one gets a session of that agent, model
@@ -1042,14 +1065,30 @@ The debugger (`studio/debug.py`, routes in `studio/routes_debug.py` under `/api/
 
 ## Messages and clarification (Run Time)
 
-A workflow whose run input is a `UserMessage` record (`{text, attachmentRefs, contextRefs, locale?}`) can be
-started from a message instead of JSON. Every message names its target explicitly: `runtime` runs the selected frozen
+A workflow whose run input is a `UserMessage` record (`{text, attachmentRefs, contextRefs, locale?}`) or a
+`MixedMessage` can be started from a message instead of JSON. For `MixedMessage`, `message` can also include `items` in the
+[Designer discussion](#designer-discussion) format. Every message names its target explicitly: `runtime` runs the selected frozen
 revision (never silently the newest); `design` is refused with `design_time_unavailable` and changes nothing. The
 text is frozen byte for byte as an input version (origin `message`, or `correction` with `correctionOf`) and the run
 is launched with the message's `requestId`: a lost response retried with the same id returns the same run, another
 body under the id is `request_conflict`. Attachments are input versions of this project with a document value
 (`{mediaType, text}`, at most 128 KiB); URLs and other projects' values are `reference_not_granted`, a context run
 the sender may not read is `context_denied`. Nothing in the text is fetched, executed or treated as authority.
+
+Reinstall the `intake` pack in existing stores to add `MixedMessage` without changing the installed
+`UserMessage` type or any frozen revision. To use a Prepare loop with mixed inputs, select **Open (mixed message)**
+(`intake.open-mixed@1`) and connect its `MixedMessageHistory` to the interpreting Agent. The request keeps its
+items on each round. Each document also has its own history entry (`kind: document`, version
+`<inputVersion>#items[i]`). Quote offsets are byte offsets within that document. A quote cannot span two
+documents, and a picture cannot supply a text quote. Clarification answers remain text and references.
+
+`items` are inline inputs, separate from `attachmentRefs`. Both **Interact** and **Launch** freeze them in
+order. A frozen `MessageItem` contains `name`, `mediaType` and either the document's `text` or the picture's
+`sha256` and `bytes` (byte count). Reuse the input version ID to run the same value again. Supply the picture
+as a data URL again when creating a new version. Project readers can retrieve a single item with
+`GET /stores/{name}/inputs/{ver}/items/{index}`. Documents are served as plain text. A correction carries only
+the items submitted with that correction. A live agent receives the pictures referenced by its input from the
+run; choose a CLI and model that accept images.
 
 A graph may interpret the message: the author draws a Prepare child (its own Loop: Open → Interpret → Validate →
 Choose → Seal | Ask → Append | Limit | Unavailable | Expire), whose Interpret site is any Agent or Workflow Agent that

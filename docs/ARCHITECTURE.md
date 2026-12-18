@@ -186,6 +186,8 @@ backend/app/
                    schema for the reused engine plus the Studio ledger migrations/001-013, STRICT, digest-pinned; status,
                    reset), service.py (principals and grants, request receipts, projects, drafts with generations,
                    immutable revisions and their pins, frozen inputs, capability packs, source collections),
+                   mixed_inputs.py (shared image and document validation), message_items.py (freeze ordered
+                   MixedMessage items and resolve pictures for live calls in the owning project and run),
                    discussion.py (the Designer's agent discussion: threads whose discuss / propose turns are jobs of
                    the app's agent runner, each with the agent / model / reasoning level chosen for it
                    (SessionService.session_for_model), in the thread's empty scratch folder (the CLI's own
