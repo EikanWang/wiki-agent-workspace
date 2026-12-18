@@ -12,6 +12,8 @@ Read wikis, ask agents questions and review changes in your browser. Build workf
 
 **Browse by task**
 
+- **Manage a repository backlog:** [Engineering](#engineering) · [Task Forces](#task-forces)
+
 - **Set up your workspace:** [Sign in](#signing-in) · [Folders](#folders-multi-root) · [Search](#searching) · [Upload](#uploading-from-your-computer) · [Local files](#local-files) · [Layout](#window-layout) · [Keyboard](#keyboard) · [Mobile](#mobile)
 - **Read and ask:** [Documents](#reading-documents) · [Ask about a passage](#asking-about-a-passage) · [Discussions](#discussions-panel) · [Chats](#chats-talk-with-a-project-directly) · [Recent sessions](#agent-sessions-recent-conversations) · [Sessions and models](#agent-sessions-and-models) · [Agent preferences](#agent-preferences)
 - **Edit and review documents:** [Edit yourself](#editing-a-file-yourself) · [Preview agent edits](#editing-through-the-agent) · [Locks](#locks) · [Diff review](#diff-review) · [Document reviews](#reviews-stash-then-submit) · [Commit and push](#committing-pushing-pull-requests)
@@ -874,6 +876,11 @@ one kind) and an optional name. Rules are grouped by repository; click one to li
 recently updated first). Items new or updated since you last opened the rule are marked **new** / **updated**, and
 their count shows on the rule and on the **Monitors** tab. A PR opens as a tab here, an issue on GitHub. **✎** edits a
 rule, **×** deletes it, **↻** refreshes every rule.
+
+## Engineering
+
+Open **Engineering** as the local owner. Start with a trusted checkout and a single issue. The
+[Engineering design](ENGINEERING.md) describes the full lifecycle and automation policies.
 
 ## PR Development
 

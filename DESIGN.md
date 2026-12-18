@@ -1,5 +1,8 @@
 # Wiki Agent Workspace — Implementation Design
 
+See [Engineering](docs/ENGINEERING.md) for repository onboarding, issue scheduling, Task Force execution,
+independent verification and GitHub publication policy.
+
 **Status:** implementation specification, not an implemented service.  
 **Audience:** a coding agent implementing the complete application.  
 **Date:** 2026-11-05.  
