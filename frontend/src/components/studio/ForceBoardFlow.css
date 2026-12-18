@@ -1,0 +1,29 @@
+/* Board of a workflow / hybrid mission: the mode badge, stage steps, the rules, stage gates and the stage trace. */
+.fb [data-status=unplanned] { --fb-c: var(--fb-blocked); }
+.fb-mode { flex: none; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid var(--primary); color: var(--primary); }
+.fb-stage-progress { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; min-width: 0; }
+.fb-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px; }
+.fb-steps li { display: flex; align-items: center; }
+.fb-steps li + li::before { content: "›"; color: var(--muted); margin-right: 4px; }
+.fb-step { display: inline-flex; align-items: center; gap: 2px; max-width: 18em; padding: 2px 8px; border-radius: 999px; font: inherit; font-size: 12px; cursor: pointer;
+  color: inherit; background: color-mix(in srgb, var(--fb-c, var(--muted)) 12%, transparent); border: 1px solid color-mix(in srgb, var(--fb-c, var(--muted)) 45%, transparent); }
+.fb-step:hover { border-color: var(--fb-c, var(--primary)); }
+.fb-step-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fb-gate { margin-left: 4px; font-weight: 700; color: var(--fb-submitted); }
+.fb-rules { padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+.fb-rules summary { cursor: pointer; }
+.fb-rules ul { margin: 6px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; }
+.fb-flag { display: inline-block; padding: 0 6px; border-radius: 999px; font-size: 11px; border: 1px solid var(--border); margin-left: 4px; }
+.fb-flag[data-ok=true] { color: var(--green); border-color: color-mix(in srgb, var(--green) 45%, transparent); }
+.fb-flag[data-ok=false] { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
+.fb-flag.rework { color: var(--fb-waiting); border-color: color-mix(in srgb, var(--fb-waiting) 45%, transparent); }
+.fb-stage-gate { border-top: 1px dashed var(--border); padding-top: 6px; }
+.fb-checks { margin: 4px 0 0; padding-left: 18px; }
+.fb-checks li[data-ok=true]::marker { color: var(--green); }
+.fb-checks li[data-ok=false] { color: var(--warn); }
+.fb-stage-tasks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+.fb-stage-tasks .link-btn { text-align: left; overflow-wrap: anywhere; }
+.fb-trace { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.fb-trace li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 3px 0; border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); overflow-wrap: anywhere; }
+.fb-trace .fb-run { margin-left: auto; }
+.fb-stage .fb-events li { grid-template-columns: minmax(0, 1fr); gap: 0; }

@@ -35,7 +35,15 @@ REPLY_LIMIT = fm.REPLY_LIMIT
 REPAIRS = discussion.REPAIRS
 HISTORY = discussion.HISTORY
 OBJECTIVE_LIMIT = fm.OBJECTIVE_LIMIT
-SPEC_KEYS = ("id", "title", "pool", "worker", "target", "dependsOn", "criteria")
+SPEC_KEYS = ("id", "title", "pool", "worker", "target", "dependsOn", "criteria", "stage")
+FIXED = ("This task force follows a fixed workflow, so there is no plan to draft: every mission runs its stages "
+         "exactly as the team defines them. Discuss the objective here, then launch it from the Launch tab (or change "
+         "the team's orchestration to hybrid to plan tasks within the stages).")
+
+
+def fixed(force: Any) -> bool:
+    """Whether `force` runs a fixed workflow (its missions' tasks are its stages: nothing to draft)."""
+    return isinstance(force, dict) and force.get("orchestration") == "workflow"
 
 EXAMPLE = {"text": "Two missions: the change itself, then its rollout.", "drafts": [
     {"objective": "Add CSV export to the report page: a button that downloads the visible rows with their headers.",
@@ -78,6 +86,8 @@ def validate_draft(force: dict, objective: Any, tasks: Any) -> dict:
 
     if not isinstance(force, dict) or not force.get("pools"):
         raise service.bad("The task force has no pools.")
+    if fixed(force):
+        raise service.conflict(FIXED, "workflow_fixed_plan")
     if not isinstance(objective, str) or not objective.strip() or len(objective) > OBJECTIVE_LIMIT:
         raise service.bad(f"objective must be text of 1 to {OBJECTIVE_LIMIT:,} characters.", location="objective")
     if not isinstance(tasks, list) or not tasks:
@@ -159,7 +169,8 @@ def _workspaces(m: dict) -> tuple[str, str]:
 
 def _limits(force: dict) -> str:
     review = ("the user reviews every submitted result" if force.get("review")
-              else "results are accepted without the user's review")
+              else "results are accepted without the user's review"
+              + fm.approvals({"snapshot": {"force": force}}))
     return (f"- tasks per mission: at most {force.get('maxTasks', 1)}\n"
             f"- attempts per task: at most {force.get('maxAttempts', 1)}\n"
             f"- concurrent workers: at most {force.get('concurrency', 1)}\n"
@@ -186,10 +197,11 @@ def _task_line(t: Any) -> str:
     if not isinstance(t, dict):
         return "  - (unreadable task)"
     deps = [str(d) for d in t.get("dependsOn") or []]
-    return (f"  - `{t.get('id')}` pool `{t.get('pool')}`" + (f" worker `{t['worker']}`" if t.get("worker") else "")
+    return (f"  - `{t.get('id')}`" + (f" stage `{t['stage']}`" if t.get("stage") else "")
+            + f" pool `{t.get('pool')}`" + (f" worker `{t['worker']}`" if t.get("worker") else "")
             + (f" target `{t['target']}`" if t.get("target") else "")
-            + (f" after {', '.join(deps)}" if deps else "") + f": {fm.clip(t.get('title'), 600)}"
-            + (f" — criteria: {fm.clip(t['criteria'], 400)}" if t.get("criteria") else ""))
+            + (f" after {', '.join(deps)}" if deps else "") + f": {fm.clip(t.get('title'), fm.TITLE_LIMIT)}"
+            + (f" — criteria: {fm.clip(t['criteria'], fm.CRITERIA_LIMIT)}" if t.get("criteria") else ""))
 
 
 def _drafts(drafts: list[Any]) -> list[tuple[str, str, str]]:
@@ -218,12 +230,44 @@ def capacity(thread: dict) -> int:
     return max(0, min(DRAFTS, MAX_DRAFTS - _launched(thread)))
 
 
-def _job(action: str, force: dict, room: int, launched: int) -> str:
+def _job(action: str, force: dict, room: int, launched: int, m: dict | None = None) -> str:
     if action == "discuss":
+        if fixed(force):
+            return ("YOUR JOB\nAnswer the user's message about what this team should do. The team follows a fixed "
+                    "workflow (the stages above): every mission runs those stages as defined, so help the user write "
+                    "a clear, self-contained objective that gives each stage what it needs, and say what the stages "
+                    "cannot do. There are no mission drafts for this team: the user launches the objective from the "
+                    "Launch tab.\nReply with only a JSON object (no prose around it) of the form:\n"
+                    + json.dumps({"text": "Your answer to the user (Markdown allowed).", "drafts": []}))
         return ("YOUR JOB\nAnswer the user's message about what this team should do: clarify the goal, suggest "
                 "missions that suit the team and say what you would need to know. Do not write mission drafts now; "
                 "the user asks for them explicitly.\nReply with only a JSON object (no prose around it) of the form:\n"
                 + json.dumps({"text": "Your answer to the user (Markdown allowed).", "drafts": []}))
+    if m is not None and fm.structured(m):
+        single = fm._single(m)
+        tasks, note = fm.hybrid_example(m)
+        example = {"text": "One mission.", "drafts": [{"objective": "A self-contained objective for the stages.",
+                                                      "tasks": tasks}]}
+        targeted = fm.needs_target(m)
+        return ("YOUR JOB\nWrite mission drafts from the conversation so far (and the user's message). Each draft is one "
+                "mission for this team: a self-contained objective and its tasks along the WORKFLOW STAGES above, "
+                "as detailed as a worker needs, since each worker sees only the objective, its own task, its stage's "
+                "rules and the results of the tasks it depends on. Your drafts replace the drafts that are not "
+                f"launched; keep what the user asked for of those, and do not repeat launched ones. Write 1 to {room} "
+                "draft(s)" + (f" ({launched} launched draft(s) of this discussion count against its limit of "
+                              f"{MAX_DRAFTS})" if launched else "") + ".\n"
+                "Reply with only a JSON object (no prose around it) of the form:\n" + json.dumps(example, indent=2)
+                + (f"\n{note}" if note else "") + "\nRules: `objective` is 1 to 16000 characters; each draft has 1 to "
+                f"{force.get('maxTasks', 1)} tasks and every stage gets at least one task"
+                + (" (the stages " + fm.stage_names(m, single) + " of a rework loop exactly one each)"
+                   if single else "")
+                + "; each task names its `stage`; a task `id` is 1-64 letters, digits, '-' or '_', unique within its "
+                "draft; `pool` is the stage's pool (omit it to use it); a stage's pinned `target` and `worker` apply "
+                "to its tasks (omit them); otherwise `target` is a target id of that pool, required when the pool "
+                "lists several" + (" (stages " + fm.stage_names(m, targeted) + ")" if targeted else "")
+                + "; `dependsOn` lists tasks of the same or an earlier stage of the same draft, without a "
+                "cycle (each task waits for the tasks of the stages its stage comes after anyway); `title` says "
+                "exactly what to do and `criteria` how to verify it (each at most 4000 characters).")
     return ("YOUR JOB\nWrite mission drafts from the conversation so far (and the user's message). Each draft is one "
             "mission for this team: a self-contained objective and its task graph, as detailed as a worker needs, "
             "since each worker sees only the objective, its own task and the results of the tasks it depends on. "
@@ -256,6 +300,8 @@ def build_prompt(thread: dict, catalog: dict, force: dict, action: str, text: st
         {"head": "THE TEAM (pools of worker slots; a task goes to a pool, optionally to one exact worker, and to one of "
                  "the pool's repository targets when it lists them)",
          "items": _team(m), "prio": 3, "detail": 20, "excerpt": 40},
+        {"head": f"{fm.STAGES_HEAD}; orchestration: {force.get('orchestration')}",
+         "items": fm.stage_items(m) if fm.structured(m) else [], "prio": 1, "detail": 60, "excerpt": 200},
         {"head": "WHERE EACH WORKER WORKS (pool: slot numbers and their workspace, by the template of the slot)",
          "text": places},
         {"head": "WORKSPACE KINDS", "text": legend, "prio": 5, "floor": 0},
@@ -269,7 +315,7 @@ def build_prompt(thread: dict, catalog: dict, force: dict, action: str, text: st
         # kept whole (a fixed part, near the end so even an overfull prompt keeps it): what the user just wrote
         {"head": "THE USER'S MESSAGE", "text": fm.clip(words, TEXT_LIMIT)},
         {"head": "YOUR PREVIOUS ANSWER WAS REJECTED", "text": rejected, "prio": 1, "floor": 1500},
-        {"text": _job(action, force, capacity(thread), _launched(thread))},
+        {"text": _job(action, force, capacity(thread), _launched(thread), m)},
     ])
 
 
@@ -358,6 +404,8 @@ async def answer(ctx: Any, thread: dict, catalog: dict, action: str, text: str) 
     force = next((f for f in (catalog or {}).get("forces") or [] if f.get("id") == thread.get("forceId")), None)
     if force is None:
         raise service.conflict("The task force of this conversation is no longer in the library.", "force_missing")
+    if action == "plan" and fixed(force):
+        raise service.conflict(FIXED, "workflow_fixed_plan")
     room = capacity(thread) if action == "plan" else DRAFTS
     if room < 1:
         raise service.conflict(f"A discussion keeps at most {MAX_DRAFTS} drafts. Start a new discussion.",

@@ -211,7 +211,7 @@ function CaseEditor({ kind, workflow, existing, onDone }: { kind: Kind; workflow
       {kind === "task-force" ? <>
         <label className="small">Objective <textarea rows={3} maxLength={16000} value={String(inp.objective ?? "")} onChange={(e) => setInput({ objective: e.target.value })} data-testid={`${test}-case-objective`} /></label>
         <label className="small">Tasks (optional JSON list) <textarea rows={3} value={tasksText} onChange={(e) => setTasksText(e.target.value)} spellCheck={false} data-testid={`${test}-case-tasks`} /></label>
-        <span className="small muted">Checked on the manager's plan for this objective. Workers are never launched.</span>
+        <span className="small muted">Leave tasks blank to use the team's planning mode. A fixed workflow expands its saved stages. Hybrid tasks need a stage ID. Workers are never launched.</span>
       </> : kind === "workflow" ? <>
         <label className="small">Runs with{" "}
           <select value={inp.mode === "native" ? "native" : "fixture"} onChange={(e) => setInput({ mode: e.target.value })} data-testid={`${test}-case-mode`}>

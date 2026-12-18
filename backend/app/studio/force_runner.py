@@ -291,6 +291,10 @@ def launch(ctx: Any, h: Any, m: dict[str, Any], task: dict[str, Any] | None, att
         raise rejected("the attempt has no prompt", "empty_prompt", location="prompt")
     extra = force_resource_context.context(h, project, resources)
     if extra:
+        if task is not None:
+            from . import force_manager
+            if force_manager.structured(m):
+                extra = force_manager.inert(extra)
         prompt = f"{prompt}\n\n{extra}"
     ports = _ports(h, project, revision)
     if not ports:

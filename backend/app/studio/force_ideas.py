@@ -12,6 +12,9 @@ and the mission drafts it produces (`force_idea`).
   draft is launched at most once, and `save` and `launch` are refused (`stale_generation`) once the library was saved
   again after the drafts were made (`stale`: another generation, or this force gone or changed); `plan` again.
 - Only the user launches: an agent's answer is text and drafts, nothing else.
+- A force with a fixed workflow (`orchestration: workflow`) has nothing to draft: `plan`, `save` and `launch` are
+  refused (`workflow_fixed_plan`) with guidance to launch the objective from the Launch tab; `discuss` works. Hybrid
+  drafts keep each task's `stage`.
 Every POST carries a `requestId`; a replay returns the thread as it is now.
 """
 
@@ -173,6 +176,14 @@ def _draft(body: dict[str, Any], drafts: list[dict[str, Any]]) -> dict[str, Any]
     return d
 
 
+def _not_fixed(db, row) -> None:
+    """Refuse drafting, saving and launching once the thread's force (as the library holds it now) runs a fixed
+    workflow: checked before any stale refusal, since drafting again cannot help; the objective goes to Launch."""
+    _, lib = force_catalog._stored(db, row["project_id"])
+    if force_idea_agent.fixed(_force(lib, row["force_id"])):
+        raise conflict(force_idea_agent.FIXED, "workflow_fixed_plan")
+
+
 def _fresh(db, row) -> dict[str, Any]:
     """The force of the thread and the library generation, both exactly as when its drafts were made."""
     generation, lib = force_catalog._stored(db, row["project_id"])
@@ -258,6 +269,8 @@ def _prepare(db, actor: str, project: str, tid: str, body: dict[str, Any], actio
         pass
     _not_busy(db, tid)
     _version(row, body)
+    if action == "plan":
+        _not_fixed(db, row)
     _current(db, project, body, row["force_id"])
     view = _view(db, row)
     words = _text(body, required=action == "discuss" or not view["messages"])
@@ -282,6 +295,8 @@ def _answer_of(got: Any, action: str, force: dict[str, Any]) -> tuple[str, list[
     text = got["text"].strip()[:REPLY_LIMIT] or "(no answer)"
     if action == "discuss":
         return text, []
+    if force_idea_agent.fixed(force):
+        raise conflict(force_idea_agent.FIXED, "workflow_fixed_plan")
     if not 1 <= len(got["drafts"]) <= MAX_NEW_DRAFTS:
         raise ApiError(502, "idea_invalid_answer", f"The agent drafted {len(got['drafts'])} missions "
                        f"(1 to {MAX_NEW_DRAFTS} were asked for). Ask again.")
@@ -400,6 +415,7 @@ def change(db, actor: str, project: str, tid: str, body: dict[str, Any]) -> dict
         drafts = stored.get("drafts") or []
         d = _draft(body, drafts)
         _version(row, body)
+        _not_fixed(db, row)
         now = _fresh(db, row)
         if action == "save":
             d.update(_validated(now["force"], body.get("objective"), body.get("tasks")))

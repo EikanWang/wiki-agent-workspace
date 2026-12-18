@@ -6,7 +6,8 @@ manager's plan for that objective: on a private copy of the store (`improve_targ
 saved into the copy's catalog, a mission is made from it exactly as a launch makes one (lessons included), and only
 the manager's planning attempt runs (its template's workflow, with its prompt). Its reply is applied to the mission
 as a plan; no worker is ever launched and nothing is stored in the user's store. With `tasks` the hand-made plan is
-checked against the force instead (no manager call). Apply saves the force (and its changed templates) into the
+checked against the force instead (no manager call). Workflow-driven cases expand the candidate's own stages
+without calling its manager. Apply saves the force (and its changed templates) into the
 project catalog with the catalog generation checked.
 """
 
@@ -107,9 +108,13 @@ def _execution(db, actor: str, ref: dict[str, Any], parts: dict[str, Any] | None
         out["reason"] = "you need the edit and run permissions of this project to run its cases"
     else:
         out["available"] = True
-        out["planByManager"] = not on
+        fixed = parts["force"].get("orchestration") == "workflow"
+        out["planByManager"] = not on and not fixed
         out["managerMachine"] = on
-        if on:
+        if fixed:
+            out["workflowPlan"] = True
+            out["notes"][0] = "Cases expand the saved stages into tasks. No manager or worker runs."
+        elif on:
             out["notes"].append(MACHINE_NOTE.format(on))
     return out
 
@@ -260,9 +265,12 @@ def import_run(ctx: Any, ref: dict[str, Any], token: str | None, run_id: str) ->
     case: dict[str, Any] = {"objective": objective}
     notes = ""
     launch = launched_with(m)
-    if launch["handMade"]:  # the user's plan: the case checks the mission's latest task graph against the force
+    if m['snapshot']['force'].get('orchestration') == 'workflow':
+        observed['plan'] = {'source': 'workflow', 'tasks': len(plan)}
+        notes = "The recorded tasks came from the team workflow. Each candidate expands its own stages for this objective."
+    elif launch["handMade"]:  # the user's plan: the case checks the mission's latest task graph against the force
         case["tasks"] = [{k: v for k, v in {"id": t.get("id"), "title": t.get("title"), "pool": t.get("pool"),
-                                            "worker": t.get("worker"), "target": t.get("target"),
+                                            "worker": t.get("worker"), "target": t.get("target"), "stage": t.get("stage"),
                                             "dependsOn": t.get("dependsOn") or [],
                                             "criteria": t.get("criteria") or ""}.items() if v is not None}
                          for t in m["tasks"]]
@@ -341,7 +349,7 @@ def check_case_input(case_input: Any) -> None:
 
 def _plan(m: dict[str, Any], *, observed: bool = False) -> list[dict[str, Any]]:
     keys = ("id", "title", "pool", "worker", "dependsOn", "criteria") + (("status",) if observed else ())
-    return [{**{k: t.get(k) for k in keys}, **({"target": t["target"]} if t.get("target") else {})}
+    return [{**{k: t.get(k) for k in keys}, **{k: t[k] for k in ("target", "stage") if t.get(k)}}
             for t in m.get("tasks") or []]
 
 
@@ -409,7 +417,7 @@ async def execute(ctx: Any, ref: dict[str, Any], token: str | None, definition: 
     ex = await asyncio.to_thread(h.session.read, check)
     if not ex["available"]:
         return it.case_result(kind, error=ex["reason"], seconds=time.monotonic() - t0)
-    if not ex["planByManager"] and not case_input.get("tasks"):  # no manager run where it would have effects
+    if not ex["planByManager"] and not ex.get("workflowPlan") and not case_input.get("tasks"):
         return it.case_result(kind, seconds=time.monotonic() - t0, exit="effects_not_isolated",
                               error=f"the manager's workflow runs on the machine {ex['managerMachine']}: this "
                                     "case asks the manager to plan, which would have external effects there. "
@@ -422,6 +430,9 @@ async def execute(ctx: Any, ref: dict[str, Any], token: str | None, definition: 
         except ApiError as exc:
             return it.case_result(kind, error=f"the plan could not be asked for: {exc.message}",
                                   seconds=time.monotonic() - t0)
+        if m['snapshot']['force'].get('orchestration') == 'workflow':
+            return it.case_result(kind, status="completed", seconds=time.monotonic() - t0,
+                                  output={"tasks": _plan(m), "reply": None, "workflowPlan": True}, exit="planned")
         if case_input.get("tasks"):  # a hand-made plan: checked against the force, no manager call
             return it.case_result(kind, status="completed", seconds=time.monotonic() - t0,
                                   output={"tasks": _plan(m), "reply": None, "handMade": True}, exit="planned")

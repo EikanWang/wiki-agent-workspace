@@ -16,6 +16,7 @@ import AgentCliChoice, { answeringWith, type CliChoice } from "./AgentCliChoice"
 import { cap, errText } from "./common";
 import { STALE_GENERATION, cleanSpec, setForceDirty, type Catalog, type Force, type Spec } from "./forceApi";
 import { PlanEditor, canonical, validatePlan } from "./ForceDesigner";
+import { MODE_LABEL, flowOf } from "./ForceBoard";
 import "./ForceIdeas.css";
 
 /** The server's limits (force_ideas.TEXT_LIMIT, force_idea_agent.OBJECTIVE_LIMIT). */
@@ -52,7 +53,10 @@ const rowOf = (t: Thread): Row => ({ id: t.id, title: t.title, forceId: t.forceI
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 /** Refusals after which the conversation is read again (edits stay); only stale_version is a version conflict, the
     others are shown with their reason. */
-const RELOAD = new Set(["draft_launched", "draft_missing", "idea_busy", "stale_team", "force_missing"]);
+const RELOAD = new Set(["draft_launched", "draft_missing", "idea_busy", "stale_team", "force_missing", "workflow_fixed_plan"]);
+/** Refusals that also mean this tab's task forces are out of date (the team changed, went, or now runs a fixed
+    workflow while this tab still shows it planned): the catalog is read again too. */
+const RELOAD_CATALOG = new Set(["stale_team", "force_missing", "workflow_fixed_plan"]);
 /** Characters as the server counts them (code points, not UTF-16 units). */
 const chars = (v: string) => Array.from(v).length;
 const n16 = IDEA_LIMITS.objective.toLocaleString("en");
@@ -71,12 +75,15 @@ function useRetryPost() {
   }, []);
 }
 
-export function ForceIdeas({ base, catalog, active, openMission, refreshMissions, reloadCatalog, initialForceId, teamDirty = false }: {
+export function ForceIdeas({ base, catalog, active, openMission, refreshMissions, reloadCatalog, initialForceId, teamDirty = false, openLaunch }: {
   base: string; catalog: Catalog; active: boolean;
   openMission: (id: string) => void; refreshMissions: () => void; reloadCatalog: () => void;
   initialForceId?: string;
   /** the Designer has unsaved team edits: drafting and launching wait until they are saved or discarded */
   teamDirty?: boolean;
+  /** Open the Launch tab of a force (a fixed-workflow team launches there: its tasks are its stages). Absent: the
+      conversation only says where to go. */
+  openLaunch?: (forceId: string) => void;
 }) {
   const path = `${base}/ideas`;
   const post = useRetryPost();
@@ -248,7 +255,7 @@ export function ForceIdeas({ base, catalog, active, openMission, refreshMissions
       } else if (id && RELOAD.has(code)) {
         setProblem({ text: `${what}: ${(e as ApiError).message}` });
         await reread(id, `${what}: ${(e as ApiError).message}`);
-        if (code === "stale_team" || code === "force_missing") reloadCatalog();
+        if (RELOAD_CATALOG.has(code)) reloadCatalog();
       } else if (code === STALE_GENERATION) {
         setProblem({ text: `${what}: the task forces of this project changed elsewhere. They are read again; try again once they are (your words and edits are kept).` });
         reloadCatalog();
@@ -277,6 +284,7 @@ export function ForceIdeas({ base, catalog, active, openMission, refreshMissions
   const setText = (v: string) => setTexts((all) => ({ ...all, [tid]: v }));
   const textLong = chars(text) > IDEA_LIMITS.text;
   const force = thread ? forceOf(thread.forceId) : null;
+  const mode = force ? flowOf(force).mode : "manager";
   // the server says whether the team changed since the drafts were made (it is read again when the catalog changes)
   const stale = thread?.stale === true;
   // the conversation was read against task forces saved after the ones read here (or before them): its drafts may
@@ -308,7 +316,7 @@ export function ForceIdeas({ base, catalog, active, openMission, refreshMissions
       (t) => { sentOff(id, sent); show(t, true); }, "The message could not be sent");
   };
   const plan = async () => {
-    if (!thread || !force || thread.busy || teamDirty || textLong || busy || (!text.trim() && !thread.messages.length)) return;
+    if (!thread || !force || mode === "workflow" || thread.busy || teamDirty || textLong || busy || (!text.trim() && !thread.messages.length)) return;
     const id = thread.id, sent = text;
     const replaced = unlaunched.map((d) => d.id);
     if (replaced.length) {
@@ -458,8 +466,16 @@ export function ForceIdeas({ base, catalog, active, openMission, refreshMissions
     main = selected ? <p className="small muted">Opening the conversation…</p> : (
       <form className="fidea-start" data-testid="fi-idea-start-form" onSubmit={(e) => { e.preventDefault(); if (startForce && cli.provider && !busy) void start(); }}>
         <strong>Talk through a mission with an agent</strong>
-        <p className="small muted">Discuss what you want done with one of this host&apos;s agent CLIs. When it is clear, choose <b>Draft missions</b>: the agent proposes
-          one or more missions, each with an objective and a detailed task graph for the team&apos;s pools. You edit and save each draft, and only you launch it — once.</p>
+        {(() => {
+          const f = forceOf(startForce);
+          const k = f ? flowOf(f).mode : "manager";
+          return <p className="small muted" data-testid="fi-idea-intro" data-mode={k}>Discuss what you want done with one of this host&apos;s agent CLIs.{" "}
+            {k === "workflow" ? <>When it is clear, launch the objective from <b>Launch a mission</b>: this team runs its fixed workflow, so there is no plan to draft here.</>
+              : k === "hybrid" ? <>When it is clear, choose <b>Draft missions</b>: the agent proposes one or more missions, each with an objective and tasks within the
+                team&apos;s stages. You edit and save each draft, and only you launch it — once.</>
+              : <>When it is clear, choose <b>Draft missions</b>: the agent proposes one or more missions, each with an objective and a detailed task graph for the
+                team&apos;s pools. You edit and save each draft, and only you launch it — once.</>}</p>;
+        })()}
         {!status.available ? <div className="small error-text" role="alert" data-testid="fi-idea-unavailable">Mission ideas are unavailable: {status.reason}{rows.length ? " Earlier conversations stay readable on the left." : ""}</div>
           : !catalog.forces.length ? <div className="small muted" data-testid="fi-idea-no-teams">This project has no saved task force yet. Make and save one under Task forces, then come back to plan its missions.{rows.length ? " Earlier conversations stay available on the left." : ""}</div>
             : <>
@@ -472,6 +488,13 @@ export function ForceIdeas({ base, catalog, active, openMission, refreshMissions
                 <AgentCliChoice providers={status.providers} value={cli} onChange={setCli} disabled={!!busy} test="fi-idea-cli" />
                 <button className="btn small primary" disabled={!startForce || !cli.provider || !!busy || teamDirty} data-testid="fi-idea-start">{busy === "start" ? "Starting…" : "Start"}</button>
               </div>
+              {(() => {
+                const f = forceOf(startForce);
+                const k = f ? flowOf(f).mode : "manager";
+                return k === "manager" ? null : <p className="small muted" data-testid="fi-idea-start-mode" data-mode={k}>
+                  {MODE_LABEL[k]}: {k === "workflow" ? "you can discuss the objective here; there is no plan to draft, so the mission is launched from Launch a mission and runs the team's stages as defined."
+                    : "the agent drafts tasks within the team's stages; the stages and their gates are fixed."}</p>;
+              })()}
               {teamDirty && <p className="small warn" data-testid="fi-idea-team-dirty">The task forces have unsaved edits in Task forces: save or discard them first.</p>}
               {cli.provider && !!status.behaviour[cli.provider] && <p className="small muted" data-testid="fi-idea-behaviour">{String(status.behaviour[cli.provider])}</p>}
               <p className="small muted">By starting, you opt in to sending each message you send — with the conversation so far and the team&apos;s organisation — to the agent CLI you choose, on this host. The conversation is kept in this project.</p>
@@ -481,7 +504,8 @@ export function ForceIdeas({ base, catalog, active, openMission, refreshMissions
   } else {
     const t = thread;
     const answering = !!t.busy && !busy;
-    const planBlock = teamDirty ? "Save or discard the task force edits first." : behind ? "The task forces are being read again." : !force ? "The team of this conversation is gone." : null;
+    const planBlock = teamDirty ? "Save or discard the task force edits first." : behind ? "The task forces are being read again." : !force ? "The team of this conversation is gone."
+      : mode === "workflow" ? "This team follows a fixed workflow: launch the objective from the Launch tab." : null;
     main = <div className="fidea-view">
       <div className="fidea-who small" data-testid="fi-idea-who" data-generation={t.generation} data-catalog={catalog.generation}>
         <span><b>{t.title || "Untitled conversation"}</b> · team <b>{force?.name ?? "gone"}</b> · answered by {answeringWith(t)}</span>
@@ -495,8 +519,18 @@ export function ForceIdeas({ base, catalog, active, openMission, refreshMissions
         <button type="button" className="btn small" onClick={() => { caught.current = ""; if (t.generation > catalog.generation) reloadCatalog(); else void reread(t.id, "The task forces changed."); }}
           data-testid="fi-idea-catalog-reload">Read again</button>
       </div>}
+      {force && mode === "workflow" && <div className="banner small fidea-banner fidea-flow" role="note" data-testid="fi-idea-workflow">
+        <span><b>{MODE_LABEL.workflow}.</b> {force.name} runs the {plural(flowOf(force).stages.length, "stage")} its team workflow defines, so there is no plan to draft here.
+          Talk the objective through, then launch it from <b>Launch a mission</b>.{t.drafts.some((d) => !d.mission) ? " The drafts below were made before; they stay readable but cannot be saved or launched." : ""}</span>
+        <span className="spacer" />
+        {openLaunch ? <button type="button" className="btn small" onClick={() => openLaunch(force.id)} disabled={!!busy} data-testid="fi-idea-open-launch">Launch a mission…</button> : null}
+      </div>}
+      {force && mode === "hybrid" && <div className="banner small fidea-banner fidea-flow" role="note" data-testid="fi-idea-hybrid">
+        <span><b>{MODE_LABEL.hybrid}.</b> Drafts plan one or more tasks inside each of the team&apos;s {plural(flowOf(force).stages.length, "stage")}: every task keeps its stage,
+          its pool and any pinned worker or Git target; the stages, their order and their gates stay as the team defines them.</span>
+      </div>}
       {!force && !behind && <div className="banner warn small fidea-banner" role="alert" data-testid="fi-idea-team-gone">The task force of this conversation is no longer in the project. The conversation and its drafts stay readable; nothing can be drafted or launched for it.</div>}
-      {force && !behind && stale && unlaunched.length > 0 && <div className="banner warn small fidea-banner" role="alert" data-testid="fi-idea-stale">
+      {force && !behind && stale && mode !== "workflow" && unlaunched.length > 0 && <div className="banner warn small fidea-banner" role="alert" data-testid="fi-idea-stale">
         <span>The team changed since these drafts were made, so they cannot be launched. Draft them again for the team as it is now (launched missions are kept).</span>
         <span className="spacer" />
         <button type="button" className="btn small" onClick={() => void plan()} disabled={!!busy || !!planBlock || answering || textLong} data-testid="fi-idea-replan">Draft again</button>
@@ -517,13 +551,13 @@ export function ForceIdeas({ base, catalog, active, openMission, refreshMissions
       <form className="fidea-compose" onSubmit={(e) => { e.preventDefault(); void discuss(); }}>
         <textarea rows={3} value={text} onChange={(e) => setText(e.target.value)} disabled={busy === "discuss" || busy === "plan" || busy === "delete"} aria-label="Message to the agent" data-testid="fi-idea-text"
           aria-invalid={textLong || undefined}
-          placeholder={t.messages.length ? "Reply, add details, or say what the drafts should change…" : "e.g. Add CSV export to the reports page, with tests and docs."}
+          placeholder={t.messages.length ? (mode === "workflow" ? "Reply or add details…" : "Reply, add details, or say what the drafts should change…") : "e.g. Add CSV export to the reports page, with tests and docs."}
           onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void discuss(); } }} />
         {textLong && <span className="small error-text" role="alert" data-testid="fi-idea-text-limit">A message is text of at most {n8} characters (now {chars(text).toLocaleString("en")}).</span>}
         <div className="fidea-row">
           <button className="btn small" disabled={!!busy || answering || !force || !text.trim() || textLong} data-testid="fi-idea-discuss" title="Send this message; the agent answers (no drafts yet). Ctrl+Enter">Send</button>
-          <button type="button" className="btn small primary" disabled={!!busy || answering || !!planBlock || textLong || (!text.trim() && !t.messages.length)} onClick={() => void plan()} data-testid="fi-idea-plan"
-            title={planBlock ?? "Ask the agent for mission drafts from this conversation (with this message, if any). Unlaunched drafts are replaced."}>Draft missions</button>
+          {mode !== "workflow" && <button type="button" className="btn small primary" disabled={!!busy || answering || !!planBlock || textLong || (!text.trim() && !t.messages.length)} onClick={() => void plan()} data-testid="fi-idea-plan"
+            title={planBlock ?? "Ask the agent for mission drafts from this conversation (with this message, if any). Unlaunched drafts are replaced."}>Draft missions</button>}
           {planBlock && <span className="small muted">{planBlock}</span>}
           {!force && text !== "" && <>
             <button type="button" className="btn small" onClick={() => void writeClipboard(text).then((ok) => setNotice(ok ? "Your words were copied." : "Couldn’t copy your words."))} data-testid="fi-idea-text-copy">Copy my words</button>
@@ -533,9 +567,11 @@ export function ForceIdeas({ base, catalog, active, openMission, refreshMissions
       </form>
       <section className="fidea-drafts" aria-label="Mission drafts" data-testid="fi-idea-drafts">
         <strong>Mission drafts</strong>
-        {!t.drafts.length && !myOrphans.length && <p className="small muted" data-testid="fi-idea-drafts-empty">No drafts yet. When the idea is clear, choose Draft missions.</p>}
+        {!t.drafts.length && !myOrphans.length && <p className="small muted" data-testid="fi-idea-drafts-empty">{mode === "workflow"
+          ? "This team has no drafts: when the objective is clear, launch it from Launch a mission." : "No drafts yet. When the idea is clear, choose Draft missions."}</p>}
         {t.drafts.map((d, n) => <DraftCard key={d.id} n={n + 1} draft={d} edit={myEdits[d.id]} force={force} stale={stale} behind={behind} teamDirty={teamDirty} busy={!!busy || answering}
-          onEdit={(e) => editDraft(d, e)} onRevert={() => revert(d)} onKeepMine={() => keepMine(d)} onDiscardStale={() => void discardStale(d)} onSave={() => void save(d)} onLaunch={() => void launch(d)} openMission={openMission} />)}
+          onEdit={(e) => editDraft(d, e)} onRevert={() => revert(d)} onKeepMine={() => keepMine(d)} onDiscardStale={() => void discardStale(d)} onSave={() => void save(d)} onLaunch={() => void launch(d)} openMission={openMission}
+          openLaunch={openLaunch && force ? () => openLaunch(force.id) : undefined} />)}
         {myOrphans.map((o) => <OrphanCard key={o.key} o={o} force={force} openMission={openMission} onDiscard={() => void dropOrphan(o)} />)}
       </section>
     </div>;
@@ -556,16 +592,21 @@ function combineRows(mine: Row[], read: Row[]): Row[] {
   return [...by.values()].sort((a, b) => b.updated - a.updated);
 }
 
-function DraftCard({ n, draft, edit, force, stale, behind, teamDirty, busy, onEdit, onRevert, onKeepMine, onDiscardStale, onSave, onLaunch, openMission }: {
+function DraftCard({ n, draft, edit, force, stale, behind, teamDirty, busy, onEdit, onRevert, onKeepMine, onDiscardStale, onSave, onLaunch, openMission, openLaunch }: {
   n: number; draft: IdeaDraft; edit?: Edit; force: Force | null; stale: boolean; behind: boolean; teamDirty: boolean; busy: boolean;
   onEdit: (e: Snap) => void; onRevert: () => void; onKeepMine: () => void; onDiscardStale: () => void; onSave: () => void; onLaunch: () => void;
   openMission: (id: string) => void;
+  /** open the Launch tab for the draft's team (a fixed workflow launches there) */
+  openLaunch?: () => void;
 }) {
   const launched = !!draft.mission;
+  const mode = force ? flowOf(force).mode : "manager";
+  // a fixed workflow has no plan to draft: a draft made before the team switched to it is only read (and copied)
+  const fixed = mode === "workflow";
   const cur: Snap = edit ?? snapOf(draft);
   // a stale draft cannot be saved or launched: it is shown read-only (your edits too, to copy) until drafted again
   // while the task forces here are older or newer than the conversation's, it is read-only too (see `behind`)
-  const editable = !launched && !!force && !stale && !behind;
+  const editable = !launched && !!force && !stale && !behind && !fixed;
   // the saved draft changed elsewhere since you started editing: choose before saving
   const remote = !!edit && !sameAs(edit.base, draft);
   const issues = force && editable ? validatePlan(cur.tasks, force) : [];
@@ -573,10 +614,11 @@ function DraftCard({ n, draft, edit, force, stale, behind, teamDirty, busy, onEd
     : chars(cur.objective) > IDEA_LIMITS.objective ? `The objective is text of at most ${n16} characters (now ${chars(cur.objective).toLocaleString("en")}).` : null;
   const problems = issues.length + (objectiveIssue ? 1 : 0);
   const savedBad = !!force && !launched && !behind && (validatePlan(draft.tasks, force).length > 0 || !draft.objective.trim() || chars(draft.objective) > IDEA_LIMITS.objective);
-  const why = launched ? null : behind ? "The task forces are being read again (they were saved elsewhere)." : !force ? "Its team is gone." : stale ? "The team changed since this draft was made: draft again."
+  const why = launched ? null : behind ? "The task forces are being read again (they were saved elsewhere)." : !force ? "Its team is gone."
+    : fixed ? "Its team now runs a fixed workflow: this draft cannot be saved or launched; launch the objective from Launch a mission." : stale ? "The team changed since this draft was made: draft again."
     : teamDirty ? "Save or discard the task force edits first." : edit ? "Save your edits first (the saved draft is what launches)."
       : savedBad ? "The saved draft has problems: fix and save it." : null;
-  const state = launched ? "launched" : behind ? "behind" : !force ? "blocked" : stale ? "stale" : remote ? "remote-changed" : edit ? "edited" : teamDirty ? "blocked" : "saved";
+  const state = launched ? "launched" : behind ? "behind" : !force ? "blocked" : fixed ? "fixed" : stale ? "stale" : remote ? "remote-changed" : edit ? "edited" : teamDirty ? "blocked" : "saved";
   const [copied, setCopied] = useState<null | boolean>(null);
   const copy = async () => setCopied(await writeClipboard(JSON.stringify({ objective: cur.objective, tasks: cleanTasks(cur.tasks) }, null, 2)));
   return (
@@ -605,6 +647,7 @@ function DraftCard({ n, draft, edit, force, stale, behind, teamDirty, busy, onEd
         </label>
         <fieldset className="fidea-plan" disabled={busy}>
           <legend className="small">Task graph</legend>
+          {mode === "hybrid" ? <StageCoverage tasks={cur.tasks} force={force} /> : null}
           <PlanEditor force={force} tasks={cur.tasks} onChange={(tasks) => onEdit({ ...cur, tasks })} issues={issues} />
         </fieldset>
         {problems > 0 && <div className="small error-text" data-testid="fi-idea-draft-issues" data-count={problems}>{plural(problems, "problem")} to fix before saving.</div>}
@@ -623,6 +666,7 @@ function DraftCard({ n, draft, edit, force, stale, behind, teamDirty, busy, onEd
           <button type="button" className="btn small" onClick={() => openMission(draft.mission!)} data-testid="fi-idea-open-mission" data-mission={draft.mission}>Open mission</button>
         </div> : <div className="fidea-row small">
           {why && <span className="muted" data-testid="fi-idea-launch-hint">{why}</span>}
+          {fixed && openLaunch ? <button type="button" className="btn small" onClick={openLaunch} disabled={busy} data-testid="fi-idea-draft-open-launch">Launch a mission…</button> : null}
           <button type="button" className="btn small" onClick={() => void copy()} data-testid="fi-idea-copy">Copy as JSON</button>
           {edit && !behind && <button type="button" className="btn small danger" onClick={onDiscardStale} disabled={busy} data-testid="fi-idea-revert">Discard edits…</button>}
           {copied !== null && <span className={copied ? "muted" : "error-text"} role="status">{copied ? "Copied." : "Couldn’t copy."}</span>}
@@ -686,12 +730,34 @@ function OrphanCard({ o, force, openMission, onDiscard }: { o: Orphan; force: Fo
   );
 }
 
+/** How a hybrid draft covers the team's stages: each needs at least one task (the plan check names the problems). */
+function StageCoverage({ tasks, force }: { tasks: Spec[]; force: Force }) {
+  const stages = flowOf(force).stages;
+  const loose = tasks.filter((t) => !t.stage || !stages.some((s) => s.id === t.stage)).length;
+  return (
+    <div className="fidea-coverage small" data-testid="fi-idea-stage-coverage">
+      <ol className="fidea-stages">
+        {stages.map((s) => {
+          const n = tasks.filter((t) => t.stage === s.id).length;
+          return <li key={s.id} data-testid="fi-idea-stage" data-stage={s.id} data-count={n} data-ok={n > 0 ? "true" : "false"}>
+            <code>{s.id}</code> {s.title} <span className={n ? "muted" : "warn"}>· {n ? plural(n, "task") : "no task yet"}</span>
+            {s.approval ? <span className="muted"> · your approval</span> : null}
+          </li>;
+        })}
+      </ol>
+      {loose ? <span className="warn" data-testid="fi-idea-stage-missing">{plural(loose, "task")} without a stage of this team.</span> : null}
+      <span className="muted">Tasks wait for every task of the stages before theirs (added when the mission starts).</span>
+    </div>
+  );
+}
+
 function TaskView({ tasks, force }: { tasks: Spec[]; force: Force | null }) {
   const poolName = (id: string) => force?.pools.find((p) => p.id === id)?.name ?? id;
+  const structured = !!force && flowOf(force).structured;
   return (
     <ol className="fidea-tasks" data-testid="fi-idea-tasks-view">
-      {tasks.map((t, i) => <li key={`${i}:${t.id}`} data-testid="fi-idea-task-view" data-id={t.id}>
-        <div><code className="small">{t.id}</code> <span className="small muted">· {poolName(t.pool)}{t.worker ? ` · ${t.worker}` : ""}{t.target ? ` · in ${t.target}` : ""}{t.dependsOn.length ? ` · after ${t.dependsOn.join(", ")}` : ""}</span></div>
+      {tasks.map((t, i) => <li key={`${i}:${t.id}`} data-testid="fi-idea-task-view" data-id={t.id} data-stage={t.stage}>
+        <div><code className="small">{t.id}</code> <span className="small muted">{structured || t.stage ? `· stage ${t.stage ?? "none"} ` : ""}· {poolName(t.pool)}{t.worker ? ` · ${t.worker}` : ""}{t.target ? ` · in ${t.target}` : ""}{t.dependsOn.length ? ` · after ${t.dependsOn.join(", ")}` : ""}</span></div>
         <div className="fidea-pre">{t.title}</div>
         {t.criteria && <div className="small muted fidea-pre">Done when: {t.criteria}</div>}
       </li>)}

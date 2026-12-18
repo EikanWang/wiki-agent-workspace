@@ -1,13 +1,15 @@
 /* The Task Forces designer: the project's engineer library (templates: a Studio role and a frozen workflow, with
    instructions and a workspace), its task forces (a manager and a hierarchy of pools whose slots can be overridden
-   with other engineers) and the launch of a mission (the manager plans, or a hand-written task graph). Edits stay a
+   with other engineers, and optionally a team workflow of stages: ForceFlow) and the launch of a mission (the manager
+   plans, a hand-written task graph, or one task per stage of a team workflow). Edits stay a
    local draft until Save; a newer saved catalog replaces the draft only while it has no edits of its own. */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { autoTarget, choiceLabel, cleanSpec, ID_RULE as ID_RE, LIMITS, setForceDirty, targetIssue, type Catalog, type Choice, type Force, type ForceProps, type Pool, type PoolTarget, type Spec, type Template } from "./forceApi";
+import { autoTarget, choiceLabel, cleanSpec, ID_RULE as ID_RE, LIMITS, orchestrationOf, setForceDirty, targetIssue, type Catalog, type Choice, type Force, type ForceProps, type Orchestration, type Pool, type PoolTarget, type Spec, type Stage, type Template } from "./forceApi";
 import { Status, type Msg } from "./common";
 import { confirmAction } from "../Confirm";
 import "./ForceDesigner.css";
 import { useMachines } from "./StudioMachine";
+import { cleanFlow, FlowEditor, FlowGraph, flowExplain, pinned, seedStages, stageIssues, stagePlan, stagePlanIssues } from "./ForceFlow";
 import { ResourceEditor, effectiveIssues, effectiveResources, normalizeOverride, normalizeRoleResources, resourceIssues, takenResourceIds, type RoleResources, type ResourceOverride } from "./ForceResources";
 
 export interface Issue { path: string; message: string }
@@ -163,12 +165,15 @@ export function validateDraft(d: Draft, c: Pick<Catalog, "roles" | "workflows" |
     if (total > LIMITS.totalSlots) add(`${p}.pools`, `At most ${LIMITS.totalSlots} slots in all (now ${total}).`);
     const targets = f.pools.reduce((n, pool) => n + (pool.targets?.length ?? 0), 0);
     if (targets > LIMITS.forceTargets) add(`${p}.pools`, `At most ${LIMITS.forceTargets} Git targets in all pools together (now ${targets}).`);
+    out.push(...stageIssues(f));
   }
   return out;
 }
 
 /** What Launch would be refused for in a hand-written task graph for `force`. */
-export function validatePlan(tasks: Spec[], force: Force): Issue[] {
+export function validatePlan(given: Spec[], force: Force): Issue[] {
+  // a hybrid task takes its stage's pool and pins where it names none (as the server)
+  const tasks = given.map((t) => pinned(t, force));
   const out: Issue[] = [];
   const add = (path: string, message: string) => out.push({ path, message });
   if (!tasks.length) add("tasks", "Add at least one task.");
@@ -202,11 +207,17 @@ export function validatePlan(tasks: Spec[], force: Force): Issue[] {
     for (const t of tasks) if (!done.has(t.id) && t.dependsOn.every((d) => done.has(d) || !ids.has(d) || d === t.id)) { done.add(t.id); grew = true; }
   }
   if (done.size < ids.size) add("tasks", `The dependencies loop: ${tasks.filter((t) => !done.has(t.id)).map((t) => t.id).join(", ")}.`);
+  // a team workflow: the stages decide the tasks (workflow) or bound them (hybrid)
+  out.push(...(stagePlanIssues(tasks, force) ?? []));
   return out;
 }
 
-/** A task graph typed as JSON (`{"tasks": [...]}` or the list itself) read strictly: every field has its type. */
-export function parsePlan(text: string, pools: Pool[] = []): Spec[] {
+const SPEC_KEYS = new Set(["id", "title", "pool", "dependsOn", "criteria", "target", "worker", "stage"]);
+/** A task graph typed as JSON (`{"tasks": [...]}` or the list itself) read strictly: every field has its type. For a
+    team workflow `force` a task has only a task's fields, and a hybrid task may leave out the pool, worker and target
+    its stage fixes (they are filled in; a different one is kept, for validation to refuse). */
+export function parsePlan(text: string, pools: Pool[] = [], force?: Force | null): Spec[] {
+  const orch = orchestrationOf(force);
   const v = JSON.parse(text) as unknown;
   const list = Array.isArray(v) ? v : v && typeof v === "object" ? (v as { tasks?: unknown }).tasks : undefined;
   if (!Array.isArray(list)) throw new Error('Expected {"tasks": [...]}.');
@@ -214,16 +225,25 @@ export function parsePlan(text: string, pools: Pool[] = []): Spec[] {
     const at = `Task ${i + 1}`;
     if (!x || typeof x !== "object" || Array.isArray(x)) throw new Error(`${at} is not an object.`);
     const o = x as Record<string, unknown>;
+    const extra = orch === "manager" ? [] : Object.keys(o).filter((k) => !SPEC_KEYS.has(k));
+    if (extra.length) throw new Error(`${at} has no field ${extra.map((k) => `"${k}"`).join(", ")}.`);
+    // a hybrid task with a stage: an absent (missing or null) pool comes from the stage
+    const free = (k: string) => orch === "hybrid" && typeof o.stage === "string" && !!o.stage && (k === "pool") && o[k] == null;
     const str = (k: string, optional = false) => {
-      if (o[k] === undefined && optional) return "";
+      if (free(k)) return "";
+      // a team workflow's tasks take an absent (missing or null) optional field as empty, as the server does
+      if ((o[k] === undefined || (orch !== "manager" && o[k] === null)) && optional) return "";
       if (typeof o[k] !== "string") throw new Error(`${at}: "${k}" must be text.`);
       return o[k] as string;
     };
-    const deps = o.dependsOn === undefined ? [] : o.dependsOn;
+    const deps = o.dependsOn === undefined || (orch !== "manager" && o.dependsOn === null) ? [] : o.dependsOn;
     if (!Array.isArray(deps) || deps.some((d) => typeof d !== "string")) throw new Error(`${at}: "dependsOn" must be a list of task ids.`);
-    const worker = o.worker === undefined || o.worker === "" ? "" : str("worker");
-    const target = o.target == null || o.target === "" ? autoTarget(pools.find((p) => p.id === o.pool)) : str("target");
-    return { id: str("id"), title: str("title"), pool: str("pool"), criteria: str("criteria", true), dependsOn: deps as string[], ...(worker ? { worker } : {}), ...(target ? { target } : {}) };
+    const worker = o.worker == null || o.worker === "" ? "" : str("worker");
+    const stage = o.stage == null || o.stage === "" ? "" : str("stage");
+    const pool = str("pool");
+    const target = o.target == null || o.target === "" ? (orch === "hybrid" && stage ? undefined : autoTarget(pools.find((p) => p.id === pool))) : str("target");
+    const t: Spec = { id: str("id"), title: str("title"), pool, criteria: str("criteria", true), dependsOn: deps as string[], ...(worker ? { worker } : {}), ...(target ? { target } : {}), ...(stage ? { stage } : {}) };
+    return force ? pinned(t, force) : t;
   });
 }
 
@@ -237,7 +257,7 @@ export function normalize(d: Draft): Draft {
       const o = normalizeOverride(resources);
       return { ...rest, ...(o ? { resources: o } : {}), name: t.name.trim(), ...(t.workspace === "worktree" ? { repo: (repo ?? "").trim() } : {}) };
     }),
-    forces: d.forces.map((f) => ({
+    forces: d.forces.map((f) => cleanFlow({
       ...f, name: f.name.trim(),
       pools: f.pools.map((p) => {
         const { reportsTo, overrides, slotResources, targets, ...rest } = p;
@@ -292,6 +312,17 @@ const MANAGER_GUIDE = `The manager's workflow gets the mission as its task text 
 plan: JSON {"tasks":[…]} — the tasks to do, each for a pool;
 update: JSON {"tasks":[…new…],"actions":[…]} — after results or failures (actions: retry, revise, accept, cancelTask);
 summary: plain text — the final report to you.`;
+const HYBRID_GUIDE = `The manager's workflow gets the mission and the stages as its task text and answers in two phases:
+plan: JSON {"tasks":[…]} — one or more tasks for every stage, each naming its "stage" (pool, worker and target come from the stage);
+summary: plain text — the final report to you.
+There is no update phase: tasks are not added, cancelled or re-planned after the plan.`;
+const WORKFLOW_GUIDE = `The manager plans nothing: each mission runs one task per stage.
+summary: plain text — the manager's only answer, the final report to you.`;
+const HYBRID_EXAMPLE = `{"tasks": [
+  {"id": "api", "stage": "build", "title": "Add the /export endpoint", "dependsOn": [], "criteria": "Tests pass; documented"},
+  {"id": "ui", "stage": "build", "title": "Add the Export button", "dependsOn": ["api"], "criteria": "Works on mobile"},
+  {"id": "qa", "stage": "test", "title": "Test export end to end", "dependsOn": [], "criteria": "A test report"}
+]}`;
 const PLAN_EXAMPLE = `{"tasks": [
   {"id": "api", "title": "Add the /export endpoint", "pool": "backend", "dependsOn": [], "criteria": "Tests pass; documented"},
   {"id": "ui", "title": "Add the Export button", "pool": "frontend", "dependsOn": ["api"], "criteria": "Works on mobile"},
@@ -303,7 +334,7 @@ const UPDATE_EXAMPLE = `{"tasks": [], "actions": [
 ]}`;
 
 const issuesAt = (list: Issue[], path: string) => list.filter((i) => i.path === path || i.path.startsWith(`${path}.`));
-function Err({ list, path }: { list: Issue[]; path: string }) {
+export function Err({ list, path }: { list: Issue[]; path: string }) {
   const mine = list.filter((i) => i.path === path);
   if (!mine.length) return null;
   return <span className="small error-text tf-err" role="alert" data-testid="tf-error" data-path={path}>{mine.map((i) => i.message).join(" ")}</span>;
@@ -337,7 +368,7 @@ type Tab = "library" | "forces" | "ideas" | "launch";
 const emptyTemplate = (id: string, c: Catalog): Template => ({ id, name: "New worker", role: c.roles[0]?.revision ?? "", workflow: c.workflows[0]?.revision ?? "", instructions: "", workspace: "scratch" });
 
 export function ForceDesigner({ catalog, missions, busy, save, launch, openMission, starter, ideas, openWorkflow }: ForceProps & {
-  ideas: (active: boolean, selected: string | null, dirty: boolean) => React.ReactNode;
+  ideas: (active: boolean, selected: string | null, dirty: boolean, openLaunch: (forceId: string) => void) => React.ReactNode;
   openWorkflow: (revision: string) => void;
 }) {
   const [draft, setDraft] = useState<Draft>(() => draftOf(catalog));
@@ -345,6 +376,8 @@ export function ForceDesigner({ catalog, missions, busy, save, launch, openMissi
   const [conflict, setConflict] = useState(false);
   const [tab, setTab] = useState<Tab>(catalog.forces.length ? "forces" : "library");
   const [ideasSeen, setIdeasSeen] = useState(false);
+  // bumped by openLaunch: Launch takes the force even when it is the one already selected in the designer
+  const [launchPick, setLaunchPick] = useState(0);
   const [selT, setSelT] = useState<string | null>(catalog.templates[0]?.id ?? null);
   const [selF, setSelF] = useState<string | null>(catalog.forces[0]?.id ?? null);
   const [selP, setSelP] = useState<string | null>(null);
@@ -418,6 +451,8 @@ export function ForceDesigner({ catalog, missions, busy, save, launch, openMissi
     ...f.pools.filter((p) => p.template === tid || Object.values(p.overrides ?? {}).includes(tid)).map((p) => `${f.name}: ${p.name}`),
   ]);
 
+  /** Select `forceId` and open Launch a mission with it. */
+  const openLaunch = (forceId: string) => { setSelF(forceId); setSelP(null); setLaunchPick((n) => n + 1); setTab("launch"); };
   const tabs: [Tab, string][] = [["library", `Worker templates (${draft.templates.length})`], ["forces", `Task forces (${draft.forces.length})`], ["ideas", "Discuss an idea"], ["launch", "Launch a mission"]];
   return (
     <div className="tf-designer" data-testid="tf-designer">
@@ -454,12 +489,12 @@ export function ForceDesigner({ catalog, missions, busy, save, launch, openMissi
       )}
       {tab === "forces" && (
         <Forces draft={draft} catalog={catalog} issues={issues} sel={selF} setSel={(id) => { setSelF(id); setSelP(null); }} selP={selP} setSelP={setSelP}
-          updF={updF} setForces={setForces} tName={tName} disabled={disabled} setMsg={setMsg} />
+          updF={updF} setForces={setForces} tName={tName} disabled={disabled} setMsg={setMsg} save={doSave} canSave={dirty && !conflict} />
       )}
-      {ideasSeen && <div hidden={tab !== "ideas"} data-testid="tf-ideas-pane">{ideas(tab === "ideas", selF, dirty || conflict || disabled)}</div>}
+      {ideasSeen && <div hidden={tab !== "ideas"} data-testid="tf-ideas-pane">{ideas(tab === "ideas", selF, dirty || conflict || disabled, openLaunch)}</div>}
       {/* always mounted: the launch being written survives the other tabs */}
       <div hidden={tab !== "launch"} data-testid="tf-launch-pane">
-        <Launch catalog={catalog} draft={draft} missions={missions} disabled={disabled} initial={selF} openMission={openMission} save={doSave} canSave={dirty && !conflict}
+        <Launch catalog={catalog} draft={draft} missions={missions} disabled={disabled} initial={selF} pick={launchPick} openMission={openMission} save={doSave} canSave={dirty && !conflict}
           onLaunch={(fid, objective, tasks) => run("Launching", () => launch(fid, objective, tasks), "Mission launched.")} />
       </div>
     </div>
@@ -644,8 +679,9 @@ function Library({ draft, catalog, issues, sel, setSel, updT, setTemplates, setF
 interface ForcesProps {
   draft: Draft; catalog: Catalog; issues: Issue[]; sel: string | null; setSel: (id: string | null) => void; selP: string | null; setSelP: (id: string | null) => void;
   updF: (id: string, f: (x: Force) => Force) => void; setForces: (f: (l: Force[]) => Force[]) => void; tName: (id: string) => string; disabled: boolean; setMsg: (m: Msg) => void;
+  save: () => void; canSave: boolean;
 }
-function Forces({ draft, catalog, issues, sel, setSel, selP, setSelP, updF, setForces, tName, disabled, setMsg }: ForcesProps) {
+function Forces({ draft, catalog, issues, sel, setSel, selP, setSelP, updF, setForces, tName, disabled, setMsg, save, canSave }: ForcesProps) {
   const f = draft.forces.find((x) => x.id === sel) ?? null;
   const [copyFrom, setCopyFrom] = useState("");
   const [copyUnder, setCopyUnder] = useState("");
@@ -659,7 +695,8 @@ function Forces({ draft, catalog, issues, sel, setSel, selP, setSelP, updF, setF
   };
   const duplicate = (x: Force) => {
     const id = freshId("force", draft.forces.map((y) => y.id));
-    setForces((l) => [...l, { ...x, id, name: `${x.name} (copy)`.slice(0, LIMITS.name), version: 0, pools: x.pools.map(copyPool) }]);
+    setForces((l) => [...l, { ...x, id, name: `${x.name} (copy)`.slice(0, LIMITS.name), version: 0, pools: x.pools.map(copyPool),
+      ...(x.stages ? { stages: x.stages.map((st) => ({ ...st, dependsOn: [...st.dependsOn] })) } : {}) }]);
     setSel(id);
   };
   const remove = (x: Force) => {
@@ -705,7 +742,10 @@ function Forces({ draft, catalog, issues, sel, setSel, selP, setSelP, updF, setF
     upd((x) => {
       const old = x.pools[index]?.id;
       const unique = x.pools.filter((q) => q.id === old).length === 1;
-      return { ...x, pools: x.pools.map((q, n) => ({ ...q, ...(n === index ? { id } : {}), ...(unique && q.reportsTo === old ? { reportsTo: id } : {}) })) };
+      // the stages done by the pool follow it, with their pinned worker
+      const stages = unique && x.stages ? { stages: x.stages.map((st) => st.pool !== old ? st
+        : { ...st, pool: id, ...(st.worker?.startsWith(`${old}:`) ? { worker: `${id}${st.worker.slice(old.length)}` } : {}) }) } : {};
+      return { ...x, ...stages, pools: x.pools.map((q, n) => ({ ...q, ...(n === index ? { id } : {}), ...(unique && q.reportsTo === old ? { reportsTo: id } : {}) })) };
     });
     setSelP(id);
   };
@@ -724,6 +764,13 @@ function Forces({ draft, catalog, issues, sel, setSel, selP, setSelP, updF, setF
     setMsg({ text: `Copied ${copies.length} pool${copies.length === 1 ? "" : "s"} from ${source.name}.${missing.size ? " Some of their worker templates are gone." : ""}`, error: missing.size > 0 });
     setCopyFrom("");
   };
+  const mode = orchestrationOf(f);
+  /** Turn the force to another orchestration: a first team workflow gets a stage per pool, one after the other. */
+  const setMode = (m: Orchestration) => upd((x) => {
+    const { orchestration: _o, ...rest } = x;
+    if (m === "manager") return rest;
+    return { ...rest, orchestration: m, stages: x.stages?.length ? x.stages : seedStages(x) };
+  });
   const poolIndex = f.pools.findIndex((p) => p.id === selP);
   const pool = poolIndex >= 0 ? f.pools[poolIndex] : null;
   const fp = `forces.${f.id}`;
@@ -738,12 +785,26 @@ function Forces({ draft, catalog, issues, sel, setSel, selP, setSelP, updF, setF
         </div>
         <details className="tf-guide">
           <summary>What the manager's workflow must answer</summary>
-          <pre className="small">{MANAGER_GUIDE}</pre>
-          <p className="small"><strong>Plan</strong> (each task's pool is a pool id below; worker optional, a slot id like <code>qa:1</code>):</p>
-          <pre className="small" data-testid="tf-plan-example">{PLAN_EXAMPLE}</pre>
-          <p className="small"><strong>Update</strong>:</p>
-          <pre className="small">{UPDATE_EXAMPLE}</pre>
+          <pre className="small" data-testid="tf-guide-text" data-mode={mode}>{mode === "workflow" ? WORKFLOW_GUIDE : mode === "hybrid" ? HYBRID_GUIDE : MANAGER_GUIDE}</pre>
+          {mode === "manager" && <>
+            <p className="small"><strong>Plan</strong> (each task's pool is a pool id below; worker optional, a slot id like <code>qa:1</code>):</p>
+            <pre className="small" data-testid="tf-plan-example">{PLAN_EXAMPLE}</pre>
+            <p className="small"><strong>Update</strong>:</p>
+            <pre className="small">{UPDATE_EXAMPLE}</pre>
+          </>}
+          {mode === "hybrid" && <>
+            <p className="small" data-testid="tf-guide-hybrid"><strong>Plan</strong> (each task's <code>"stage"</code> is a stage id below; tasks of a stage wait for all tasks of the stages before it; a task's own dependencies name tasks of its stage or earlier ones; stages on a rework route take exactly one task):</p>
+            <pre className="small" data-testid="tf-plan-example">{HYBRID_EXAMPLE}</pre>
+          </>}
         </details>
+        <fieldset className="tf-field tf-flow-mode" data-testid="tf-force-mode">
+          <legend>How missions are organised</legend>
+          {([["manager", "The manager plans", "tasks planned for each objective"], ["workflow", "Team workflow", "the same stages every time, one task each"], ["hybrid", "Hybrid", "the manager plans tasks within the stages"]] as const).map(([v, l, d]) => (
+            <label key={v} className="tf-check"><input type="radio" name={`mode-${f.id}`} checked={mode === v} onChange={() => setMode(v)} disabled={disabled} data-testid={`tf-force-mode-${v}`} /> {l} <span className="small muted">— {d}</span></label>
+          ))}
+          <span className="small muted" data-testid="tf-flow-explain" data-mode={mode}>{flowExplain(mode)}</span>
+          {mode === "manager" && !!f.stages?.length && <span className="small warn" data-testid="tf-flow-dropped">The {f.stages.length} stages of the team workflow are kept until you save; saving with the manager planning drops them.</span>}
+        </fieldset>
         <fieldset className="tf-limits">
           <legend>Limits</legend>
           <label className="tf-field"><span>Run at once</span><Num value={f.concurrency} onChange={(v) => set({ concurrency: v })} min={1} max={LIMITS.concurrency} label="Workers running at once" test="tf-force-concurrency" /><Err list={issues} path={`${fp}.concurrency`} /></label>
@@ -775,6 +836,8 @@ function Forces({ draft, catalog, issues, sel, setSel, selP, setSelP, updF, setF
           <button type="button" className="btn small" onClick={copyTeam} disabled={disabled || !source} data-testid="tf-copy-go">Copy</button>
         </div>
         {pool && <PoolForm key={f.id} draft={draft} sources={catalog.sources} force={f} pool={pool} index={poolIndex} templates={draft.templates} issues={issues} updPool={updPool} renamePool={renamePool} dupPool={dupPool} removePool={removePool} close={() => setSelP(null)} />}
+        {mode !== "manager" && <FlowEditor force={f} issues={issues} disabled={disabled} setMsg={setMsg} save={save} canSave={canSave}
+          setStages={(g) => upd((x) => ({ ...x, stages: g(x.stages ?? []) }))} />}
         <div className="tf-row">
           <button type="button" className="btn small" onClick={() => duplicate(f)} disabled={disabled || full} data-testid="tf-force-duplicate">Duplicate task force</button>
           <button type="button" className="btn small danger" onClick={() => remove(f)} disabled={disabled} data-testid="tf-force-remove">Remove task force</button>
@@ -792,10 +855,10 @@ function ForceList({ draft, issues, sel, setSel, add, disabled }: { draft: Draft
       <ul>
         {draft.forces.map((x) => (
           <li key={x.id}>
-            <button type="button" className={x.id === sel ? "active" : ""} aria-current={x.id === sel} onClick={() => setSel(x.id)} data-testid="tf-force-item" data-id={x.id}>
+            <button type="button" className={x.id === sel ? "active" : ""} aria-current={x.id === sel} onClick={() => setSel(x.id)} data-testid="tf-force-item" data-id={x.id} data-mode={orchestrationOf(x)}>
               <span>{x.name || "(unnamed)"}</span>
               {issuesAt(issues, `forces.${x.id}`).length > 0 && <span className="tf-dot" aria-label="has problems" title="Has problems" />}
-              <span className="small muted">{x.pools.length} pool{x.pools.length === 1 ? "" : "s"} · {x.pools.reduce((n, p) => n + (p.max || 0), 0)} slots</span>
+              <span className="small muted">{x.pools.length} pool{x.pools.length === 1 ? "" : "s"} · {x.pools.reduce((n, p) => n + (p.max || 0), 0)} slots{orchestrationOf(x) === "workflow" ? ` · workflow of ${x.stages?.length ?? 0} stages` : orchestrationOf(x) === "hybrid" ? ` · hybrid, ${x.stages?.length ?? 0} stages` : ""}</span>
             </button>
           </li>
         ))}
@@ -850,7 +913,7 @@ function OrgChart({ force, tName, sel, setSel, issues, addPool }: { force: Force
 
 /** An id typed freely and applied on Enter or leaving the field, only when valid and not taken (else it stays as it
     was, with the reason); Escape puts it back. Typing never renames anything half-way. */
-function IdInput({ value, taken, onCommit, what, test }: { value: string; taken: (id: string) => boolean; onCommit: (id: string) => void; what: string; test: string }) {
+export function IdInput({ value, taken, onCommit, what, test }: { value: string; taken: (id: string) => boolean; onCommit: (id: string) => void; what: string; test: string }) {
   const [text, setText] = useState(value);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => { setText(value); setErr(null); }, [value]);
@@ -1004,8 +1067,8 @@ export function unsaved(fid: string, draft: Draft, saved: Draft): boolean {
     !== keyOf({ templates: pick(saved.templates, ids).filter((t): t is Template => !!t), forces: [s] });
 }
 
-function Launch({ catalog, draft, missions, disabled, initial, openMission, save, canSave, onLaunch }: {
-  catalog: Catalog; draft: Draft; missions: ForceProps["missions"]; disabled: boolean; initial: string | null; openMission: (id: string) => void;
+function Launch({ catalog, draft, missions, disabled, initial, pick, openMission, save, canSave, onLaunch }: {
+  catalog: Catalog; draft: Draft; missions: ForceProps["missions"]; disabled: boolean; initial: string | null; pick: number; openMission: (id: string) => void;
   save: () => void; canSave: boolean; onLaunch: (fid: string, objective: string, tasks?: Spec[]) => Promise<boolean>;
 }) {
   // the force chosen in the designer, even before it is saved (it is launchable once saved); else the first saved one
@@ -1013,7 +1076,7 @@ function Launch({ catalog, draft, missions, disabled, initial, openMission, save
   const known = (id: string) => catalog.forces.some((f) => f.id === id) || draft.forces.some((f) => f.id === id);
   const fid = known(picked) ? picked : catalog.forces[0]?.id ?? "";
   // a force chosen in the designer is the one to launch next
-  useEffect(() => { if (initial) setFid(initial); }, [initial]);
+  useEffect(() => { if (initial) setFid(initial); }, [initial, pick]);
   const choices = [...catalog.forces.map((f) => ({ id: f.id, label: `${f.name} (v${f.version})` })),
     ...draft.forces.filter((f) => !catalog.forces.some((x) => x.id === f.id)).map((f) => ({ id: f.id, label: `${f.name} (not saved yet)` }))];
   const [objective, setObjective] = useState("");
@@ -1025,8 +1088,11 @@ function Launch({ catalog, draft, missions, disabled, initial, openMission, save
   const [auto, setAuto] = useState("[]");
   const force = catalog.forces.find((f) => f.id === fid) ?? null;
   const stale = !!fid && unsaved(fid, draft, catalog);
-  const planIssues = force && mode === "manual" ? validatePlan(tasks, force) : [];
-  const editingJson = mode === "manual" && json !== null;
+  // a team workflow makes its own tasks: nothing is planned by hand
+  const orch = orchestrationOf(force ?? draft.forces.find((f) => f.id === fid));
+  const manual = orch !== "workflow" && mode === "manual";
+  const planIssues = force && manual ? validatePlan(tasks, force) : [];
+  const editingJson = manual && json !== null;
   // a launch being written is unsaved work (the leave guards ask), apart from the catalog's edits
   // a hand-written task graph (or JSON being written) is kept whichever mode is on, until launched or discarded
   const manualWork = json !== null || (tasks.length > 0 && canonical(tasks) !== auto);
@@ -1045,27 +1111,27 @@ function Launch({ catalog, draft, missions, disabled, initial, openMission, save
   // after a launch: "edited" (edits made while it was on its way are kept), "manual" (manager planning was launched;
   // the hand-written graph, not sent, is kept)
   const [kept, setKept] = useState<null | "edited" | "manual">(null);
-  const ok = !!force && objective.trim().length > 0 && !stale && (mode === "plan" || (!planIssues.length && !editingJson));
+  const ok = !!force && objective.trim().length > 0 && !stale && (!manual || (!planIssues.length && !editingJson));
   const editTasks = (next: Spec[]) => { setKept(null); setTasks(next); };
   const chooseManual = () => {
     setMode("manual");
     if (tasks.length) return;
-    const first = [emptySpec("task-1", force?.pools[0])];
+    const first = force && orch === "hybrid" ? stagePlan(force) : [emptySpec("task-1", force?.pools[0])];
     setTasks(first); setAuto(canonical(first));
   };
   const applyJson = () => {
-    try { editTasks(parsePlan(json ?? "", force?.pools)); setJson(null); setJsonErr(null); }
+    try { editTasks(parsePlan(json ?? "", force?.pools, force)); setJson(null); setJsonErr(null); }
     catch (e) { setJsonErr(e instanceof Error ? e.message : String(e)); }
   };
   const go = async () => {
     if (!force || !ok) return;
-    const sent = now.current;
-    const launched = await onLaunch(force.id, objective.trim(), mode === "manual" ? tasks.map(cleanSpec) : undefined);
+    const sent = now.current, sentManual = manual;
+    const launched = await onLaunch(force.id, objective.trim(), sentManual ? tasks.map((t) => cleanSpec(pinned(t, force))) : undefined);
     if (!launched) return;
     // cleared only when it is still what was launched: edits made while it was on its way stay (still unsaved work)
     const c = now.current;
     if (c.fid !== sent.fid || c.objective !== sent.objective || c.mode !== sent.mode || c.tasks !== sent.tasks || c.json !== sent.json) setKept("edited");
-    else if (sent.mode === "plan" && manualWork) { setObjective(""); setKept("manual"); }
+    else if (!sentManual && manualWork) { setObjective(""); setKept("manual"); }
     else { reset(); setKept(null); }
   };
   const discardButton = pending && <button type="button" className="btn small" onClick={() => void discard()} disabled={disabled} data-testid="tf-launch-discard">Discard this launch…</button>;
@@ -1097,13 +1163,26 @@ function Launch({ catalog, draft, missions, disabled, initial, openMission, save
         <label className="tf-field"><span>Objective</span>
           <textarea rows={4} value={objective} onChange={(e) => { setObjective(e.target.value); setKept(null); }} placeholder="What the team should achieve, and what done looks like." data-testid="tf-launch-objective" />
         </label>
+        {orch === "workflow" ? (
+          <section className="tf-flow-preview" aria-label="Tasks of the team workflow" data-testid="tf-launch-flow">
+            <strong className="small">Tasks</strong>
+            <span className="small muted">This task force follows its team workflow: the mission does each stage once, as one task with the stage's id, in the order of the stages' dependencies. Nobody plans tasks; the manager only writes the summary.</span>
+            {force && <ol>{stagePlan(force).map((t) => (
+              <li key={t.id} data-testid="tf-launch-flow-task" data-id={t.id}><span className="mono">{t.id}</span> · {t.title || "(no title)"} <span className="small muted">({force.pools.find((p) => p.id === t.pool)?.name ?? t.pool}{t.dependsOn.length ? `, after ${t.dependsOn.join(", ")}` : ""})</span></li>
+            ))}</ol>}
+            {force && <FlowGraph force={force} test="tf-launch-flow-graph" />}
+            {manualWork && <span className="small warn" data-testid="tf-launch-manual-unused">A hand-written task graph written earlier is kept but not sent: this task force makes its tasks from its stages.</span>}
+          </section>
+        ) : (
         <fieldset className="tf-field">
           <legend>Tasks</legend>
-          <label className="tf-check"><input type="radio" name="tf-mode" checked={mode === "plan"} onChange={() => setMode("plan")} data-testid="tf-launch-mode-plan" /> The manager plans them</label>
+          <label className="tf-check"><input type="radio" name="tf-mode" checked={mode === "plan"} onChange={() => setMode("plan")} data-testid="tf-launch-mode-plan" /> The manager plans them{orch === "hybrid" ? ", within the stages" : ""}</label>
           <label className="tf-check"><input type="radio" name="tf-mode" checked={mode === "manual"} onChange={chooseManual} data-testid="tf-launch-mode-manual" /> I write the task graph</label>
+          {orch === "hybrid" && <span className="small muted" data-testid="tf-launch-hybrid-note">A hybrid team workflow: every task names a stage of the force and works in its pool; each stage needs at least one task. Tasks wait for every task of the stages before theirs, and after the launch tasks are not added, cancelled or re-planned.</span>}
           {mode === "plan" && manualWork && <span className="small warn" data-testid="tf-launch-manual-unused">Your hand-written task graph{json !== null ? " (with JSON not used yet)" : ""} is kept but not sent while the manager plans; choose "I write the task graph" to launch it.</span>}
         </fieldset>
-        {mode === "manual" && force && (
+        )}
+        {manual && force && (
           <PlanEditor force={force} tasks={tasks} onChange={editTasks} issues={planIssues} tools={
             <button type="button" className="btn small" onClick={() => { setJson(JSON.stringify({ tasks }, null, 2)); setJsonErr(null); }} disabled={json !== null} aria-expanded={json !== null} data-testid="tf-plan-json">Edit as JSON</button>
           }>
@@ -1148,10 +1227,10 @@ function Launch({ catalog, draft, missions, disabled, initial, openMission, save
 }
 
 /** The Git target of a task of `pool` ('' for none: only while the pool has none, or before one is chosen). */
-export function TargetSelect({ pool, value, onChange, test }: { pool: Pick<Pool, "targets"> | undefined; value: string | undefined; onChange: (v: string | undefined) => void; test: string }) {
+export function TargetSelect({ pool, value, onChange, test, disabled }: { pool: Pick<Pool, "targets"> | undefined; value: string | undefined; onChange: (v: string | undefined) => void; test: string; disabled?: boolean }) {
   const list = pool?.targets ?? [];
   return (
-    <select value={value ?? ""} onChange={(e) => onChange(e.target.value || undefined)} aria-label="Git target" data-testid={test}>
+    <select value={value ?? ""} onChange={(e) => onChange(e.target.value || undefined)} aria-label="Git target" data-testid={test} disabled={disabled}>
       <option value="">{list.length ? "choose…" : "none"}</option>
       {value && !list.some((x) => x.id === value) && <option value={value}>{value} (not a target of the pool)</option>}
       {list.map((x) => <option key={x.id} value={x.id}>{`${x.id} · ${x.repo}${x.revision ? ` @ ${x.revision}` : ""}`}</option>)}
@@ -1163,8 +1242,36 @@ export function TargetSelect({ pool, value, onChange, test }: { pool: Pick<Pool,
 export function PlanEditor({ force, tasks, onChange, issues: planIssues = validatePlan(tasks, force), tools, children }: {
   force: Force; tasks: Spec[]; onChange: (next: Spec[]) => void; issues?: Issue[]; tools?: React.ReactNode; children?: React.ReactNode;
 }) {
+  const orch = orchestrationOf(force);
+  const stages = force.stages ?? [];
+  const hybrid = orch === "hybrid";
   const updTask = (i: number, patch: Partial<Spec>) => onChange(tasks.map((t, n) => n === i ? { ...t, ...patch } : t));
-  const addTask = () => onChange([...tasks, emptySpec(slug(`task-${tasks.length + 1}`, tasks.map((t) => t.id), "task"), force.pools[0])]);
+  /** A task's fields a stage fixes: its pool, and its worker and target when the stage pins them. */
+  const fromStage = (s: Stage | undefined): Partial<Spec> => {
+    if (!s) return { stage: undefined };
+    const target = s.target || autoTarget(force.pools.find((p) => p.id === s.pool));
+    return { stage: s.id, pool: s.pool, worker: s.worker || undefined, target };
+  };
+  const addTask = () => {
+    // hybrid: the first stage without a task yet, else the stage of the last task
+    const st = hybrid ? stages.find((x) => !tasks.some((t) => t.stage === x.id)) ?? stages.find((x) => x.id === tasks[tasks.length - 1]?.stage) ?? stages[0] : undefined;
+    const base = st ? st.id : `task-${tasks.length + 1}`;
+    const t = emptySpec(slug(tasks.some((x) => x.id === base) ? `${base}-${tasks.length + 1}` : base, tasks.map((x) => x.id), "task"), force.pools[0]);
+    onChange([...tasks, st ? { ...t, ...fromStage(st), criteria: st.criteria } : t]);
+  };
+  const fillFromStages = async () => {
+    if (tasks.some((t) => t.title.trim() || t.criteria.trim()) && !await confirmAction({ title: "Replace the task graph?", confirmLabel: "Replace",
+      message: "The tasks written here are replaced by one task per stage of the team workflow." })) return;
+    onChange(stagePlan(force));
+  };
+  if (orch === "workflow") {
+    return (
+      <section className="tf-plan tf-flow-locked" aria-label="Task graph" data-testid="tf-plan-locked">
+        <span className="small">This task force follows its team workflow: a mission does each of its {stages.length} stages once, as one task with the stage's id. Its tasks cannot be written or changed by hand; launch it from Launch a mission.</span>
+        <ol className="small">{stagePlan(force).map((t) => <li key={t.id}><span className="mono">{t.id}</span> · {t.title || "(no title)"}</li>)}</ol>
+      </section>
+    );
+  }
   const removeTask = (i: number) => {
     const gone = tasks[i].id;
     onChange(tasks.filter((_, n) => n !== i).map((t) => ({ ...t, dependsOn: t.dependsOn.filter((d) => d !== gone) })));
@@ -1178,42 +1285,59 @@ export function PlanEditor({ force, tasks, onChange, issues: planIssues = valida
           <section className="tf-plan" aria-label="Task graph" data-testid="tf-plan">
             <div className="tf-row">
               <button type="button" className="btn small" onClick={addTask} disabled={tasks.length >= force.maxTasks} data-testid="tf-plan-add">+ Task</button>
+              {hybrid && <button type="button" className="btn small" onClick={() => void fillFromStages()} disabled={!stages.length} data-testid="tf-plan-from-stages">One task per stage</button>}
               {tools}
               <span className="small muted">{tasks.length}/{force.maxTasks} tasks</span>
             </div>
+            {hybrid && <span className="small muted" data-testid="tf-plan-hybrid-note">Each task does one stage of the team workflow ({stages.map((x) => x.id).join(", ")}) and works in that stage's pool; a stage may have several tasks, except on a rework chain (one each). A task waits for every task of the stages before its own; its own dependencies may only name tasks of its stage or of stages before it.</span>}
             {children}
             <Err list={planIssues} path="tasks" />
             <ol className="tf-tasks">
               {tasks.map((t, i) => {
-                const pool = force.pools.find((p) => p.id === t.pool);
+                // what the task is given its stage (a hybrid task's absent pool, worker and target are the stage's)
+                const eff = pinned(t, force);
+                const pool = force.pools.find((p) => p.id === eff.pool);
+                const st = hybrid && t.stage ? stages.find((x) => x.id === t.stage) : undefined;
+                const fixed = (k: "pool" | "worker" | "target") => !!st?.[k] && eff[k] === st[k];
                 return (
                   <li key={i} className="tf-task" data-testid="tf-plan-task">
                     <div className="tf-row">
                       <label className="tf-field"><span>Id</span><IdInput value={t.id} taken={(id) => tasks.some((x, n) => n !== i && x.id === id)} onCommit={(id) => renameTask(i, id)} what="task" test="tf-plan-id" /><Err list={planIssues} path={`tasks.${i}.id`} /></label>
+                      {hybrid && (
+                        <label className="tf-field"><span>Stage</span>
+                          <select value={t.stage ?? ""} onChange={(e) => updTask(i, fromStage(stages.find((x) => x.id === e.target.value)))} data-testid="tf-plan-stage">
+                            <option value="">choose…</option>
+                            {t.stage && !stages.some((x) => x.id === t.stage) && <option value={t.stage}>{t.stage} (not a stage)</option>}
+                            {stages.map((x) => <option key={x.id} value={x.id}>{x.id}{x.title ? ` · ${x.title.slice(0, 40)}` : ""}</option>)}
+                          </select>
+                          <Err list={planIssues} path={`tasks.${i}.stage`} />
+                        </label>
+                      )}
                       <label className="tf-field"><span>Pool</span>
-                        <select value={t.pool} onChange={(e) => updTask(i, { pool: e.target.value, worker: undefined, target: autoTarget(force.pools.find((p) => p.id === e.target.value)) })} data-testid="tf-plan-pool">
+                        <select value={eff.pool} disabled={fixed("pool")} title={fixed("pool") ? `Fixed by the stage ${st!.id}` : undefined} onChange={(e) => updTask(i, { pool: e.target.value, worker: undefined, target: autoTarget(force.pools.find((p) => p.id === e.target.value)) })} data-testid="tf-plan-pool">
                           <option value="">choose…</option>
                           {force.pools.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                         </select>
                         <Err list={planIssues} path={`tasks.${i}.pool`} />
                       </label>
                       <label className="tf-field"><span>Worker</span>
-                        <select value={t.worker ?? ""} onChange={(e) => updTask(i, { worker: e.target.value || undefined })} data-testid="tf-plan-worker" disabled={!pool}>
+                        <select value={eff.worker ?? ""} onChange={(ev) => updTask(i, { worker: ev.target.value || undefined })} data-testid="tf-plan-worker" disabled={!pool || fixed("worker")} title={fixed("worker") ? `Fixed by the stage ${st!.id}` : undefined}>
                           <option value="">any free slot</option>
+                          {eff.worker && !(pool && slotIds(pool).includes(eff.worker)) && <option value={eff.worker}>{eff.worker} (not a slot)</option>}
                           {pool && slotIds(pool).map((s) => <option key={s} value={s}>{s}</option>)}
                         </select>
                         <Err list={planIssues} path={`tasks.${i}.worker`} />
                       </label>
-                      {(pool?.targets?.length || t.target) && (
+                      {(pool?.targets?.length || eff.target) && (
                         <label className="tf-field"><span>Git target</span>
-                          <TargetSelect pool={pool} value={t.target} onChange={(v) => updTask(i, { target: v })} test="tf-plan-target" />
+                          <TargetSelect pool={pool} value={eff.target} onChange={(v) => updTask(i, { target: v })} test="tf-plan-target" disabled={fixed("target")} />
                           <Err list={planIssues} path={`tasks.${i}.target`} />
                         </label>
                       )}
                       <button type="button" className="btn small danger tf-task-remove" onClick={() => removeTask(i)} aria-label={`Remove task ${t.id}`} data-testid="tf-plan-remove">✕</button>
                     </div>
                     <label className="tf-field"><span>What to do</span><textarea rows={2} value={t.title} maxLength={LIMITS.title} onChange={(e) => updTask(i, { title: e.target.value })} data-testid="tf-plan-title" /><Err list={planIssues} path={`tasks.${i}.title`} /></label>
-                    <label className="tf-field"><span>Acceptance criteria</span><textarea rows={2} value={t.criteria} maxLength={LIMITS.criteria} onChange={(e) => updTask(i, { criteria: e.target.value })} data-testid="tf-plan-criteria" /><Err list={planIssues} path={`tasks.${i}.criteria`} /></label>
+                    <label className="tf-field"><span>Acceptance criteria</span><textarea rows={2} value={t.criteria} maxLength={LIMITS.criteria} placeholder={st?.criteria ? `Empty: the stage's — ${st.criteria.slice(0, 80)}` : undefined} onChange={(ev) => updTask(i, { criteria: ev.target.value })} data-testid="tf-plan-criteria" /><Err list={planIssues} path={`tasks.${i}.criteria`} /></label>
                     {tasks.length > 1 && (
                       <fieldset className="tf-deps"><legend className="small">Depends on</legend>
                         {tasks.filter((_, n) => n !== i).map((d) => (

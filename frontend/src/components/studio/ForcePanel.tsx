@@ -308,9 +308,9 @@ export function ForcePanel({ store, project, shown, revisions, onChanged, onOpen
         </> : <span>Opening task forces…</span>}
       </div> : <div className="as-forces-body">
         <div id="as-force-pane-design" role="tabpanel" aria-labelledby="as-force-tab-design" className="as-forces-pane" hidden={tab !== "design"}>
-          <ForceDesigner {...props} openWorkflow={onOpenWorkflow} ideas={(selected, initial, dirty) => (
+          <ForceDesigner {...props} openWorkflow={onOpenWorkflow} ideas={(selected, initial, dirty, openLaunch) => (
             <ForceIdeas base={base} catalog={props.catalog} active={shown && tab === "design" && selected} initialForceId={initial ?? undefined}
-              teamDirty={dirty} openMission={openMission} refreshMissions={loadMissions} reloadCatalog={reloadAll} />
+              teamDirty={dirty} openLaunch={openLaunch} openMission={openMission} refreshMissions={loadMissions} reloadCatalog={reloadAll} />
           )} />
         </div>
         <div id="as-force-pane-board" role="tabpanel" aria-labelledby="as-force-tab-board" className="as-forces-pane" hidden={tab !== "board"}><ForceBoard {...props} /></div>

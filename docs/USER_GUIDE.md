@@ -1527,8 +1527,9 @@ shown in the panel before starting: the agent works from the saved design. Save 
    cases and criteria you chose.
 
 **What runs during a check:** Studio workflows run against a temporary store copy. A configured live agent can
-still make billable calls. Task Forces run the manager's planning step only; supplying tasks yourself checks the
-given plan and skips the manager. For a manager assigned to a machine, supply the tasks yourself. Importing a
+still make billable calls. Task Force checks stop at the plan. Workflow-driven checks expand each candidate's
+stages for the objective, including when you import a mission. In other modes the manager plans unless you
+supply tasks. If planning would require a remote machine, supply the tasks yourself. Importing a
 mission that started with a hand-written plan captures its latest task graph, including edits since launch.
 Versioned workflows use synthetic environments, even with your own inputs.
 Live runs that could publish changes are unavailable here. Check the execution notice for unsupported designs.
@@ -2715,9 +2716,52 @@ so you can follow the handoffs without a model account. To perform real work, us
 configured provider and model, or select your own frozen workflows. Live models require **Live model calls**
 under **Runs & history → Launch**. Your provider's normal settings and usage charges apply.
 
+**Choose how the team works.** The organization chart shows staffing and reporting relationships. The team
+workflow defines which assignments must finish before others can start. Each assignment still runs the
+selected employee's own frozen workflow. Choose a planning mode in the Task Force designer:
+
+| Mode | What happens at launch | When to use it |
+|---|---|---|
+| Manager-driven | The manager plans from the objective, or you provide the initial tasks. You can add tasks later. | Exploratory work. Existing teams keep this behavior. |
+| Workflow-driven | Studio creates one task per saved stage. Give the team an objective in **Launch**. | Repeatable processes with fixed assignments. |
+| Hybrid | The manager or a manual plan assigns one or more tasks to each required stage. | A fixed review process where the number of engineering tasks varies. |
+
+**Build a team workflow.** Select the example team and choose Workflow or Hybrid. The designer starts with
+one stage per pool. Rename the engineering stage **Reproduce** and the QA stage **Verify**. Select **Reproduce**,
+choose **+ Stage**, and assign the new **Implement** stage to engineering. In **Verify**, replace its dependency
+on **Reproduce** with **Implement**. You can also select a prerequisite, choose **Connect from**, then click
+the downstream stage in the graph to add or remove that connection. Saving in manager mode removes the team's
+stages from future launches. Enter acceptance criteria for each stage. For example, require a failing test before the fix,
+a local commit and test command after it, and a passing rerun on the requested device. Use a human approval
+on **Verify** if someone must examine that evidence before the manager summarizes the mission.
+
+- Select a pool for each stage. Pin a particular slot or repository when required. Otherwise interchangeable
+  slots can share the work. In hybrid mode the plan can choose a repository for each task in a stage.
+- Independent stages can run in parallel within staffing limits. Every task of a prerequisite stage must be
+  accepted before the next stage starts. Hybrid plans can also order tasks within a stage. The local example
+  manager has a fixed demonstration reply; use a manual hybrid plan or a manager that can plan for your stages.
+- Describe the input and output artifacts in words. The handoff uses text from prerequisite results. Include
+  exact commits, paths or other references that the next employee can access. Separate task worktrees do not
+  automatically share files. Long reports may be shortened in the next brief.
+- When evidence is required, the result must include a line such as `Evidence: 28 checks passed; see run 42`.
+  Use a separate line outside quotes and code blocks. Studio checks that the line has content. Use human approval
+  to judge whether the evidence is sufficient.
+- Allow automatic retries for failed attempts, within the team's attempt limit. For a verification failure
+  that needs an earlier stage repeated, choose a rework destination on a straight chain of stages. A worker
+  can return `REWORK: failing case still reproduces` on its own line. The earlier task and checks run again
+  within the attempt limits. Keep one task per stage on that part of a hybrid plan. If someone needs to intervene
+  when retries run out, leave fail-fast off. With fail-fast enabled, an unresolved failure ends the mission.
+
+Save the design and launch. On the **Board**, follow a stage to its tasks, select an attempt and open its
+run to inspect employee workflow steps. A required stage cannot be skipped by cancelling a task or adding
+a replacement. Review failed attempts, retry or revise where allowed, or cancel the mission and launch a new
+design. The launch snapshot preserves the original team and stages even after you change the design.
+
 **Discuss an idea before launch.** Each project has its own teams, conversations and missions. Save a team,
 then open **Task Forces → Designer → Discuss an idea**. Choose the team and an available agent CLI, model and
 reasoning level. Even with the local example team, discussion uses your chosen CLI and may incur provider charges.
+For fixed workflows discuss the objective, then use **Launch** directly. The draft steps below apply to
+manager-driven and hybrid teams. Hybrid drafts must cover every stage.
 
 1. Start a conversation. Describe your goal and use **Send** to refine the scope. For example, ask how to export
    a report, then agree on CSV with headers and a separate user guide. You can reopen the conversation later.
@@ -2833,7 +2877,8 @@ shorten the criteria, so put important thresholds first.
 associated Studio run to inspect steps and answer workflow waits. Each accepted result releases tasks that need
 it. Enable review before launch to inspect submissions, accept them or request changes. The board keeps each
 revision request with the attempt it concerns. If another attempt arrives while you write feedback, review the
-new result before reusing or discarding your draft. You can retry a failed assignment on another worker.
+new result before reusing or discarding your draft. You can retry a failed assignment on another worker
+where the stage allows it. A fixed slot stays assigned, and structured retries stay in the original pool.
 Independent tasks can continue unless fail-fast is enabled. Pause holds new work;
 already running workflows can finish. Cancelling a mission stops further scheduling and requests cancellation of
 active runs. It cannot undo changes already made by a provider. Closing the browser leaves the mission running.

@@ -106,6 +106,36 @@ Reuse that id with the same body after an interrupted request. A mission replay 
 | `POST /missions/{id}` | `action`: `pause`, `resume`, `cancel`, `add`, `retry`, `revise`, `accept`, `cancelTask`, `message`, `replan` or `summarize`. Use `tasks` for additions, `task` for a task id, `note` for feedback and `worker` for reassignment. |
 | `GET` / `POST /insights` | Read project history and guidance or `add`, `edit` or `remove` a lesson. An addition includes `mission`, `body` and optionally `enabled`. Edits and removals identify the `lesson`. |
 
+**Team workflows.** The force's optional `orchestration` is `manager` (default), `workflow` or `hybrid`.
+Reporting lines remain independent. For either structured mode include `stages` in the force, for example:
+
+```json
+{"orchestration":"workflow","stages":[
+  {"id":"write","title":"Prepare a draft","pool":"eng","criteria":"Include examples",
+   "output":"Draft text","dependsOn":[]},
+  {"id":"check","title":"Check the examples","pool":"qa","criteria":"All examples run",
+   "input":"Draft text","evidence":"Example results","approval":true,"retries":1,
+   "rework":"write","dependsOn":["write"]}
+]}
+```
+
+Stage ids follow task id rules. `dependsOn` lists prerequisite stage ids in an acyclic graph of at most 32
+stages within `maxTasks`. Each stage selects a pool and optionally a `worker` and `target` of that pool.
+For multiple targets, choose one on the stage or, in hybrid mode, in each task. `input`, `output` and
+`evidence` describe text handoffs (up to 1,000 characters each). Workers report required evidence on a
+nonempty `Evidence: ...` line. `approval` requires a human decision even when force-wide review is off.
+`retries` defaults to zero and must be below `maxAttempts`. A completed worker reply can request a return
+to the configured `rework` ancestor with a separate `REWORK: reason` line. Use a linear segment with one
+task per stage. Retry and rework attempts count against the same per-task limit.
+
+Launch `workflow` with only the objective, force id, generation and request id. Each task has the id of
+its stage. For `hybrid`, a manager plan, manual list or idea draft must include `stage` on each task and
+cover every stage. The scheduler adds dependencies on all tasks in each direct prerequisite stage. A plan
+can add ordering within a stage. It cannot override a stage assignment. The launch snapshot preserves
+these rules. Structured missions do not support individual task cancellation, task additions or manager
+updates. The manager summarizes only after every task is accepted. Manager-driven missions retain the
+original action set and plan format.
+
 **Resource inheritance.** `roleResources` maps a frozen role revision id to a list of resources. Omission on
 save preserves existing defaults. Each template's `resources` and each pool's `slotResources["1"]` (one-based)
 can remove inherited ids with `remove` and append resources with `add`, in that order. The template used by

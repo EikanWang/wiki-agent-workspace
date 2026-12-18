@@ -33,6 +33,9 @@ export interface Pool {
   /** 1-based slot ('1') → another template id */
   overrides?: Record<string, string>;
 }
+/** How a mission's tasks come about: the manager plans them ('manager', also when absent), one task per stage of
+    the team workflow ('workflow'), or the manager (or the user) plans one or more tasks per stage ('hybrid'). */
+export type Orchestration = "manager" | "workflow" | "hybrid";
 export interface Force {
   id: string; name: string;
   /** 0 for a force never saved */
@@ -42,7 +45,16 @@ export interface Force {
   pools: Pool[]; concurrency: number; budget: number; maxTasks: number; maxAttempts: number;
   /** each successful submission needs the user's acceptance */
   review: boolean; failFast: boolean;
+  /** absent: 'manager' */
+  orchestration?: Orchestration;
+  /** the team workflow ('workflow' and 'hybrid' only; never saved in manager mode) */
+  stages?: Stage[];
 }
+/** The orchestration of a force (absent: 'manager'). */
+export const orchestrationOf = (f: Pick<Force, "orchestration"> | null | undefined): Orchestration =>
+  f?.orchestration === "workflow" || f?.orchestration === "hybrid" ? f.orchestration : "manager";
+/** Whether a force's missions follow its team workflow. */
+export const structured = (f: Pick<Force, "orchestration"> | null | undefined) => orchestrationOf(f) !== "manager";
 export interface Catalog {
   roles: Choice[]; workflows: Choice[]; templates: Template[]; forces: Force[]; generation: number;
   sources?: Choice[]; roleResources?: RoleResources;
@@ -55,13 +67,31 @@ export interface Spec {
   /** one of the pool's target ids: required when the pool has targets, absent otherwise */
   target?: string;
   dependsOn: string[]; criteria: string;
+  /** the id of the team workflow stage this task does (structured forces only) */
+  stage?: string;
+}
+/** One stage of a team workflow: a task template (its id becomes the task's id in workflow mode) with what the
+    worker gets and delivers. Its dependencies are other stages (all of them must be accepted first). */
+export interface Stage extends Omit<Spec, "stage"> {
+  /** the textual artifacts the worker consumes (≤ 1000 characters) */
+  input?: string;
+  /** what the worker delivers: the result must not be empty (≤ 1000) */
+  output?: string;
+  /** the evidence required: the result needs a nonempty line 'Evidence: …' (≤ 1000) */
+  evidence?: string;
+  /** a person accepts the result even when the force does not review submissions */
+  approval?: boolean;
+  /** failed attempts retried automatically before asking (0..maxAttempts-1, default 0) */
+  retries?: number;
+  /** an ancestor stage a 'REWORK: reason' line in this stage's result sends the work back to */
+  rework?: string;
 }
 /** The target a task of `pool` gets without choosing: the pool's only one. */
 export const autoTarget = (pool: Pick<Pool, "targets"> | undefined): string | undefined =>
   pool?.targets?.length === 1 ? pool.targets[0].id : undefined;
-/** A task as it is sent or saved: the title trimmed, no empty worker or target. */
-export const cleanSpec = ({ worker, target, ...t }: Spec): Spec =>
-  ({ ...t, title: t.title.trim(), ...(worker ? { worker } : {}), ...(target ? { target } : {}) });
+/** A task as it is sent or saved: the title trimmed, no empty worker, target or stage. */
+export const cleanSpec = ({ worker, target, stage, ...t }: Spec): Spec =>
+  ({ ...t, title: t.title.trim(), ...(worker ? { worker } : {}), ...(target ? { target } : {}), ...(stage ? { stage } : {}) });
 /** Why `target` does not fit `pool` (null: it fits). */
 export function targetIssue(pool: Pick<Pool, "targets"> | undefined, target: string | undefined): string | null {
   const list = pool?.targets ?? [];
@@ -111,6 +141,7 @@ export const ACTIVE: ReadonlySet<MissionStatus> = new Set(["planning", "running"
 export const LIMITS = {
   name: 100, instructions: 8000, title: 4000, criteria: 4000, slots: 32, totalSlots: 64, depth: 6,
   concurrency: 32, budget: 512, maxTasks: 128, maxAttempts: 5, targets: 16, forceTargets: 64, revision: 256,
+  stages: 32, artifact: 1000,
 } as const;
 
 /** IDs the UI makes: letters, digits, '-' and '_', 1..64 (never ':' or '.'). */

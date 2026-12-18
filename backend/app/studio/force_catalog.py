@@ -21,7 +21,7 @@ import os
 import re
 from typing import Any
 
-from . import force_resources as fr, release, service, sources as src
+from . import force_flow, force_resources as fr, release, service, sources as src
 from ..errors import ApiError
 from .release import canonical
 from .service import bad, conflict, forbidden, missing, rejected
@@ -310,6 +310,10 @@ def _force(f: Any, at: str, templates: dict[str, dict[str, Any]]) -> dict[str, A
         if not isinstance(f.get(k), bool):
             raise bad(f"{at}.{k} is true or false", location=f"{at}.{k}")
         out[k] = f[k]
+    for k in ("orchestration", "stages"):
+        if k in f:
+            out[k] = f[k]
+    force_flow.validate(out, at)
     return out
 
 

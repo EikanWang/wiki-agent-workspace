@@ -12,6 +12,12 @@ at once (`needsUpdate`), unless the force fails fast; independent tasks keep run
 attempt at a time: `plan` (no tasks yet), `update` (after failures, a user message or a replan request) and `summary`
 (every task accepted or cancelled); its turns are bounded. While paused, results are recorded but nothing new starts
 and no manager reply is applied until the mission resumes.
+
+Team workflows (`force_flow`, a force of orchestration `workflow` or `hybrid`): the tasks are the stage plan of the
+first batch (workflow mode materializes it at launch) and never change; every completed attempt passes its stage gate
+(`force_stage`) or fails it. A failed attempt is retried automatically up to its stage's `retries`, then waits for the
+user; a gate's `REWORK:` line returns the work to its rework stage and runs the stages on the way again. The manager
+plans (hybrid) and summarizes only; it gets no update turns, so nothing it writes can pass a gate or skip a stage.
 """
 
 from __future__ import annotations
@@ -21,7 +27,7 @@ import re
 from typing import Any
 
 from ..errors import ApiError
-from . import service
+from . import force_stage, service
 
 ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 WORKER = re.compile(r"([A-Za-z0-9_-]{1,64}):([1-9][0-9]{0,2})")  # canonical ASCII `pool:n`, no leading zero
@@ -38,11 +44,28 @@ ERROR_LIMIT = 4000
 EVENT_LIMIT = 500
 NOTES_LIMIT = 100
 SUMMARY_TURNS = 16  # a failed summary waits for the user's Summarize; this bounds those retries
+PLANNING_ONLY = ("add", "message", "replan")  # in a team workflow, only before its plan exists
+FLOW_REFUSED = ("cancelTask",)
 
 
 def _manager():
     from . import force_manager
     return force_manager
+
+
+def _flow():
+    from . import force_flow
+    return force_flow
+
+
+def structured(m: dict) -> bool:
+    """Whether the mission runs a team workflow (fixed stage tasks with gates) rather than a manager's free plan."""
+    return force_stage.structured(_force(m))
+
+
+def _done(m: dict) -> tuple[str, ...]:
+    """The task states a summary waits for: in a team workflow every stage task must be accepted."""
+    return ("accepted",) if structured(m) else DONE
 
 
 # ====================================================================== small helpers
@@ -150,12 +173,16 @@ def create(mid: str, project: str, objective: str, snapshot: dict, tasks: list |
     if tasks is not None and not isinstance(tasks, list):
         raise service.bad("tasks must be a list.", location="tasks")
     t = service.now()
+    workflow = force_stage.structured(force) and force.get("orchestration") == "workflow"
     m: dict[str, Any] = {
         "id": mid, "project": project, "objective": _text(objective, "objective", 16000), "snapshot": snapshot,
-        "status": "running" if tasks else "planning", "created": t, "updated": t, "tasks": [], "manager": [],
-        "events": [], "notes": [], "needsUpdate": False, "needsPlan": not tasks,
+        "status": "running" if tasks or workflow else "planning", "created": t, "updated": t, "tasks": [],
+        "manager": [], "events": [], "notes": [], "needsUpdate": False, "needsPlan": not (tasks or workflow),
     }
-    if tasks:
+    if workflow and not tasks:
+        add_tasks(m, _flow().plan(copy.deepcopy(force)))
+        _event(m, f"Mission launched with the force's team workflow of {len(m['tasks'])} stage(s)")
+    elif tasks:
         add_tasks(m, tasks)
         _event(m, f"Mission launched with a hand-made plan of {len(tasks)} task(s)")
     else:
@@ -171,6 +198,12 @@ def add_tasks(m: dict, specs: Any) -> None:
     if not isinstance(specs, list) or not specs:
         raise service.bad("Give at least one task.", location="tasks")
     force = _force(m)
+    flow = force_stage.stages(force)
+    if flow:
+        if m["tasks"]:
+            raise service.bad("The tasks of a team workflow mission are its stage plan, fixed when it is planned; "
+                              "no task can be added later.", code="structured_mission", location="tasks")
+        specs = _flow().plan(copy.deepcopy(force), specs)  # the complete stage plan with its injected dependencies
     pools = _pools(m)
     existing = {t["id"]: t for t in m["tasks"]}
     if len(existing) + len(specs) > int(force["maxTasks"]):
@@ -194,6 +227,12 @@ def add_tasks(m: dict, specs: Any) -> None:
                               location=f"{loc}.pool")
         task: dict[str, Any] = {"id": tid, "title": title, "pool": pool["id"], "dependsOn": [],
                                 "criteria": criteria, "status": "blocked", "attempts": [], "revision": 0}
+        if flow:
+            stage = flow.get(s.get("stage")) if isinstance(s.get("stage"), str) else None
+            if stage is None or stage["pool"] != pool["id"]:
+                raise service.bad(f"Task {tid}: {_shown(s.get('stage'))} is not a stage of pool {pool['id']}.",
+                                  code="unknown_stage", location=f"{loc}.stage")
+            task["stage"] = stage["id"]
         target = task_target(pool, s.get("target"), f"{loc}.target")
         if target:
             task["target"] = target
@@ -315,6 +354,8 @@ def finish(m: dict, attempt_id: str, status: str, output: str = "", error: str =
             m["pendingManager"] = a["id"]
         else:
             _manager_failed(m, a, a.get("error") or f"The manager's run was {status}.")
+    elif status == "completed" and structured(m):
+        _gate(m, task, a, who, output or "")  # the full result: a clipped copy is stored
     elif status == "completed":
         review = bool(_force(m).get("review"))
         task["status"] = "submitted" if review else "accepted"
@@ -326,9 +367,91 @@ def finish(m: dict, attempt_id: str, status: str, output: str = "", error: str =
             _event(m, f"{who} was cancelled outside the mission; retry or cancel the task")
         else:
             _event(m, f"{who} failed: {_clip(a.get('error') or 'no error message', 300)}")
-            if not _force(m).get("failFast"):
+            if structured(m):
+                _auto_retry(m, task, a)
+            elif not _force(m).get("failFast"):
                 m["needsUpdate"] = True
     _settle(m)
+
+
+# ====================================================================== team workflow gates
+def _gate(m: dict, task: dict, a: dict, who: str, output: str) -> None:
+    """Judge a completed stage attempt: accept or submit it, fail it (then retry it automatically if the stage allows),
+    or return the work to the stage's rework stage."""
+    force = _force(m)
+    stage = force_stage.stage_of(force, task)
+    verdict = force_stage.check(stage, output)
+    if verdict["status"] == "rework":
+        why = _rework(m, task, a, verdict["reason"])
+        if not why:
+            return
+        a["gate"] = {**verdict, "status": "failed", "message": why}
+        _fail_gate(m, task, a, f"Rework was requested ({verdict['reason']}) but cannot run: {why}.")
+        _event(m, f"{who} asked for rework, which cannot run ({_clip(why, 200)}); decide on the task yourself")
+        return
+    a["gate"] = verdict
+    if verdict["status"] == "failed":
+        _fail_gate(m, task, a, verdict["message"])
+        _event(m, f"{who} did not pass the gate of stage {stage.get('id')}: {_clip(verdict['message'], 300)}")
+        _auto_retry(m, task, a)
+        return
+    review = bool(force.get("review") or stage.get("approval"))
+    task["status"] = "submitted" if review else "accepted"
+    if review:
+        why = " (the stage requires your approval)" if stage.get("approval") and not force.get("review") else ""
+        _event(m, f"{who} passed the gate of stage {stage.get('id')} and awaits your review{why}")
+    else:
+        _event(m, f"{who} passed the gate of stage {stage.get('id')} and was accepted")
+
+
+def _fail_gate(m: dict, task: dict, a: dict, message: str) -> None:
+    a["status"] = "failed"  # its run completed; the result is kept for the trace but it did not pass
+    a["error"] = _clip(message, ERROR_LIMIT)
+    task["status"] = "failed"
+
+
+def _auto_retry(m: dict, task: dict, a: dict) -> None:
+    """Run a failed stage attempt again while its stage's automatic retries and the force's attempts last; then the
+    task waits for the user (or ends a fail-fast mission)."""
+    limit = int(force_stage.stage_of(_force(m), task).get("retries") or 0)
+    used = sum(1 for x in task["attempts"] if x.get("autoRetry"))
+    if used < limit and len(task["attempts"]) < int(_force(m)["maxAttempts"]):
+        a["autoRetry"] = True
+        task["status"] = "blocked"
+        _revised(task)
+        _refresh(m)
+        _event(m, f"Task {task['id']} will be retried automatically (retry {used + 1} of {limit})")
+        return
+    _event(m, f"Task {task['id']} needs your decision"
+              + (f" after {used} automatic retr{'y' if used == 1 else 'ies'}" if limit else "")
+              + ": retry or revise it, or cancel the mission")
+
+
+def _rework(m: dict, gate: dict, a: dict, reason: str) -> str:
+    """Return the work of the gate task to its rework stage: every task from there through the gate runs again in
+    order. '' when done, else why it cannot run (the caller fails the gate)."""
+    chain, why = force_stage.rework_chain(_force(m), m["tasks"], gate)
+    if why:
+        return why
+    limit = int(_force(m)["maxAttempts"])
+    spent = [t["id"] for t in chain if len(t["attempts"]) >= limit]
+    if spent:
+        return f"{', '.join(spent)} already used all {limit} attempts"
+    start = chain[0]
+    for t in chain:
+        if t is not gate:
+            latest = _latest(t)
+            if latest:
+                latest["reworkedBy"] = a["id"]
+        t["status"] = "blocked"
+        _revised(t)
+    start["feedback"] = _clip(f"Stage {gate.get('stage')} (task {gate['id']}) returned this work for rework: "
+                              f"{reason}\n\nIts result:\n{_clip(a.get('output') or '', 4000)}", NOTE_LIMIT)
+    a["gate"] = {"status": "rework", "reason": reason, "stage": start.get("stage"), "tasks": [t["id"] for t in chain]}
+    _refresh(m)
+    _event(m, f"Task {gate['id']} returned the work to stage {start.get('stage')}: {_clip(reason, 200)}; "
+              + ", ".join(t["id"] for t in chain) + " run again")
+    return ""
 
 
 def _manager_failed(m: dict, a: dict, message: str) -> None:
@@ -374,8 +497,9 @@ def _apply_pending(m: dict) -> None:
         return
     phase = a.get("phase")
     if ((phase == "plan" and (not m.get("needsPlan") or m["tasks"]))
+            or (phase == "update" and structured(m))
             or (phase == "summary" and (m.get("needsUpdate") or m.get("halted")
-                                        or any(t["status"] not in DONE for t in m["tasks"])))):
+                                        or any(t["status"] not in _done(m) for t in m["tasks"])))):
         _supersede(m, a)
         return
     work = copy.deepcopy(m)
@@ -451,6 +575,9 @@ def _manager_turn(m: dict) -> None:
         elif m.get("halted") != "plan":
             phase = "plan"
     if phase is None and m.get("needsUpdate") and not m.get("needsPlan"):
+        if structured(m):  # the stage plan is fixed: the user decides on failures, never the manager
+            m["needsUpdate"] = False
+            return
         phase = "update"
     if phase is None:
         return
@@ -519,7 +646,7 @@ def _pick(pool: dict, task: dict, busy: set[str]) -> str | None:
 
 def _summary_turn(m: dict) -> None:
     if (m.get("needsPlan") or m.get("needsUpdate") or m.get("halted") or m.get("pendingManager")
-            or _active_manager(m) or any(t["status"] not in DONE for t in m["tasks"])):
+            or _active_manager(m) or any(t["status"] not in _done(m) for t in m["tasks"])):
         return
     if sum(1 for a in m["manager"] if a.get("phase") == "summary") >= SUMMARY_TURNS:
         m["halted"] = "summary"
@@ -575,6 +702,14 @@ def action(m: dict, body: Any) -> None:
         if kind == "cancel" and status == "cancelled":
             return
         raise service.bad(f"The mission is {status}; it cannot change any more.", code="mission_closed")
+    if structured(m) and (kind in FLOW_REFUSED or (kind in PLANNING_ONLY and m["tasks"])):
+        raise service.bad(f"A team workflow mission runs every stage of its fixed plan, so {kind} is not "
+                          "available; retry, revise or approve its tasks, or cancel the mission.",
+                          code="structured_mission", location="action")
+    if structured(m) and kind in ("message", "replan") and (_active_manager(m) or _pending(m)):
+        # the plan turn in progress already has its prompt, and a team workflow gets no later update turn
+        raise service.bad(f"The manager is planning this team workflow, so {kind} cannot reach it; wait for its "
+                          "plan, or add a plan by hand.", code="planning_in_progress", location="action")
     if "expectedAttempt" in body:
         _expect(m, body)
     _HANDLERS[kind](m, body)
@@ -626,13 +761,27 @@ def _revised(t: dict) -> None:
 def _attempts_left(m: dict, t: dict) -> None:
     limit = int(_force(m)["maxAttempts"])
     if len(t["attempts"]) >= limit:
-        raise service.bad(f"Task {t['id']} already used all {limit} attempts; add a new task instead.",
+        hint = ("its stage plan is fixed, so cancel the mission if the stage cannot be done" if structured(m)
+                else "add a new task instead")
+        raise service.bad(f"Task {t['id']} already used all {limit} attempts; {hint}.",
                           code="attempts_exhausted", location="task")
 
 
 def _assign(m: dict, t: dict, body: dict) -> None:
     worker = body.get("worker")
     if worker is None:
+        return
+    if structured(m):
+        if worker == (t.get("worker") or ""):
+            return  # unchanged
+        if t.get("worker"):
+            raise service.bad(f"Task {t['id']} always runs on {t['worker']}; its worker cannot change.",
+                              code="pinned_worker", location="worker")
+        pool, _ = _slot(m, worker, "worker")
+        if pool["id"] != t["pool"]:
+            raise service.bad(f"Task {t['id']} belongs to its stage's pool {t['pool']}; choose a worker of that pool.",
+                              code="stage_pool", location="worker")
+        t["worker"] = worker
         return
     if worker == "":
         t.pop("worker", None)
@@ -678,7 +827,12 @@ def _revise(m: dict, body: dict) -> None:
     if t["status"] not in ("submitted", "accepted", "failed"):
         raise service.bad(f"Task {t['id']} is {t['status']}; only a submitted, accepted or failed task can be "
                           "revised.", code="bad_state", location="task")
-    if t["status"] == "accepted":
+    if structured(m):  # a later round after a rework may follow earlier attempts: only current use counts
+        used = [d["id"] for d in m["tasks"] if t["id"] in d["dependsOn"] and d["status"] not in ("blocked", "ready")]
+        if used:
+            raise service.bad(f"Task {t['id']} was already used by " + ", ".join(used)
+                              + "; decide on those tasks first.", code="bad_state", location="task")
+    elif t["status"] == "accepted":
         used = [d["id"] for d in m["tasks"] if t["id"] in d["dependsOn"] and d["attempts"]]
         if used:
             raise service.bad(f"Task {t['id']} was already used by " + ", ".join(used)
@@ -752,10 +906,11 @@ def _replan(m: dict, body: dict) -> None:
 def _summarize(m: dict, body: dict) -> None:
     if m.get("needsPlan"):
         raise service.bad("There is no plan to summarize yet.", code="bad_state")
-    open_ = [t["id"] for t in m["tasks"] if t["status"] not in DONE]
+    open_ = [t["id"] for t in m["tasks"] if t["status"] not in _done(m)]
     if open_:
-        raise service.bad("Accept or cancel the outstanding tasks first: " + ", ".join(open_) + ".",
-                          code="bad_state")
+        what = ("Every stage task must be accepted first" if structured(m)
+                else "Accept or cancel the outstanding tasks first")
+        raise service.bad(f"{what}: " + ", ".join(open_) + ".", code="bad_state")
     mgr = _active_manager(m)
     if mgr and mgr.get("phase") == "summary":
         return

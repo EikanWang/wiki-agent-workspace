@@ -45,3 +45,9 @@
   .fidea-threads { max-height: 30vh; }
   .fidea-msg { max-width: 100%; }
 }
+
+/* Team workflow guidance (workflow / hybrid forces) and a hybrid draft's stage coverage. */
+.fidea-flow { border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; }
+.fidea-coverage { display: flex; flex-direction: column; gap: 4px; margin-bottom: 6px; }
+.fidea-stages { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 2px; }
+.fidea-stages li[data-ok=false] { color: var(--warn, #944007); }

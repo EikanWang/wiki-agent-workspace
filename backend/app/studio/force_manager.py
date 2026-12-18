@@ -86,6 +86,24 @@ def _force(m: dict) -> dict:
     return _snapshot(m).get("force") or {}
 
 
+STRUCTURED = ("workflow", "hybrid")
+
+
+def _flow():
+    from . import force_flow
+    return force_flow
+
+
+def structured(m: dict) -> bool:
+    """Whether mission `m` follows its force's stages (workflow or hybrid orchestration); legacy forces never do."""
+    f = _force(m)
+    return f.get("orchestration") in STRUCTURED and bool(_flow().structured(f))
+
+
+def _stages(m: dict) -> dict[str, dict]:
+    return {s["id"]: s for s in _force(m).get("stages") or [] if isinstance(s, dict) and isinstance(s.get("id"), str)}
+
+
 def _template(m: dict, tid: str | None) -> dict:
     for t in _snapshot(m).get("templates") or []:
         if t.get("id") == tid:
@@ -107,7 +125,12 @@ def _task(m: dict, tid: str) -> dict | None:
 
 
 def _result(task: dict) -> dict | None:
-    """The latest attempt of `task` that produced output (preferring a completed one)."""
+    """The attempt whose output is `task`'s result: for a submitted or accepted task its latest completed attempt
+    (even with an empty output: a superseded or withdrawn earlier one never stands in for it), otherwise the latest
+    attempt that produced output (preferring a completed one)."""
+    if task.get("status") in ("submitted", "accepted"):
+        done = [a for a in task.get("attempts") or [] if a.get("status") == "completed"]
+        return done[-1] if done else None
     attempts = [a for a in task.get("attempts") or [] if a.get("output")]
     done = [a for a in attempts if a.get("status") == "completed"]
     return (done or attempts or [None])[-1]
@@ -360,19 +383,114 @@ def _limits(m: dict) -> str:
     f = _force(m)
     used = len(m.get("tasks") or [])
     review = ("every successful submission waits for the user's acceptance; you cannot accept it"
-              if f.get("review") else "successful submissions are accepted without the user's review")
+              if f.get("review") else "successful submissions are accepted without the user's review"
+              + approvals(m))
     return (f"- tasks: {used} of at most {f.get('maxTasks', 0)} used\n"
             f"- attempts per task: at most {f.get('maxAttempts', 1)}\n"
             f"- concurrent workers: at most {f.get('concurrency', 1)}\n"
             f"- review: {review}\n"
-            f"- fail fast: {'yes, the first failure stops new work' if f.get('failFast') else 'no'}")
+            f"- fail fast: {'yes, the first failure stops new work' if f.get('failFast') else 'no'}"
+            + (f"\n- orchestration: {f.get('orchestration')} (the stages are mandatory gates; only the user "
+               "retries, revises or approves their tasks)" if structured(m) else ""))
+
+
+def approvals(m: dict) -> str:
+    """The exception a structured force's approval stages make to a review that is off, or ''."""
+    ids = [s["id"] for s in _stages(m).values() if s.get("approval")] if structured(m) else []
+    if not ids:
+        return ""
+    return (", except the results of the stage(s) " + ", ".join(f"`{i}`" for i in ids)
+            + ", which wait for the user's approval")
 
 
 def _task_detail(task: dict) -> str:
     """Keep the expected result alongside the task title so reviewers can interpret the actual output."""
-    title = clip(' '.join(str(task.get('title') or '').split()), 300)
+    title = clip(' '.join(str(task.get('title') or '').split()), TITLE_LIMIT)
     criteria = str(task.get('criteria') or '').strip()
     return title + (f"\n  Acceptance criteria: {clip(criteria, CRITERIA_LIMIT)}" if criteria else "")
+
+
+def stage_items(m: dict) -> list[tuple[str, str, str]]:
+    """One (key, detail, body) entry per stage of a structured force: its id, pool, pinned target / worker and
+    prerequisites (kept whole); its title; then its criteria, artifacts and gate rules."""
+    out = []
+    after = _reduced(_stages(m))
+    refs = stage_refs(m)
+    for s in _stages(m).values():
+        key = (f"- stage {refs[s['id']]} `{s['id']}` pool `{s.get('pool')}`"
+               + (f" target `{s['target']}`" if s.get("target") else "")
+               + (f" worker `{s['worker']}`" if s.get("worker") else "")
+               + (f" after {_ranges(refs, after[s['id']])}" if after[s["id"]] else " (no prerequisite)"))
+        body = [f"criteria: {clip(s['criteria'], CRITERIA_LIMIT)}"] if s.get("criteria") else []
+        body += [f"{k}: {clip(s[k], 1000)}" for k in ("input", "output", "evidence") if s.get(k)]
+        rules = []
+        if s.get("approval"):
+            rules.append("the user must approve its result")
+        if s.get("retries"):
+            rules.append(f"a failed attempt is retried automatically up to {s['retries']} time(s)")
+        if s.get("rework"):
+            rules.append(f"a `REWORK:` line in its result sends the work back to stage `{s['rework']}`")
+        if rules:
+            body.append("gate: " + "; ".join(rules))
+        out.append((key, clip(" ".join(str(s.get("title") or "").split()), TITLE_LIMIT), "\n".join(body)))
+    return out
+
+
+def stage_refs(m: dict) -> dict[str, str]:
+    """The numbered reference of each stage (`#1`.. in stage order): prerequisites and long stage lists use them
+    instead of repeating stage ids."""
+    return {sid: f"#{n}" for n, sid in enumerate(_stages(m), 1)}
+
+
+def _ranges(refs: dict[str, str], ids: list[str]) -> str:
+    """`ids` as stage references, consecutive ones joined into ranges (`#1-#16, #20`)."""
+    nums = sorted({int(refs[i][1:]) for i in ids if i in refs})
+    runs: list[list[int]] = []
+    for n in nums:
+        if runs and n == runs[-1][1] + 1:
+            runs[-1][1] = n
+        else:
+            runs.append([n, n])
+    return ", ".join(f"#{a}" if a == b else f"#{a}-#{b}" for a, b in runs)
+
+
+NAMES = 600  # characters of stage ids a list names in full; a longer list uses the stage references
+
+
+def stage_names(m: dict, ids: list[str]) -> str:
+    """Stages `ids` for an instruction: their ids when short, else their references (see `stage_refs`)."""
+    named = ", ".join(f"`{i}`" for i in ids)
+    return named if len(named) <= NAMES else _ranges(stage_refs(m), ids) + " (see WORKFLOW STAGES)"
+
+
+def _reduced(stages: dict[str, dict]) -> dict[str, list[str]]:
+    """Each stage's prerequisites without those implied by another one (a transitive reduction): the same order in
+    far fewer words when stages depend on every earlier stage."""
+    graph = {sid: [d for d in s.get("dependsOn") or [] if d in stages] for sid, s in stages.items()}
+    up: dict[str, set[str]] = {}
+
+    def ancestors(sid: str) -> set[str]:
+        if sid not in up:
+            seen, todo = set(), list(graph[sid])
+            while todo:
+                n = todo.pop()
+                if n not in seen:
+                    seen.add(n)
+                    todo.extend(graph[n])
+            up[sid] = seen
+        return up[sid]
+
+    return {sid: [d for d in deps if not any(d in ancestors(o) for o in deps if o != d)]
+            for sid, deps in graph.items()}
+
+
+STAGES_HEAD = ("WORKFLOW STAGES (set by the user; every stage is mandatory, a stage starts once all the stages it "
+               "comes after are accepted, stages without prerequisites run in parallel)")
+
+
+def _stage_of(m: dict, task: dict) -> dict:
+    sid = task.get("stage")
+    return _stages(m).get(sid) or {} if isinstance(sid, str) else {}
 
 
 def _target_note(m: dict, task: dict) -> str:
@@ -381,9 +499,10 @@ def _target_note(m: dict, task: dict) -> str:
     return f" target {target_text(target)}" if target else ""
 
 
-def _board(m: dict) -> list[tuple[str, str, str]]:
+def _board(m: dict, results_first: bool = False) -> list[tuple[str, str, str]]:
     """One (key, detail, body) entry per task: its id and state; its pool, worker, attempts, dependencies and
-    title; then its error, feedback and output."""
+    title; then its error, feedback and output (the output first with `results_first`, so that a shortened entry
+    keeps the start of its result rather than of its feedback)."""
     out = []
     refs = _target_refs(m)
     for t in m.get("tasks") or []:
@@ -391,7 +510,8 @@ def _board(m: dict) -> list[tuple[str, str, str]]:
         key = f"- `{t['id']}` [{t.get('status')}]"
         if selected := task_target(m, t):
             key += f" [{refs[t['pool'], selected['id']]}]"
-        detail = (f"pool `{t.get('pool')}`"
+        detail = ((f"stage `{t['stage']}`, " if t.get("stage") else "")
+                  + f"pool `{t.get('pool')}`"
                   + (f" worker `{t['worker']}`" if t.get("worker") else "")
                   + _target_note(m, t)
                   + f", {len(attempts)} attempt(s)"
@@ -405,7 +525,7 @@ def _board(m: dict) -> list[tuple[str, str, str]]:
             body.append(f"feedback: {clip(t['feedback'], 600)}")
         r = _result(t) if t.get("status") in ("submitted", "accepted") else None
         if r:
-            body.append(f"output: {r['output']}")
+            body.insert(0 if results_first else len(body), f"output: {r.get('output') or '(empty)'}")
         out.append((key, detail, "\n".join(body)))
     return out
 
@@ -429,7 +549,90 @@ def _notes(m: dict) -> list[tuple[str, str, str]]:
 NOTES_HEAD = "CONTEXT: PROJECT LESSONS AND MESSAGES FROM THE USER (latest last)"
 
 
+def _single(m: dict) -> list[str]:
+    """The stages on a rework loop (from a gate's `rework` stage through the gate): one task each."""
+    stages = list(_stages(m).values())
+    return list(dict.fromkeys(s for g in stages for s in _flow().segment(stages, g["id"])))
+
+
+EXAMPLE_LIMIT = 6000  # characters of a hybrid example plan; beyond, it shows the first stages and lists the rest
+
+
+def _example_task(m: dict, s: dict) -> dict:
+    task = {"id": s["id"], "stage": s["id"], "title": _cut(" ".join(str(s.get("title") or "").split()), 80),
+            "dependsOn": [], "criteria": _cut(" ".join(str(s.get("criteria") or "").split()), 80)}
+    ids = [t["id"] for t in _targets(_pools(m).get(s.get("pool") or "") or {})]
+    if not s.get("target") and len(ids) > 1:
+        task["target"] = ids[0]  # required: the stage pins none and its pool has several
+    return task
+
+
+def needs_target(m: dict) -> list[str]:
+    """The stages whose tasks must name a `target`: no pinned one, and a pool of several targets."""
+    return [s["id"] for s in _stages(m).values()
+            if not s.get("target") and len(_targets(_pools(m).get(s.get("pool") or "") or {})) > 1]
+
+
+def hybrid_example(m: dict, limit: int = EXAMPLE_LIMIT) -> tuple[list[dict], str]:
+    """Example tasks of a hybrid plan, one per stage (pool, pinned target and worker left to the stage; a required
+    target filled in), and, when every stage does not fit in `limit` characters, the guidance naming what the shortened
+    example leaves out."""
+    stages = list(_stages(m).values())
+    tasks = [_example_task(m, s) for s in stages]
+    shown = len(tasks)
+    while shown > 1 and len(json.dumps(tasks[:shown], indent=2)) > limit:
+        shown -= 1
+    if shown == len(tasks):
+        return tasks, ""
+    rest = [s["id"] for s in stages[shown:]]
+    targeted = needs_target(m)
+    note = (f"(The example shows {shown} of the {len(stages)} stages. Your plan must also cover every other stage: "
+            + stage_names(m, rest) + "."
+            + (" Tasks of the stages " + stage_names(m, targeted) + " must name a `target`."
+               if targeted else "") + ")")
+    return tasks[:shown], note
+
+
+def _structured_job(m: dict, phase: str) -> str:
+    mode = _force(m).get("orchestration")
+    if phase == "update":
+        return ("YOUR JOB\nThis mission follows the user's fixed workflow: you cannot add, retry, revise, accept or "
+                "cancel tasks, and every stage gate (criteria, evidence, approval, retries, rework) is enforced by the "
+                "system. Note anything the user should know in your final summary instead.\nReply with only the JSON "
+                "object {\"tasks\": [], \"actions\": []}.")
+    if phase != "plan":
+        return ""
+    if mode == "workflow":
+        try:
+            fixed = _flow().plan(copy.deepcopy(_force(m)))
+        except service.ApiError:
+            fixed = []
+        return ("YOUR JOB\nThis mission follows the user's fixed workflow: one task per stage, exactly as defined. "
+                "Reply with only this JSON object, unchanged:\n" + json.dumps({"tasks": fixed}))
+    single = _single(m)
+    example, note = hybrid_example(m)
+    return ("YOUR JOB\nBreak the objective into tasks along the WORKFLOW STAGES above. Each task belongs to one stage "
+            "(`stage`, required) and is done by one worker who sees only its own task, its stage's rules, the "
+            "objective and the results of the tasks it depends on, so make titles self-contained and give verifiable "
+            "acceptance criteria that refine the stage's criteria.\n"
+            "Reply with only a JSON object (no prose) of the form:\n"
+            + json.dumps({"tasks": example}, indent=2) + "\n" + (f"{note}\n" if note else "")
+            + "Rules: every stage gets at least one task" + (
+                " and the stages " + stage_names(m, single)
+                + " (a rework loop) exactly one task each" if single else "")
+            + "; `id` uses letters, digits, '-' or '_' (at most 64) and is unique; `pool` is the stage's pool "
+            "(omit it to use the stage's); a stage's pinned `target` and `worker` apply to all of its tasks (omit "
+            "them); otherwise `target` is a target id of that pool, required when the pool lists several targets"
+            + (" (stages " + stage_names(m, needs_target(m)) + ")" if needs_target(m) else "")
+            + "; `dependsOn` may only name tasks of the same stage or of an earlier stage, without a cycle; the system "
+            "makes each task wait for every task of the stages its stage comes after, so you need not list those. "
+            "This is your only plan: no tasks can be added later. `title` and `criteria` are at most 4000 "
+            "characters.")
+
+
 def _job(m: dict, phase: str) -> str:
+    if phase != "summary" and structured(m):
+        return _structured_job(m, phase)
     if phase == "plan":
         return ("YOUR JOB\nBreak the objective into tasks for the workers. Each task is done by one worker who sees "
                 "only its own task, the objective and the results of the tasks it depends on, so make titles "
@@ -465,15 +668,24 @@ def prompt(m: dict, phase: str) -> str:
         raise service.bad(f"unknown manager phase {phase!r}")
     manager = _template(m, _force(m).get("manager"))
     events = [("-", clip(e.get("message"), 300), "") for e in (m.get("events") or [])[-15:]]
+    flow = structured(m)
+    # A structured summary needs the results, not the team: the stage graph, the organization and the resource map
+    # are left out, and every task keeps a larger share of its output.
+    lean = flow and phase == "summary"
+    board = _board(m, results_first=phase == "summary") if phase != "plan" or m.get("tasks") else []
+    excerpt = max(EXCERPT, min(2000, (PROMPT_LIMIT - 24_000) // max(len(board), 1) // 2)) if lean else EXCERPT
     return _compose([
         {"text": f"TASK FORCE PHASE: {phase}\n"},
         {"text": f"You are the {_role(m, manager)}, the manager of the task force \"{_force(m).get('name', '')}\"."},
         {"head": "INSTRUCTIONS", "text": clip(manager.get("instructions"), 8000), "prio": 1, "floor": 1000},
         {"head": "OBJECTIVE", "text": clip(m.get("objective"), OBJECTIVE_LIMIT), "prio": 0, "floor": 2000},
-        {"head": ORG_HEAD, "items": organization(m), "prio": 4, "detail": 20, "excerpt": 40},
-        {"head": resources.MAP_HEAD, "items": resources.slot_map(m), "prio": 3, "detail": resources.MAP_DETAIL},
+        {"head": ORG_HEAD, "items": [] if lean else organization(m), "prio": 4, "detail": 20, "excerpt": 40},
+        {"head": STAGES_HEAD, "items": stage_items(m) if flow and not lean else [], "prio": 1, "detail": 60,
+         "excerpt": 200},
+        {"head": resources.MAP_HEAD, "items": [] if lean else resources.slot_map(m), "prio": 3,
+         "detail": resources.MAP_DETAIL},
         {"head": "LIMITS (set by the user, you cannot change them)", "text": _limits(m)},
-        {"head": "TASKS", "items": _board(m) if phase != "plan" or m.get("tasks") else [], "prio": 2},
+        {"head": "TASKS", "items": board, "prio": 0 if lean else 2, "excerpt": excerpt},
         {"head": "RECENT EVENTS", "items": events if phase == "update" else [], "prio": 6, "detail": 40},
         {"head": NOTES_HEAD, "items": _notes(m), "prio": 3, "detail": 100},
         {"head": "YOUR PREVIOUS REPLY WAS REJECTED", "text": _previous_failure(m, phase), "prio": 0, "floor": 600},
@@ -500,7 +712,7 @@ def work_prompt(m: dict, task: dict, attempt: dict) -> str:
             if selected := task_target(m, d):
                 key += f" pool `{d['pool']}` target `{selected['id']}`"
                 detail = f"{_target_details(selected).strip()}: {detail}"
-            deps.append((key, detail, r["output"] if r else "(no output)"))
+            deps.append((key, detail, (r.get("output") if r else "") or "(no output)"))
     history = [a for a in task.get("attempts") or [] if a.get("id") != attempt.get("id")]
     lines = []
     for n, a in enumerate(history[-3:], max(len(history) - 2, 1)):
@@ -518,7 +730,8 @@ def work_prompt(m: dict, task: dict, attempt: dict) -> str:
               "keep your changes inside it")
     else:
         ws = WORKSPACES.get(template.get("workspace") or "scratch", WORKSPACES["scratch"])
-    return _compose([
+    stage = _stage_of(m, task)
+    return (_inert_compose if structured(m) else _compose)([
         {"text": f"You are a {_role(m, template)}, worker `{attempt.get('worker') or ''}` of the task force "
                  f"\"{_force(m).get('name', '')}\"."},
         {"head": "INSTRUCTIONS", "text": clip(template.get("instructions"), 8000), "prio": 2, "floor": 1000},
@@ -530,6 +743,7 @@ def work_prompt(m: dict, task: dict, attempt: dict) -> str:
          "floor": 1000},
         {"head": "ACCEPTANCE CRITERIA", "text": clip(task.get("criteria"), CRITERIA_LIMIT), "prio": 1,
          "floor": 1000},
+        {"head": f"WORKFLOW STAGE (`{stage.get('id')}`)", "text": stage_text(m, stage), "prio": 1, "floor": 1500},
         {"head": "REQUESTED CHANGES (address these first)",
          "text": clip(attempt.get("feedback") or task.get("feedback"), NOTE_LIMIT), "prio": 0, "floor": 1000},
         {"head": "RESULTS OF THE TASKS YOU DEPEND ON", "items": deps, "prio": 4},
@@ -538,8 +752,77 @@ def work_prompt(m: dict, task: dict, attempt: dict) -> str:
         {"head": "WORKSPACE", "text": f"Your working directory is {ws}."
                                       + (f" Path: {attempt['workspace']}" if attempt.get("workspace") else "")},
         {"text": "Reply with your complete result for this task as text; it is what your manager and the tasks "
-                 "that depend on yours will see. State clearly if you could not meet a criterion."},
+                 "that depend on yours will see. State clearly if you could not meet a criterion."
+                 + (" Include the `Evidence:` line your stage requires." if stage.get("evidence") else "")},
     ])
+
+
+# A line a stage gate reads as a control line (`force_stage.check`: after invisible characters and surrounding
+# whitespace are dropped, `REWORK:` or an optionally bulleted `Evidence:`), matched here case-insensitively.
+CONTROL = re.compile(r"(?:[-*+]\s+)?\**(?:Evidence\**\s*:|REWORK\s*:)", re.I)
+QUOTED = "Context | "
+
+
+def inert(text: str) -> str:
+    """`text` with every line a gate would read as `Evidence:` or `REWORK:` prefixed by `QUOTED`, so that quoted
+    material (objective, feedback, earlier outputs) is never echoed back as a control line by example. Lines break
+    as the gate breaks them (`str.splitlines`)."""
+    if not text:
+        return text
+    from .force_stage import INVISIBLE
+    lines = text.splitlines(keepends=True)
+    if not any(CONTROL.match(INVISIBLE.sub("", line).strip()) for line in lines):
+        return text
+    return "".join(QUOTED + line if CONTROL.match(INVISIBLE.sub("", line).strip()) else line for line in lines)
+
+
+def _inert_part(p: dict) -> dict:
+    p = dict(p)
+    if p.get("text"):
+        p["text"] = inert(p["text"])
+    if p.get("items"):
+        p["items"] = [tuple(inert(x) for x in item) for item in p["items"]]
+    return p
+
+
+def _inert_compose(parts: list[dict], limit: int = PROMPT_LIMIT) -> str:
+    """`_compose` of `parts` with no control line left anywhere, the cuts of the composition included, within
+    `limit`."""
+    parts = [_inert_part(p) for p in parts]
+    room = limit
+    for _ in range(4):
+        out = inert(_compose(parts, room))
+        if len(out) <= limit:
+            return out
+        room -= len(out) - limit
+    return out[:limit]
+
+
+def stage_text(m: dict, stage: dict) -> str:
+    """What a worker of `stage` must know: its purpose and criteria, the artifacts it consumes and delivers, the
+    evidence it must give and its gate (approval, rework). '' for a task outside any stage."""
+    if not stage:
+        return ""
+    lines = [f"Stage: {clip(' '.join(str(stage.get('title') or '').split()), TITLE_LIMIT)}"]
+    if stage.get("criteria"):
+        lines.append(f"Stage criteria (your result must meet them): {clip(stage['criteria'], CRITERIA_LIMIT)}")
+    if stage.get("input"):
+        lines.append(f"Input you work from (in the results of the tasks you depend on): {clip(stage['input'], 1000)}")
+    if stage.get("output"):
+        lines.append(f"Output you must deliver (a non-empty result is required): {clip(stage['output'], 1000)}")
+    if stage.get("evidence"):
+        lines.append(f"Evidence required: {clip(stage['evidence'], 1000)}\nYour reply must contain a line that "
+                     "starts with `Evidence:` followed by that evidence; without it the attempt fails.")
+    if stage.get("approval"):
+        lines.append("The user reviews and must approve your result before the next stages start.")
+    if stage.get("rework"):
+        back = _stages(m).get(stage["rework"]) or {}
+        lines.append(f"You are the gate for stage `{stage['rework']}`"
+                     + (f" ({clip(' '.join(str(back.get('title') or '').split()), TITLE_LIMIT)})" if back else "")
+                     + ": if that work must be redone, put a line of its own `REWORK: <reason>` in your reply; the "
+                     "work then goes back to that stage with your reason, and the stages in between run again. Do not "
+                     "write such a line otherwise.")
+    return "\n".join(lines)
 
 
 # ====================================================================== replies
@@ -662,9 +945,14 @@ def _capacity(m: dict, raw: Any, what: str) -> None:
 
 
 def specs(m: dict, raw: Any, what: str) -> list[dict]:
-    """Normalized, validated task specs of a reply (raises listing every problem)."""
+    """Normalized, validated task specs of a reply (raises listing every problem). For a structured mission the
+    specs are its one complete plan: each names its `stage` (in workflow mode, by default the stage of its id), takes the stage's pool,
+    target and worker when it omits them, and the batch is checked and completed by `force_flow.plan`."""
     _capacity(m, raw, what)
     problems: list[tuple[str, str]] = []
+    flow = structured(m)
+    if flow and raw:
+        raw = _pinned(m, raw, problems)
     existing = {t["id"] for t in m.get("tasks") or []}
     named = {str(x.get("id")) for x in raw if isinstance(x, dict) and isinstance(x.get("id"), (str, int))}
     pools = _pools(m)
@@ -732,6 +1020,8 @@ def specs(m: dict, raw: Any, what: str) -> list[dict]:
             spec["worker"] = worker
         if target:
             spec["target"] = target
+        if flow and isinstance(item.get("stage"), str):
+            spec["stage"] = item["stage"]
         out.append(spec)
     known = existing | {s["id"] for s in out}
     for s in out:
@@ -743,6 +1033,59 @@ def specs(m: dict, raw: Any, what: str) -> list[dict]:
         problems.append(("tasks", "dependencies form a cycle: " + " -> ".join(cycle)))
     if problems:
         raise _problems(problems, what)
+    if flow and out:
+        try:
+            out = _flow().plan(copy.deepcopy(_force(m)), out)
+        except service.ApiError as e:
+            got = (e.details or {}).get("diagnostics") or []
+            raise _problems([(d.get("location") or "", d.get("message") or "") for d in got]
+                            or [(e.location or "", e.message)], what) from None
+    return out
+
+
+def _pinned(m: dict, raw: list, problems: list[tuple[str, str]]) -> list:
+    """`raw` with each task's stage resolved and the stage's pool, target and worker filled in where the task omits
+    them; a task of no stage, a later batch or a task contradicting its stage's pins is recorded in `problems`."""
+    stages = _stages(m)
+    workflow = _force(m).get("orchestration") == "workflow"  # one task per stage, by the stage's id
+    if m.get("tasks"):
+        problems.append(("tasks", "this mission follows a fixed workflow plan; no task can be added to it"))
+    out = []
+    for i, item in enumerate(raw):
+        if not isinstance(item, dict):
+            out.append(item)
+            continue
+        item = dict(item)
+        sid = item.get("stage")
+        if workflow and sid in (None, "") and isinstance(item.get("id"), str) and item["id"] in stages:
+            sid = item["stage"] = item["id"]
+        loc = f"tasks[{i}]" + (f" ({item['id']})" if isinstance(item.get("id"), str) else "")
+        stage = stages.get(sid) if isinstance(sid, str) else None
+        if stage is None:
+            problems.append((f"{loc}.stage", ("is required" if sid in (None, "") else f"{_show(sid)} is not a stage")
+                             + "; use one of " + ", ".join(f"`{s}`" for s in stages)))
+            out.append(item)
+            continue
+        pool = _pools(m).get(stage.get("pool") or "")
+        if workflow:  # the stage is the task: what is left out is the stage's
+            for key in ("title", "criteria", "dependsOn"):
+                if item.get(key) in (None, "") and not (key == "dependsOn" and "depends_on" in item):
+                    item[key] = copy.deepcopy(stage.get(key))
+        if item.get("pool") in (None, ""):
+            item["pool"] = stage.get("pool")
+        elif pool is not None and _pool_of(m, item["pool"]) is not pool:
+            problems.append((f"{loc}.pool", f"stage `{sid}` works in pool `{stage.get('pool')}`; use it or omit "
+                                            "`pool`"))
+        for key in ("target", "worker"):
+            pin = stage.get(key)
+            if not pin:
+                continue
+            given = item.get(key)
+            if given in (None, ""):
+                item[key] = pin
+            elif (_worker(pool, given) if key == "worker" and pool else str(given).strip()) != pin:
+                problems.append((f"{loc}.{key}", f"stage `{sid}` always uses {key} `{pin}`; omit `{key}`"))
+        out.append(item)
     return out
 
 
@@ -797,6 +1140,10 @@ def actions(m: dict, raw: Any, what: str) -> list[dict]:
         raise _problems([("actions", "must be a list of action objects")], what)
     if len(raw) > MAX_ITEMS:
         raise _problems([("actions", f"{len(raw)} actions; at most {MAX_ITEMS} in one reply, one per task")], what)
+    if raw and structured(m):
+        raise _problems([("actions", "this mission follows a fixed workflow: its stage gates decide, and only the "
+                                     "user retries, revises, accepts or cancels its tasks; reply with an empty list")],
+                        what)
     f = _force(m)
     problems: list[tuple[str, str]] = []
     out: list[dict] = []
