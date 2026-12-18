@@ -10,6 +10,7 @@ import pytest
 from backend.app import engineering_usage as eu
 from backend.app.studio import host, routes as studio_routes, runs, service, store
 from backend.app.studio.impls.core import ExpressionProvider
+from studio_support import Studio, w_graph
 
 BASE = '/api/v1/studio/stores/default'
 SCHEMA = """
@@ -248,7 +249,8 @@ async def test_cancel_during_dispatch_keeps_usage_unknown(running_app, monkeypat
         release.set()
     assert await asyncio.to_thread(finished.wait, 20)
     if not cancel:
-        await runs.resume_deferred(h, set())
+        await runs.resume_deferred(app.ctx, h, set())
+        await asyncio.gather(*app.ctx.extra['studio_recovery'].values())
         assert rid not in h.deferred_roots and runs.status_of(h, rid) != 'running'
         attempts = runs.usage(h, service.OWNER, rid)['attempts']
         assert [a['state'] for a in attempts] == ['succeeded', 'succeeded']
@@ -262,6 +264,76 @@ async def test_cancel_during_dispatch_keeps_usage_unknown(running_app, monkeypat
     assert detail['attempts'] == 1 and detail['tokensComplete'] and not detail['inFlight'], detail
     assert len(runs.usage(h, service.OWNER, rid)['attempts']) == 1
     assert not h.session.read(lambda db: db.execute('SELECT 1 FROM pending_dispatch WHERE run_id=?', (rid,)).fetchone())
+
+
+def _undriven(st):
+    st.new_project('Recovery')
+    agent = st.take_agent()['agent']['revision']
+    rev = st.component('workflow', 'Work', w_graph(agent))['revision']
+    return st.launch(rev, {'remaining': st.input('remaining', 'Integer', 10),
+                           'width': st.input('width', 'Integer', 2)}, drive=False)
+
+
+@pytest.mark.parametrize('call', ['legacy', 'leased:foreign:1234'])
+async def test_unresolved_recovery_has_owner_stop(tmp_path, call):
+    st = Studio(tmp_path / 'held.sqlite3')
+    try:
+        rid = _undriven(st)
+        st.w(lambda db: db.execute('INSERT INTO pending_dispatch(call_id,run_id) VALUES(?,?)', (call, rid)))
+        runs.recover(st.host)
+        assert 'cancel' in st.run(rid)['recoveryHold']
+        assert await runs.drive(st.host, rid) == 'running'
+        assert not runs.usage(st.host, st.actor, rid)['attempts']
+        assert runs.cancel(st.host, st.actor, rid)['status'] in runs.TERMINAL
+        runs.recover(st.host)
+        assert rid not in st.host.deferred_roots and 'recoveryHold' not in st.run(rid)
+        assert st.r(lambda db: db.execute('SELECT call_id FROM pending_dispatch').fetchone()[0]) == call
+    finally:
+        st.close()
+
+
+async def test_deferred_recovery_independent_stores_and_retry(tmp_path, monkeypatch):
+    ctx = SimpleNamespace(extra={})
+    first, second = Studio(tmp_path / 'one.sqlite3'), Studio(tmp_path / 'two.sqlite3')
+    release, entered = threading.Event(), threading.Event()
+    answer = ExpressionProvider.answer
+
+    def block(self, meta, data, settings, toolbox=None):
+        if toolbox.host is first.host:
+            entered.set()
+            assert release.wait(20)
+        return answer(self, meta, data, settings, toolbox)
+
+    monkeypatch.setattr(ExpressionProvider, 'answer', block)
+    try:
+        a, b = _undriven(first), _undriven(second)
+        first.host.deferred_roots.add(a)
+        second.host.deferred_roots.add(b)
+        await asyncio.wait_for(runs.resume_deferred(ctx, first.host, set()), 5)
+        drivers = ctx.extra['studio_recovery']
+        assert await asyncio.to_thread(entered.wait, 5)
+        await runs.resume_deferred(ctx, first.host, set())
+        assert len(drivers) == 1
+        await runs.resume_deferred(ctx, second.host, {b})
+        assert (second.host, b) not in drivers
+
+        async def fail(*args):
+            raise RuntimeError('lost drive')
+
+        with monkeypatch.context() as mp:
+            mp.setattr(runs, 'drive', fail)
+            await runs.resume_deferred(ctx, second.host, set())
+            with pytest.raises(RuntimeError, match='lost drive'):
+                await drivers[second.host, b]
+        assert b in second.host.deferred_roots
+        await runs.resume_deferred(ctx, second.host, set())
+        await drivers[second.host, b]
+        assert second.run(b)['status'] == 'completed' and first.run(a)['status'] == 'running'
+    finally:
+        release.set()
+        await asyncio.gather(*ctx.extra.get('workflow_tasks', ()), return_exceptions=True)
+        first.close()
+        second.close()
 
 
 @pytest.mark.parametrize('fault', [None, 'record_assembled', 'usage', 'estimates'])

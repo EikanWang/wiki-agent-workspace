@@ -465,13 +465,15 @@ def _lease_prefix():
     return f"leased:{Path('/proc/self/ns/net').stat().st_ino}:"
 
 
-def interrupt_dispatches(db) -> set[str]:
+def interrupt_dispatches(db, unresolved=None) -> set[str]:
     """Only release of the worker's abstract Unix address proves abandonment. A legacy
     reservation has no such proof. Keep interruptions replaceable outside the immutable final ledger."""
     held = set()
     for call, root in db.execute("SELECT call_id,run_id FROM pending_dispatch WHERE call_id NOT GLOB 'interrupted:*'").fetchall():
         if not call.startswith(_lease_prefix()):
             held.add(root)
+            if unresolved is not None:
+                unresolved.add(root)
             continue
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as probe:
             try:
@@ -481,7 +483,8 @@ def interrupt_dispatches(db) -> set[str]:
                 continue  # still owned, or unable to determine ownership
             db.execute('UPDATE pending_dispatch SET call_id=? WHERE call_id=?',
                        (f'interrupted:{service.tick(db)}:{call}', call))
-    return held
+    # Terminal roots still owe usage, but no longer need a recovery driver.
+    return held & {r[0] for r in db.execute("SELECT id FROM wf_runs WHERE status IN ('running','waiting')")} if held else set()
 
 
 def _record_dispatch(db, r: dict[str, Any]) -> None:
@@ -636,6 +639,7 @@ class Host:
         self.engine.resolver = self._resolve
         self.model = LocalModel(self)
         self.deferred_roots: set[str] = set()
+        self.unresolved_roots: set[str] = set()
         self.dispatch_epoch = 0
         self.world = World(self)
         from . import debug, runs

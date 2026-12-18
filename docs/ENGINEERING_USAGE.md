@@ -6,6 +6,28 @@ leaves the optional dollar gate disabled. The code is in `backend/app/engineerin
 makes no external calls. See `docs/ENGINEERING.md` for the product design and
 [Agent Studio](AGENT_STUDIO.md) for runs and their usage ledger.
 
+## Upgrade and recovery
+
+For **each existing store**, open **Studio Settings → Update**, even if migration 017 is already installed.
+Older stores can apply 017 and 018 in one update. New stores apply both at initialization. Migration 018
+adds nullable invocation, operation, provider, usage scope, attempt and call number to `pending_dispatch`.
+Existing pending and interrupted rows survive with those fields unknown. The main application database
+does not change.
+
+Recovery assumes one Studio server process per store on Linux. At restart, a worker still preparing a
+call loses permission to start it. If the provider has already been entered, the entire root run waits
+for that worker to finish recording usage. Other runs can recover independently. A late reply cannot
+complete an operation whose awaiting task was cancelled: the checkpoint can run again and both calls
+are charged. Inspect any side effects before repeating work. There is no exactly-once guarantee.
+
+For an old reservation without worker identity or from another network namespace, Studio cannot tell
+whether the provider stopped. The owner sees `recoveryHold` on the active run and a message on Engineering
+inspection. Check the old worker or container and confirm it has stopped. **Cancel the mission on its
+board**, or **Cancel** a standalone Studio run, then inspect outputs and start fresh if needed. Cancellation
+ends the workflow; it cannot terminate an unidentified provider or establish its usage. Clearing the token
+limit alone does not release a held run. The reservation remains until a final report arrives. On terminal
+runs this uncertainty appears in `detail.reasons` without implying work is still in flight.
+
 ## `await usage(app, project_id, mission_ids, *, store=None)`
 
 This function reads one snapshot of the Studio store. By default it reads the configured store
@@ -39,7 +61,9 @@ What is counted:
     records the provider attempt with unknown usage. Each worker holds a Linux abstract Unix socket until it
     finishes, even if the application restarts. Before resuming engines, Studio checks whether the address
     can be bound again in the same network namespace. Only then does it mark the reservation interrupted.
-    Studio and Engineering count that marker once as `interrupted:<call ID>` with unknown usage. A late
+    Studio and Engineering count that marker once with unknown usage, retaining the operation and call
+    number when known. A missing origin uses `interrupted:<call ID>` and is omitted from restricted reads;
+    a hidden child's calls stay hidden. An opaque or unknown scope leaves provider request counts unknown. A late
     final report replaces the marker atomically. The final dispatch ledger remains immutable. Legacy reservations
     without a worker identity and reservations outside the current namespace stay pending when ownership cannot
     be established;
@@ -64,6 +88,6 @@ limit of `0` disables that limit. A negative or non-numeric limit blocks with an
 A dollar limit therefore blocks every further attempt after the first dispatch until a provider records
 dollar amounts. In-progress attempts continue; the gate applies only to new attempts. Raising or clearing a
 limit is an explicit owner decision. Raising a limit can resolve exhaustion when usage is known. An interrupted
-call leaves the issue's total incomplete permanently. Review the mission and clear the repository token limit
+call leaves the issue's total incomplete unless a final record replaces it. Review the mission and clear the repository token limit
 (`0`) to authorize another attempt with unknown usage. This disables the gate for **all** issues in that
 repository until you set a limit again.

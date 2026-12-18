@@ -506,7 +506,7 @@ QA_FORMAT = (
     'shell command with balanced quoting per line (quote paths with spaces; no unquoted ; & |, SHA as executable '
     'or placeholders such as none, no checks, skipped, not run or tests not run). After the last colon write '
     'only `passed` or a positive integer without leading zeros then ` passed`. Avoid truncated replies. Example:\n'
-    '`Verdict: PASS`\n`Evidence: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa pytest: 3 passed`\n'
+    '> Verdict: PASS\n> Evidence: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa pytest: 3 passed\n'
     'For incomplete or failing work instead write `REWORK: <what must change>` alone.')
 VERIFY_CRITERIA = (
     "Your worktree is checked out at the engineer's commit (see the dependency result). Verify independently "
@@ -904,7 +904,7 @@ def _evidence(text: str, sha: str) -> bool:
             return False
         if (not words or not words[0].strip() or SHA.fullmatch(words[0].lower())
                 or command.startswith('#')
-                or re.match(r'^(?:(?:tests?|checks?) )?(?:not (?:run|executed|performed)|none|no|n/a|skipped|nothing)(?: |$)',
+                or re.match(r'^(?:(?:tests?|checks?) (?:were )?)?(?:not (?:run|executed|performed)|none|no|n/a|ran|skipped|nothing)(?: |$)',
                             ' '.join(words), re.I)
                 or not re.fullmatch(r'''(?:[^'"\\;&|]|\\.|'[^']*'|"(?:[^"\\]|\\.)*")*''', command)):
             return False
@@ -997,6 +997,13 @@ def _step(ctx: Any, h: Any, repo: dict[str, Any], item: dict[str, Any]) -> tuple
         why = m.get("error") or (m["events"][-1]["message"] if m.get("events") else "")
         return _result("failed", f"The mission ended {m['status']} without a verified result. {why}".strip(),
                        eng), [], False
+    if h.unresolved_roots:
+        from .studio.runs import RECOVERY_HOLD
+        roots = h.session.read(lambda db: {r[0] for r in db.execute(
+            "SELECT d.run_id FROM force_dispatch d JOIN wf_runs r ON r.id=d.run_id "
+            "WHERE d.mission_id=? AND r.status IN ('running','waiting')", (mid,))})
+        if roots & h.unresolved_roots:
+            return _result('running', RECOVERY_HOLD, eng), [], False
     if eng["prep"]["status"] == "pending":
         return _result("running", "Preparing the engineer's worktree and running the repository setup", eng), \
             [("prep", "")], False

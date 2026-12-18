@@ -257,10 +257,12 @@ def _check_bindings(db, actor: str, project: str, rev_id: str) -> None:
 def recover(host: Host) -> list[str]:
     """After a restart: complete interrupted launches. (The engine's own `recover` resumes the runs.)"""
     from .host import interrupt_dispatches
+    unresolved = set()
     def fence(db):
         host.dispatch_epoch += 1
-        return interrupt_dispatches(db)
+        return interrupt_dispatches(db, unresolved)
     host.deferred_roots = host.session.write(fence)
+    host.unresolved_roots = unresolved & host.deferred_roots
     # The mission driver reconciles its own reservations. A cancelled attempt must be discarded
     # before an interrupted launch can start. Other Studio launches recover as usual.
     rids = host.session.read(lambda db: [r[0] for r in db.execute(
@@ -274,16 +276,42 @@ def recover(host: Host) -> list[str]:
     return rids
 
 
-async def resume_deferred(host: Host, stopped: set[str]) -> None:
+RECOVERY_HOLD = ('Provider ownership is unknown. Check that the previous worker has stopped, then cancel the '
+                 'mission on its board or cancel the standalone run in Studio. Review outputs before starting again.')
+
+
+async def resume_deferred(ctx, host: Host, stopped: set[str]) -> None:
     """Resume only roots deferred at startup, once the previous worker has left its provider call."""
     if not host.deferred_roots:
         return
     from .host import interrupt_dispatches
-    held = await asyncio.to_thread(host.session.write, interrupt_dispatches)
-    for rid in host.deferred_roots - held - stopped:
-        host.deferred_roots.remove(rid)
-        if await asyncio.to_thread(status_of, host, rid) in ('running', 'waiting'):
+    from . import force_runtime
+    from ..workflows.routes import _spawn
+    unresolved = set()
+    held = await asyncio.to_thread(host.session.write, interrupt_dispatches, unresolved)
+    host.unresolved_roots = unresolved & held & host.deferred_roots
+    drivers = ctx.extra.setdefault('studio_recovery', {})
+
+    async def resume(rid):
+        status = await asyncio.to_thread(status_of, host, rid)
+        if status in TERMINAL:
+            host.deferred_roots.discard(rid)
+            return
+        if rid in await asyncio.to_thread(force_runtime.enforce_stops, host):
+            return
+        host.deferred_roots.discard(rid)
+        try:
             await drive(host, rid)
+            await force_runtime.run_changed(ctx, host, rid)
+        except (Exception, asyncio.CancelledError):
+            host.deferred_roots.add(rid)
+            raise
+
+    for rid in host.deferred_roots - held - stopped:
+        key = (host, rid)
+        if key not in drivers:
+            task = drivers[key] = _spawn(ctx, resume(rid))
+            task.add_done_callback(lambda _, key=key: drivers.pop(key, None))
 
 
 # ====================================================================== reads
@@ -330,6 +358,8 @@ def get_run(host: Host, actor: str, rid: str) -> dict[str, Any]:
                            "machine": run_machine(meta)}
     if root is None:
         return dict(out, status="launching")
+    if actor == service.OWNER and root.status not in TERMINAL and rid in host.unresolved_roots:
+        out['recoveryHold'] = RECOVERY_HOLD
     gone = access.hidden_runs(host, actor, meta, tree)
     if gone:  # an invocation of a definition hidden from the actor leaves no entry and no charge in its views
         tree = [r for r in tree if r.id not in gone]

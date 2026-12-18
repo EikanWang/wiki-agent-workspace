@@ -765,8 +765,9 @@ QUOTED = "Context | "
 
 
 def _control(line: str) -> bool:
-    from .force_stage import INVISIBLE
-    return bool(CONTROL.match(INVISIBLE.sub("", line).strip()))
+    from .force_stage import INVISIBLE, report_line
+    clean = INVISIBLE.sub('', line).strip()
+    return bool(CONTROL.match(clean) or report_line(clean).lower().startswith(('verdict:', 'evidence:')))
 
 
 def inert(text: str) -> str:

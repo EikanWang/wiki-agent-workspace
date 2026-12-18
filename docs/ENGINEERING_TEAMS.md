@@ -32,7 +32,9 @@ rehearsal. With `live_model={"provider": ..., "model": ...}` the engineer and QA
 provider is enabled. The closing summary is always canned: the team's coordinator makes no decision. Replaying the
 same `request_id` returns the same team while it still qualifies. If it was deleted or no longer fits,
 provisioning creates a replacement with a new ID and leaves any edited team alone. Select the replacement
-for repositories that used the old ID.
+for repositories that used the old ID. Studio remembers issued team IDs independently of provisioning
+receipts. You can edit an existing team. Once deleted, its ID cannot be reused in a catalog save
+(`retired_team`). Review existing selections on upgrade if an older Studio already reused a deleted ID.
 
 `teams()` and `provision()` return `project_id`, `project_name`, `team_id`, `name`, `description`,
 `rehearsal` and `provider`. A rehearsal has `rehearsal: true`, an empty provider and a description that
@@ -49,10 +51,15 @@ and run commands. Configure the agent CLI's own permissions accordingly; Studio 
 `item.id` and `item.attempt`, so a repeated call, a second caller or a call after a restart finds the same mission.
 The receipt covers the complete frozen `repo` and `item` objects. Changing any field under that key causes
 a conflict. An older receipt that cannot prove the input also conflicts; inspect the original mission by identity.
+Attempt lookup waits up to three seconds for a Studio write. A busy store (`503 engineering_launch_busy`)
+leaves the outcome unknown. Keep the claim and check again before releasing it.
 
 1. **Snapshot.** The team is frozen as Studio freezes any launch. `repo.path` at `repo.base` is resolved to a
    commit (`base_sha`) and set as the target of both pools in the mission's snapshot only; the library is not
    changed. When resolving by name, only `refs/heads/<base>` qualifies. A tag cannot stand in for a branch.
+   Task Force Git operations and the setup shell inherit `GIT_NO_REPLACE_OBJECTS=1`, so replacement refs
+   cannot substitute another tree for the commit to publish. Legacy `info/grafts` prevents launch and
+   validation, including in a linked worktree. Use a clean repository or remove the grafts after review.
 2. **Engineer worktree.** The mission starts paused. In the background the engineer's worktree is created under
    `<state>/task-forces/<store>/<mission>/worktrees/` on branch `waw-force/<mission>/implement`. It starts at
    `base_sha`, or at `item.commit` when that commit contains `base_sha` (a follow-up attempt). Then `repo.setup`
@@ -79,6 +86,10 @@ a conflict. An older receipt that cannot prove the input also conflicts; inspect
    Before cleanup it also checks the physical mission path, directory identity and Git's linked-worktree
    registration. A redirected or replaced checkout, hidden index entries (`assume-unchanged` or `skip-worktree`),
    a changed revision or edits stop the mission, even on `REWORK`. Inspect the preserved worktree before retrying.
+   A stable symlink to the configured state directory is supported. During QA setup Studio records the
+   pre-setup untracked and ignored paths. After interruption, additional paths (including partial setup
+   output) stop recovery before cleanup. Inspect and save anything needed before starting a new attempt.
+   This baseline records paths only. It cannot detect replacement of a file at an already allowed path.
    Git status checks executable bits and dirty submodules even when local settings hide them. Cleanliness is
    **Git-normalised content**: trusted checkout conversions (including clean filters and line endings) can map
    different working bytes to the same tracked blob. Publication sends the pinned commit's objects directly;
@@ -86,12 +97,22 @@ a conflict. An older receipt that cannot prove the input also conflicts; inspect
    trusted, reproducible filters and review their behaviour before enabling automatic publication.
 5. **QA verdict.** Write exactly one `Verdict: PASS` line and 1–10 `Evidence: <full HEAD SHA> <command>: <result>`
    lines (1,000 characters total across the evidence values including newlines). Repeat the full candidate SHA
-   on each line. Each command starts with an executable name or path and can include quoted arguments, flags
+   on each line. Each command starts with an executable name or path (quote paths containing spaces).
+   Comment-only lines and placeholders such as `skipped all tests`, `no tests were run` and `not run`
+   are refused. Commands can include quoted arguments, flags
    and other revisions. Use one command per line, without unquoted `;`, `&` or `|`. The last colon separates
-   the result, either `passed` or a positive integer followed by `passed`, e.g. `pytest -k "not slow": 3 passed`.
-   Evidence is QA's statement of what ran. Studio does not independently prove execution. Verdicts may use
-   Markdown emphasis or list markers. Quoted and fenced examples do not count. Avoid separate result, status,
-   revision or commit directives and conflicting outcomes such as `Integration tests failed.`
+   the result, either `passed` or a positive integer without leading zeros followed by `passed`.
+   For example, replacing the sample SHA with HEAD:
+
+   ```text
+   Verdict: PASS
+   Evidence: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa pytest -k "not slow": 3 passed
+   ```
+
+   Evidence is QA's statement of what ran. Studio does not independently prove execution. Only QA's own
+   `Verdict:` and `Evidence:` lines decide acceptance. Headings, bullets, numbered lists, emphasis and inline
+   backticks count. Blockquotes and fenced examples do not. Other prose, including failure summaries,
+   `Status:`, `Commit:` and `Result:`, is ignored. Report failures in the verdict or request rework.
    Conflicting verdicts, a different SHA,
    truncated output or missing checks cannot authorize publication. A failed run or unclear report on a clean
    checkout gets a freshly prepared retry while attempts remain. `REWORK: <reason>` returns the work to the engineer. Each new engineer
@@ -108,6 +129,11 @@ or fails in Studio, the result is `failed` with the reason.
 evidence}`. Each call also moves the mission on: handoff checks, QA preparation and retries happen there, and
 preparation interrupted by a restart is started again. Call it every few seconds while the status is `running`.
 `evidence` is filled only once the status is `verified`.
+
+On restart, Studio defers a run while its previous provider still owns a call. Recovery can retry an
+operation whose response was lost. If ownership cannot be determined, inspection reports a hold. Confirm
+the worker has stopped, cancel the mission on the Studio board and review any changes before retrying.
+See [usage and recovery](ENGINEERING_USAGE.md) for the store upgrade and budget consequences.
 
 For a follow-up attempt, pass `attempt` + 1, the reviewer's `feedback`, and the previous `commit` and `branch`.
 The new mission continues from that commit (when it contains the current base) and puts the feedback first in the

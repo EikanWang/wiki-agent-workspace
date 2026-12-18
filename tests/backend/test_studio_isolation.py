@@ -1120,6 +1120,9 @@ def test_hidden_child_interruption_keeps_origin_and_opaque_scope(st):
                                (f'interrupted:{service.tick(db)}:legacy', rid)))
     assert len(runs.usage(st.host, st.actor, rid)['attempts']) == 3
     assert runs.usage(st.host, service.REVIEWER, rid)['attempts'] == u['attempts']
+    # A lost operation row must not defeat the invocation-level visibility check.
+    st.w(lambda db: db.execute("UPDATE pending_dispatch SET op_id='lost-operation' WHERE invocation_id=?", (inv,)))
+    assert runs.usage(st.host, st.actor, rid)['attempts'][1]['op'] == 'lost-operation'
     st.w(access.set_visibility, service.OWNER, st.project, service.REVIEWER, child['definition'], False)
     hidden = runs.usage(st.host, service.REVIEWER, rid)
     assert hidden['attempts'] == [] and hidden['requests']['hostCalls'] == 0 and hidden['metrics'] == {}

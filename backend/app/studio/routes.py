@@ -1005,7 +1005,7 @@ async def start(ctx: AppContext) -> None:
             for h in list(hostmod.open_hosts()):
                 try:
                     stopped = await asyncio.to_thread(force_runtime.enforce_stops, h)
-                    await runs.resume_deferred(h, stopped)
+                    await runs.resume_deferred(ctx, h, stopped)
                     stopped |= h.deferred_roots
                     await interaction.tick(h, exclude_roots=stopped)  # resolve admitted answers before expiry
                     await runs.tick(h, exclude_roots=stopped)
