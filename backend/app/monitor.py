@@ -45,6 +45,7 @@ from .deps import AppContext, require_auth, require_auth_mutating
 from .errors import ApiError, bad_request, conflict, not_found
 from .kv import kv_get, kv_put
 from . import monitor_context as mctx
+from . import monitor_items as mitems
 from . import monitor_remote as remote
 from .monitor_remote import RemoteError, split_folder
 
@@ -1097,19 +1098,27 @@ _CONTROL = r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$"  # a model / variant / agent name
 
 
 class SendIn(BaseModel):
-    text: str = Field(min_length=1, max_length=100_000)
+    # may be empty when the message has items (or pictures)
+    text: str = Field("", max_length=100_000)
     # control commands of the monitor's composer (/model, /effort, /agent): for this message (none: the session's own)
     model: str | None = Field(None, max_length=200, pattern=_CONTROL)
     variant: str | None = Field(None, max_length=40, pattern=_CONTROL)
     agent: str | None = Field(None, max_length=100, pattern=_CONTROL)
     # pictures pasted into the composer (data:image/…;base64 URLs), attached to the message
     images: list[Annotated[str, Field(max_length=17_000_000)]] = Field(default_factory=list, max_length=MAX_IMAGES)
+    # the message's mixed inputs, in order: {name, mediaType, text} documents and {name, mediaType, data_url} pictures
+    # (checked like Studio's, monitor_items); the older `images` cannot be given with them
+    items: list[Any] | None = Field(None, max_length=10_000)
 
 
 def _send_argv(ctx: AppContext, provider: str, sid: str, text: str, cwd: str, version: str | None = None,
                exe: str | None = None, *, model: str | None = None, variant: str | None = None, agent: str | None = None,
-               current_model: str | None = None, images: list[str] | None = None) -> tuple[list[str], bytes | None]:
+               current_model: str | None = None, images: list[str] | None = None, files: list[str] | None = None,
+               listed: bool = False) -> tuple[list[str], bytes | None]:
+    """`images`: picture files to attach; `files`: document files to attach (OpenCode; the others read the paths the
+    message names); `listed`: the message itself already names every picture's path (mixed inputs)."""
     images = images or []
+    files = files or []
     exe = exe or _bin(ctx, provider)
     if not exe:
         raise ApiError(503, "PROVIDER_UNAVAILABLE", f"{provider} is not installed on the server")
@@ -1130,7 +1139,7 @@ def _send_argv(ctx: AppContext, provider: str, sid: str, text: str, cwd: str, ve
             opts += ["--variant", variant] if variant else []
         opts += ["--agent", agent] if agent else []
         # --file swallows the following arguments: right before "--" (which ends them)
-        opts += [f"--file={p}" for p in images]
+        opts += [f"--file={p}" for p in [*images, *files]]
         return [exe, "run", "--session", sid, *here, *opts, "--format", "json", "--", text], None
     if agent:
         raise bad_request(f"{provider} has no agents to choose (/agent is for OpenCode)", "UNSUPPORTED_CONTROL")
@@ -1142,7 +1151,7 @@ def _send_argv(ctx: AppContext, provider: str, sid: str, text: str, cwd: str, ve
     if variant:
         raise bad_request("Claude Code has no reasoning level to choose here (/effort is for OpenCode and Codex)", "UNSUPPORTED_CONTROL")
     opts = ["--model", model] if model else []
-    if images:  # Claude Code reads a picture whose path the message gives
+    if images and not listed:  # Claude Code reads a picture whose path the message gives
         text += "\n\n" + "\n".join(f"[Attached image: {p}]" for p in images)
     return [exe, "-p", "--resume", sid, *opts, "--output-format", "text", text], None
 
@@ -1185,23 +1194,28 @@ async def _remote_cwd(ctx: AppContext, machine: str, directory: str | None) -> s
         raise ApiError(502, getattr(exc, "code", "DEV_HOST_UNREACHABLE"), getattr(exc, "message", str(exc)))
 
 
-def _local_images(ctx: AppContext, pictures: list[tuple[bytes, str]]) -> list[str]:
-    """The pasted pictures as files of this server (the provider is given their paths)."""
-    if not pictures:
+def _local_files(ctx: AppContext, files: list[tuple[str, bytes]]) -> list[str]:
+    """Files of a message (its pictures, its documents too large to go inline) on this server: their paths."""
+    if not files:
         return []
     d = ctx.settings.snapshots_dir / "attachments" / f"monitor-{new_id()}"
     d.mkdir(parents=True, exist_ok=True)
     out = []
-    for n, (raw, ext) in enumerate(pictures, 1):
-        f = d / f"image-{n}.{ext}"
+    for name, raw in files:
+        f = d / name
         f.write_bytes(raw)
         out.append(str(f))
     return out
 
 
-async def _remote_images(ctx: AppContext, machine: str, pictures: list[tuple[bytes, str]]) -> list[str]:
-    """The pasted pictures copied to the machine (its provider reads them there)."""
-    if not pictures:
+def _local_images(ctx: AppContext, pictures: list[tuple[bytes, str]]) -> list[str]:
+    """The pasted pictures as files of this server (the provider is given their paths)."""
+    return _local_files(ctx, [(f"image-{n}.{ext}", raw) for n, (raw, ext) in enumerate(pictures, 1)])
+
+
+async def _remote_files(ctx: AppContext, machine: str, files: list[tuple[str, bytes]]) -> list[str]:
+    """Files of a message copied to the machine (its provider reads them there): their paths there."""
+    if not files:
         return []
     from .development.targets import TargetError
 
@@ -1209,16 +1223,38 @@ async def _remote_images(ctx: AppContext, machine: str, pictures: list[tuple[byt
     try:
         d = await t.expand(f"~/.cache/wiki-agent-workspace/attachments/monitor-{new_id()}")
         out = []
-        for n, (raw, ext) in enumerate(pictures, 1):
-            f = f"{d}/image-{n}.{ext}"
+        for name, raw in files:
+            f = f"{d}/{name}"
             script = f"mkdir -p {shlex.quote(d)} && umask 077 && cat > {shlex.quote(f)}"
             rc, _, err = await t.run(["sh", "-c", script], timeout=120, stdin=raw)
             if rc != 0:
-                raise ApiError(502, "ATTACHMENT_COPY_FAILED", f"could not copy the picture to {machine}: {err.strip()[:300]}")
+                raise ApiError(502, "ATTACHMENT_COPY_FAILED", f"could not copy {name} to {machine}: {err.strip()[:300]}")
             out.append(f)
         return out
     except TargetError as exc:
         raise ApiError(502 if exc.code == "DEV_HOST_UNREACHABLE" else 400, exc.code, exc.message)
+
+
+async def _remote_images(ctx: AppContext, machine: str, pictures: list[tuple[bytes, str]]) -> list[str]:
+    """The pasted pictures copied to the machine (its provider reads them there)."""
+    return await _remote_files(ctx, machine, [(f"image-{n}.{ext}", raw) for n, (raw, ext) in enumerate(pictures, 1)])
+
+
+async def _message_files(ctx: AppContext, provider: str, machine: str | None, text: str, items: list[dict[str, Any]],
+                         pictures: list[tuple[bytes, str]]) -> tuple[str, dict[str, Any]]:
+    """The message the CLI gets and its files (`images`, `files`, `listed` for `_send_argv`), written where the
+    session runs: the mixed inputs in their order (monitor_items), or the older pasted pictures."""
+    if not items:
+        images = await _remote_images(ctx, machine, pictures) if machine else _local_images(ctx, pictures)
+        return text, {"images": images}
+    inline = mitems.fits_inline(text, items, provider, bool(machine))
+    files = mitems.files_of(items, inline)
+    written = await _remote_files(ctx, machine, files) if machine else _local_files(ctx, files)
+    paths = {name: p for (name, _), p in zip(files, written)}
+    names = [mitems.file_name(n, it) for n, it in enumerate(items, 1)]
+    images = [paths[f] for f, it in zip(names, items) if "data" in it]
+    docs = [paths[f] for f, it in zip(names, items) if "data" not in it and f in paths]
+    return mitems.compose(text, items, paths), {"images": images, "files": docs, "listed": True}
 
 
 @router.post("/monitor/session/{provider}/{sid}/send", status_code=202)
@@ -1230,6 +1266,13 @@ async def send(provider: str, sid: str, body: SendIn, machine: str | None = Mach
     cur = _sending.get(key)
     if cur and cur["state"] == "running":
         raise conflict("SESSION_BUSY", "a message to this session is still being answered")
+    if body.items is not None and body.images:
+        raise bad_request("give the pictures as items, or as images, not both", "INVALID_INPUT")
+    items = mitems.parse(body.items)  # checked before anything is written
+    if not body.text.strip() and not items and not body.images:
+        raise bad_request("the message has no text and no inputs", "EMPTY_MESSAGE")
+    if not items and not body.text.strip():
+        body.text = "Please look at the attached picture" + ("s." if len(body.images) > 1 else ".")
     snap = await snapshot(ctx, provider, sid, await opencode_listing(ctx) if provider == "opencode" and not machine else None, machine)
     if not snap.found:
         raise not_found(snap.missing or f"no {provider} session {sid} on this machine", "SESSION_NOT_FOUND")
@@ -1242,16 +1285,18 @@ async def send(provider: str, sid: str, body: SendIn, machine: str | None = Mach
         if tool and not tool.get("ok"):
             raise ApiError(503, "PROVIDER_UNAVAILABLE", f"{provider} is not installed on {machine} (as of its last probe)")
         cwd = await _remote_cwd(ctx, machine, snap.directory)
-        controls["images"] = await _remote_images(ctx, machine, pictures)
-        argv, stdin = _send_argv(ctx, provider, sid, body.text, cwd, str(tool.get("version") or "") or None, remote.bin_of(ctx, machine, provider),
+        message, files = await _message_files(ctx, provider, machine, body.text, items, pictures)
+        controls.update(files)
+        argv, stdin = _send_argv(ctx, provider, sid, message, cwd, str(tool.get("version") or "") or None, remote.bin_of(ctx, machine, provider),
                                  **controls)
         argv = await _remote_argv(ctx, machine, provider, argv, cwd)
         lcwd, lenv = None, None
     else:
         cwd = snap.directory if snap.directory and Path(snap.directory).is_dir() else str(Path.home())
         version = (await ctx.providers.capabilities("opencode")).version if provider == "opencode" else None
-        controls["images"] = _local_images(ctx, pictures)
-        argv, stdin = _send_argv(ctx, provider, sid, body.text, cwd, version, **controls)
+        message, files = await _message_files(ctx, provider, None, body.text, items, pictures)
+        controls.update(files)
+        argv, stdin = _send_argv(ctx, provider, sid, message, cwd, version, **controls)
         lcwd, lenv = cwd, agent_env(None, cwd)
     st: dict[str, Any] = {"state": "running", "started_at": _iso(time.time()), "rc": None, "output": "", "busy_warning": snap.turn_open}
     _sending[key] = st

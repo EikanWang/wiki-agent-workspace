@@ -4,7 +4,7 @@ import { usePersistentState } from "../persist";
 import { uiSet } from "../uiState";
 import { AgentSession, ApiError, MachineInfo, WorkspaceInfo, get, post, put } from "../api";
 import ModelChoice from "./ModelChoice";
-import { PASTE_HINT, PictureStrip, picturesOnly, usePictures } from "./Pictures";
+import { MixedInputs, type MixedItem } from "./studio/MixedInputs";
 import { MAX_CUSTOM_BYTES, SOUNDS, customSound, customSoundName, playSound, saveCustomSound, saveSound, saveVolume, savedSound, savedVolume } from "../sounds";
 import { confirmAction } from "./Confirm";
 import FolderPicker from "./FolderPicker";
@@ -87,6 +87,15 @@ function useKept<T>(kept: Kept | undefined, key: string, initial: T): [T, (v: T)
   return [v, set];
 }
 interface NotesEdit { draft: string; base: string }
+/** The inputs (documents, pictures) of a draft, kept like its text (an empty list is no draft). */
+function useKeptItems(kept: Kept | undefined, key: string): [MixedItem[], (v: MixedItem[]) => void] {
+  const [v, set] = useKept<MixedItem[] | null>(kept, key, null);
+  return [v ?? NO_ITEMS, useCallback((n: MixedItem[]) => set(n.length ? n : null), [set])];
+}
+const NO_ITEMS: MixedItem[] = [];
+const INPUTS_HINT = "add documents and pictures below, or paste / drop them here";
+/** The body of a message to a session: its text and, when there are any, its inputs in order. */
+const sendBody = (text: string, items: MixedItem[], ctl: Controls) => ({ text, ...ctl, ...(items.length ? { items } : {}) });
 /** Not finished yet (a session that depends on it waits). */
 const pending = (i: MonItem) => i.status.state !== "idle" || i.send?.state === "running";
 const nameOf = (i: MonItem) => i.label ?? i.title ?? i.id;
@@ -848,6 +857,9 @@ function CatchUp({ changes, onSeen, testId, title = "New since your last visit",
 /** A reply typed right on the card, sent to the session like from its conversation. */
 function QuickReply({ item, ctx, onClose, onOpen }: { item: MonItem; ctx: TileCtx; onClose: () => void; onOpen: () => void }) {
   const [text, setText] = useKept(ctx.kept, `reply:${keyOf(item)}`, "");
+  const [items, setItems] = useKeptItems(ctx.kept, `replyItems:${keyOf(item)}`);
+  const [reading, setReading] = useState(false);
+  const [lost, setLost] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { ref.current?.focus(); }, []);
@@ -855,25 +867,29 @@ function QuickReply({ item, ctx, onClose, onOpen }: { item: MonItem; ctx: TileCt
   const cmd = /^\/(\w+)/.exec(text.trim());
   const isCommand = !!cmd && commandsFor(item.provider).some((c) => c.name === cmd[1].toLowerCase() || (cmd[1].toLowerCase() === "variant" && c.name === "effort"));
   const toConversation = async () => {
-    const key = `text:${keyOf(item)}`;
+    const key = `text:${keyOf(item)}`, itemsKey = `items:${keyOf(item)}`;
     const draft = ctx.kept.get(key);
-    if (draft && draft !== text && !await confirmAction({ title: "Replace conversation draft?",
-      message: "This conversation already has an unsent message. Replace it with the command from Quick Reply?",
+    const draftItems = (ctx.kept.get(itemsKey) as MixedItem[] | undefined) ?? [];
+    if (((draft && draft !== text) || draftItems.length) && !await confirmAction({ title: "Replace conversation draft?",
+      message: `This conversation already has an unsent message${draftItems.length ? ` (with ${draftItems.length} input${draftItems.length === 1 ? "" : "s"})` : ""}. Replace it with the command from Quick Reply${items.length ? " and its inputs" : ""}?`,
       confirmLabel: "Replace draft" })) return;
     ctx.kept.set(key, text);
+    if (items.length) ctx.kept.set(itemsKey, items); else ctx.kept.delete(itemsKey);
     setText("");
+    setItems([]);
     onClose();
     onOpen();
   };
   const send = async () => {
     const t = text.trim();
-    if (!t || sending || isCommand) return;
+    if ((!t && !items.length) || sending || reading || isCommand) return;
     setSending(true);
     try {
       let ctl: Controls = {};
       try { ctl = JSON.parse(localStorage.getItem(`waw.mon.ctl.${keyOf(item)}`) ?? "{}"); } catch { /* the session's own */ }
-      await post(`/monitor/session/${item.provider}/${encodeURIComponent(item.id)}/send${onMachine(item)}`, { text: t, ...ctl, images: [] });
+      await post(`/monitor/session/${item.provider}/${encodeURIComponent(item.id)}/send${onMachine(item)}`, sendBody(t, items, ctl));
       setText("");
+      setItems([]);
       ctx.onSent();
       onClose();
     } catch (e) {
@@ -885,15 +901,18 @@ function QuickReply({ item, ctx, onClose, onOpen }: { item: MonItem; ctx: TileCt
   const busy = item.send?.state === "running";
   return (
     <div className="mon-quick-reply" data-testid="mon-reply-box">
-      <textarea ref={ref} rows={2} value={text} onChange={(e) => setText(e.target.value)} aria-label={`Reply to ${nameOf(item)}`} placeholder={`Reply to ${PROV_LABEL[item.provider]} (${COMPOSER_HINT})`}
+      <textarea ref={ref} rows={2} value={text} onChange={(e) => setText(e.target.value)} aria-label={`Reply to ${nameOf(item)}`} placeholder={`Reply to ${PROV_LABEL[item.provider]} — paste or drop documents and pictures (${COMPOSER_HINT})`}
         onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); onClose(); } else composerKeyDown(e, () => void send(), setText); }} disabled={!item.found} data-testid="mon-reply-input" />
+      <MixedInputs key={keyOf(item)} items={items} onChange={(n) => { setItems(n); setLost(null); }} disabled={!item.found || sending} onBusy={setReading} pasteTarget={ref}
+        onCancelled={(names) => setLost(`Not added (closed while being read or written): ${names.join(", ")}`)} />
+      {lost && <div className="warn small" role="status" data-testid="mon-reply-inputs-lost">{lost}</div>}
       {isCommand && <div className="warn small" role="status" data-testid="mon-reply-command">/{cmd![1]} is a command of the conversation's composer (not sent to the agent).{" "}
         <button className="link-btn small" onClick={toConversation} data-testid="mon-reply-to-conversation">Use it in the conversation</button></div>}
       <div className="row">
         {busy && <span className="muted small">It is still answering your last message.</span>}
         <span className="spacer" />
         <button className="link-btn small" onClick={onClose} title="Close (what you typed is kept)">close</button>
-        <button className="btn small primary" disabled={!text.trim() || sending || busy || !item.found || isCommand} onClick={() => void send()} data-testid="mon-reply-send">{sending ? "Sending…" : "Send"}</button>
+        <button className="btn small primary" disabled={(!text.trim() && !items.length) || sending || reading || busy || !item.found || isCommand} onClick={() => void send()} data-testid="mon-reply-send">{sending ? "Sending…" : "Send"}</button>
       </div>
     </div>
   );
@@ -918,7 +937,7 @@ function ChangesPanel({ item, ctx }: { item: MonItem; ctx: TileCtx }) {
 function MonTile({ item: i, compact, active, onOpen, ctx, actions }: { item: MonItem; compact: boolean; active: boolean; onOpen: () => void; ctx: TileCtx; actions: React.ReactNode }) {
   const d = dashOf(i);
   const [panel, setPanel] = useKept<"reply" | "changes" | null>(ctx.kept, `panel:${keyOf(i)}`, null);
-  const draft = !!ctx.kept.get(`reply:${keyOf(i)}`) || !!ctx.kept.get(`text:${keyOf(i)}`) || !!ctx.kept.get(`notes:${keyOf(i)}`);
+  const draft = ["reply", "replyItems", "text", "items", "notes"].some((k) => !!ctx.kept.get(`${k}:${keyOf(i)}`));
   const waiting = d.depends_on.filter((k) => { const x = ctx.byKey.get(k); return x && pending(x); }).length;
   const toggle = (p: "reply" | "changes") => setPanel(panel === p ? null : p);
   const badges = (
@@ -1267,7 +1286,9 @@ function SessionStage({ item, onClose, onUnwatch, onChanged, onRename, onDelete,
     else localStorage.removeItem(ctlKey);
   };
   const [picker, setPicker] = useState<"model" | "agent" | null>(null);
-  const pics = usePictures();
+  const [items, setItems] = useKeptItems(ctx?.kept, `items:${keyOf(item)}`); // its inputs, kept with the draft
+  const [reading, setReading] = useState(false);
+  const [sending, setSending] = useState(false);
   const [agentText, setAgentText] = useState("");
   const input = useRef<HTMLTextAreaElement>(null);
   const cmds = commandsFor(item.provider);
@@ -1316,25 +1337,26 @@ function SessionStage({ item, onClose, onUnwatch, onChanged, onRename, onDelete,
   useEffect(() => { if (stick.current) bottom.current?.scrollIntoView({ block: "end" }); }, [detail?.total_messages, detail?.send_output?.length]);
   const send = async () => {
     const t = text.trim();
-    if (!t && !pics.pictures.length) return;
+    if ((!t && !items.length) || reading || sending) return;
     setNote(null);
-    if (t && command(t)) {
+    if (t && command(t)) { // (the inputs stay for the next message)
       setText("");
       return;
     }
     setErr(null);
+    setSending(true);
     try {
-      const r = await post<{ busy_warning: boolean }>(`${base}/send${mq}`, {
-        text: t || picturesOnly(pics.pictures.length), ...ctl, images: pics.urls,
-      });
+      const r = await post<{ busy_warning: boolean }>(`${base}/send${mq}`, sendBody(t, items, ctl));
       setText("");
-      pics.clear();
+      setItems([]);
       if (r.busy_warning) setNote("The session looked busy (maybe open in a terminal): your message was sent anyway.");
       stick.current = true;
       await load();
       onChanged();
     } catch (e) {
-      setErr((e as ApiError).message);
+      setErr((e as ApiError).message); // the message and its inputs stay
+    } finally {
+      setSending(false);
     }
   };
   const terminal = async () => {
@@ -1462,15 +1484,16 @@ function SessionStage({ item, onClose, onUnwatch, onChanged, onRename, onDelete,
             ))}
           </div>
         )}
-        <PictureStrip pics={pics} />
         <textarea ref={input} rows={3} value={text} onChange={(e) => setText(e.target.value)} aria-label={`Message to ${nameOf(d)}`}
-          placeholder={`Message ${PROV_LABEL[d.provider]} in this session — ${PASTE_HINT}; / for commands such as /model (${COMPOSER_HINT})`}
-          {...pics.handlers}
+          placeholder={`Message ${PROV_LABEL[d.provider]} in this session — ${INPUTS_HINT}; / for commands such as /model (${COMPOSER_HINT})`}
           onKeyDown={(e) => composerKeyDown(e, () => void send(), setText)} disabled={!d.found} data-testid="mon-input" />
+        <MixedInputs key={keyOf(item)} items={items} onChange={setItems} disabled={!d.found || sending} onBusy={setReading} pasteTarget={input}
+          onCancelled={(names) => setNote(`Not added (the conversation closed while they were being read or written): ${names.join(", ")}`)} />
         <div className="row">
           <span className="muted small">Runs in {d.directory ?? "~"} with the provider's permission rules; for interactive prompts use <b>Open in terminal</b>.</span>
           <span className="spacer" />
-          <button className="btn small primary" disabled={(!text.trim() && !pics.pictures.length) || d.send?.state === "running" || !d.found} onClick={() => void send()} data-testid="mon-send">Send</button>
+          <button className="btn small primary" disabled={(!text.trim() && !items.length) || reading || sending || d.send?.state === "running" || !d.found} onClick={() => void send()} data-testid="mon-send"
+            title={reading ? "Wait until the inputs are read, or the input being written is added" : undefined}>{sending ? "Sending…" : "Send"}</button>
         </div>
       </div>
     </section>
