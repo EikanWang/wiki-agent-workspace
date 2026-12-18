@@ -430,6 +430,16 @@ def save(db, actor: str, project: str, body: Any) -> dict[str, Any]:
                 refs += [(s, p, f"templates.{i}.resources") for s, p in
                          fr.source_refs(t.get("resources", {}).get("add") or [])]
         old = {f["id"]: f for f in stored["forces"]}
+        # Repository selections outlive the catalog entry. Never let another force inherit a
+        # provisioned team's identity, including after the owner replaces its provisioning receipt.
+        row = db.execute('SELECT body FROM force_catalog WHERE project_id=?', (project,)).fetchone()
+        retired = set(json.loads(row[0]).get('retiredTeams', [])) if row and row[0] else set()
+        reserved = {json.loads(r[0])['team_id'] for r in db.execute(
+            'SELECT response FROM request_receipt WHERE scope=?', ('engineering-provision:' + project,))}
+        retired.update(reserved - old.keys())
+        retired.update((reserved & old.keys()) - {f['id'] for f in forces})
+        if any(f['id'] in retired for f in forces):
+            raise conflict('This team ID was retired. Choose a new ID.', 'retired_team')
         after = {t["id"]: t for t in templates}
         for i, f in enumerate(forces):
             got = _worker_refs(lib, after, f, f"forces.{i}")
@@ -463,7 +473,7 @@ def save(db, actor: str, project: str, body: Any) -> dict[str, Any]:
         db.execute("INSERT INTO force_catalog(project_id,generation,body) VALUES(?,?,?) ON CONFLICT(project_id) "
                    "DO UPDATE SET generation=excluded.generation, body=excluded.body",
                    (project, generation + 1, canonical({"templates": templates, "forces": forces,
-                                                        "roleResources": role_res})))
+                                                        "roleResources": role_res, "retiredTeams": sorted(retired)})))
         return catalog(db, actor, project)
 
     return service.receipt(db, actor, f"force-catalog:{project}", body.get("requestId"), service.strip_key(body), make)

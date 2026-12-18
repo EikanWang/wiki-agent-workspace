@@ -244,7 +244,7 @@ def test_a_store_of_schema_7_migrates_and_gets_the_source_tools(tmp_path, monkey
     monkeypatch.undo()
     with pytest.raises(store.Invalid, match="migration required"):
         store.status(path)
-    assert store.initialize(path)["schema"] == 17
+    assert store.initialize(path)["schema"] == 18
     db = sqlite3.connect(path)
     assert db.execute("SELECT kind, name FROM definition").fetchall() == [("tool", "Echo")]
     assert {r[0] for r in db.execute("SELECT ref FROM capability WHERE ref LIKE 'source.%'")} == {

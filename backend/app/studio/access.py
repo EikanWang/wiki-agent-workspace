@@ -214,7 +214,7 @@ def hidden_runs(host: Any, actor: str, meta: Any, tree: list[Any]) -> set[str]:
     return out
 
 
-def hidden_ops(host: Any, actor: str, meta: Any) -> set[str]:
+def hidden_ops(host: Any, actor: str, meta: Any, *, origins=()) -> set[str]:
     """The operations of the invocations of a run hidden from `actor` (`hidden_runs`)."""
     from ..models import WfOperation, WfRun
     from sqlalchemy import select
@@ -223,7 +223,9 @@ def hidden_ops(host: Any, actor: str, meta: Any) -> set[str]:
     with host.db.read() as s:
         tree = list(s.scalars(select(WfRun).where((WfRun.root_id == rid) | (WfRun.id == rid))))
         gone = hidden_runs(host, actor, meta, tree)
-        return set(s.scalars(select(WfOperation.op_id).where(WfOperation.run_id.in_(list(gone))))) if gone else set()
+        hidden = set(s.scalars(select(WfOperation.op_id).where(WfOperation.run_id.in_(list(gone))))) if gone else set()
+        hidden.update(op for invocation, op in origins if invocation in gone)
+        return hidden
 
 
 def without_calls(payload: dict[str, Any], gone: set[str]) -> dict[str, Any]:

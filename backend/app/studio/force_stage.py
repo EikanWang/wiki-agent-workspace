@@ -73,7 +73,14 @@ def _own_lines(text: str):
             yield line
 
 
-def check(stage: dict, output: str) -> dict[str, Any]:
+def report_line(line: str) -> str:
+    """Normalize Markdown around Engineering directives, preserving shell argument spelling."""
+    line = re.sub(r'^(?:(?:#{1,6}|[-+*]|\d+[.)])\s+)+', '', line)
+    line = re.sub(r'^([*_`]*)(verdict|evidence)[*_`]*\s*:[*_`]*\s*', r'\2: ', line, flags=re.I)
+    return line.rstrip('*_`').strip()
+
+
+def check(stage: dict, output: str, *, engineering_qa=False) -> dict[str, Any]:
     """The gate verdict of a completed result, read in full (before any clipping for storage):
     {status: passed, evidence?}, {status: failed, message} or {status: rework, reason}."""
     text = output or ""
@@ -82,7 +89,7 @@ def check(stage: dict, output: str) -> dict[str, Any]:
         rework = REWORK.fullmatch(line)
         if rework and _visible(rework[1]):
             return {"status": "rework", "reason": _clip(_visible(rework[1]))}
-        found = EVIDENCE.fullmatch(line)
+        found = EVIDENCE.fullmatch(report_line(line) if engineering_qa else line)
         if found and _visible(found[1]) and len(evidence) < 10:
             evidence.append(_visible(found[1]))
     if stage.get("output") and not _visible(text):

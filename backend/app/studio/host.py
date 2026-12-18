@@ -108,7 +108,8 @@ class LocalModel:
                 access.check_dispatch(self.host, hc, request, box)
                 from .force_runner import check_engineering_dispatch
                 check_engineering_dispatch(self.host, root)
-                call_id = self.host.session.write(_reserve_dispatch, root, hc.run.id, lease)
+                call_id = self.host.session.write(_reserve_dispatch, root, hc.run.id, lease, hc.op_id,
+                                                  prof['provider'], pdesc.get('usageScope') or 'request', attempt)
                 invoked = True
                 c0 = hc.now()
                 # a provider takes the Toolbox when its `answer` accepts one (a subclass may override it without)
@@ -434,14 +435,15 @@ def _transient_count(db, op_id: str) -> int:
     return db.execute("SELECT count(*) FROM dispatch_record WHERE op_id=? AND state='transient'", (op_id,)).fetchone()[0]
 
 
-def _reserve_dispatch(db, root: str, invocation: str, lease) -> str:
+def _reserve_dispatch(db, root, invocation, lease, op, provider, scope, attempt) -> str:
     # A parent can be waiting for its child. Cancellation and reservation share the store write lock.
     states = dict(db.execute('SELECT id,status FROM wf_runs WHERE id IN (?,?)', (root, invocation)))
     if states.get(root) not in ('running', 'waiting') or states.get(invocation) != 'running':
         raise Fail('dispatch_stopped', 'The run stopped before provider dispatch.', 'blocked')
     call_id = _lease_prefix() + service.new_id()
     lease.bind('\0waw-studio-' + call_id)
-    db.execute("INSERT INTO pending_dispatch(call_id,run_id) VALUES(?,?)", (call_id, root))
+    db.execute('INSERT INTO pending_dispatch(call_id,run_id,invocation_id,op_id,provider,usage_scope,attempt_no) '
+               'VALUES(?,?,?,?,?,?,?)', (call_id, root, invocation, op, provider, scope, attempt))
     return call_id
 
 
@@ -450,17 +452,23 @@ def _lease_prefix():
     return f"leased:{Path('/proc/self/ns/net').stat().st_ino}:"
 
 
-def interrupt_dispatches(db) -> None:
+def interrupt_dispatches(db) -> set[str]:
     """Only release of the worker's abstract Unix address proves abandonment. A legacy
     reservation has no such proof. Keep interruptions replaceable outside the immutable final ledger."""
-    for (call,) in db.execute('SELECT call_id FROM pending_dispatch WHERE call_id GLOB ?', (_lease_prefix() + '*',)).fetchall():
+    held = set()
+    for call, root in db.execute("SELECT call_id,run_id FROM pending_dispatch WHERE call_id NOT GLOB 'interrupted:*'").fetchall():
+        if not call.startswith(_lease_prefix()):
+            held.add(root)
+            continue
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as probe:
             try:
                 probe.bind('\0waw-studio-' + call)
             except OSError:
+                held.add(root)
                 continue  # still owned, or unable to determine ownership
             db.execute('UPDATE pending_dispatch SET call_id=? WHERE call_id=?',
                        (f'interrupted:{service.tick(db)}:{call}', call))
+    return held
 
 
 def _record_dispatch(db, r: dict[str, Any]) -> None:
@@ -613,6 +621,7 @@ class Host:
                              policy={"maxCallDepth": MAX_CALL_DEPTH})
         self.engine.resolver = self._resolve
         self.model = LocalModel(self)
+        self.deferred_roots: set[str] = set()
         self.world = World(self)
         from . import debug, runs
 
@@ -626,7 +635,7 @@ class Host:
         # isolation checks read it (`access.assembled`); the store keeps no prompt content
         self.evidence: dict[str, dict[str, Any]] = {}
         self.clock: Any = SystemClock()  # the clock of every run of this store (wait deadlines); a test may replace it
-        self.engine.hold = lambda run: bool(self.hold_fn and self.hold_fn(self, run))
+        self.engine.hold = lambda run: (run.root or run.id) in self.deferred_roots or bool(self.hold_fn and self.hold_fn(self, run))
         self.engine.on_commit = lambda *a: debug.on_commit(self, *a)
         self.engine.on_round = runs.record_boundary
         # Studio's runtime contract (Runtime.md): a result counts strictly before its lease, a lost commit is

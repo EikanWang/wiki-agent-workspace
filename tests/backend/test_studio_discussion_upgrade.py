@@ -58,7 +58,7 @@ def test_a_store_of_schema_8_upgrades_to_9_keeping_everything(tmp_path, monkeypa
     monkeypatch.setattr(store.migrate, "__defaults__", (None, m8))
     # Schema 8 predated both Task Forces and dispatch reservations.
     monkeypatch.setattr(force_runner, 'check_engineering_dispatch', lambda h, root: None)
-    monkeypatch.setattr(host, '_reserve_dispatch', lambda db, root, invocation, lease: None)
+    monkeypatch.setattr(host, '_reserve_dispatch', lambda *args: None)
     old = Studio(path)
     def_id, rev, body = _wiki_reader(old)
     first = _ask(old, rev)
@@ -74,8 +74,8 @@ def test_a_store_of_schema_8_upgrades_to_9_keeping_everything(tmp_path, monkeypa
     # this build opens it only once it is initialized (the step an upgrade needs; nothing is lost without it)
     with pytest.raises(store.Invalid, match="migration required"):
         store.status(path)
-    assert store.initialize(path)["schema"] == 17
-    assert store.initialize(path)["schema"] == 17  # idempotent
+    assert store.initialize(path)["schema"] == 18
+    assert store.initialize(path)["schema"] == 18  # idempotent
     assert _dump(path) == before
     db = sqlite3.connect(path)
     assert db.execute("SELECT count(*) FROM run_meta WHERE machine IS NOT NULL").fetchone()[0] == 0

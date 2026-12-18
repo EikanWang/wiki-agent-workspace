@@ -32,7 +32,7 @@ def test_upgrade_preserves_project_agent_and_frozen_components(tmp_path, monkeyp
             prior.close()
     with pytest.raises(store.Invalid, match="migration required"):
         store.status(path)
-    assert store.initialize(path)["schema"] == 17
+    assert store.initialize(path)["schema"] == 18
     upgraded = Studio(path)
     try:
         assert upgraded.r(planner.thread_view, upgraded.actor, thread["thread"]) == thread
@@ -63,7 +63,7 @@ def test_upgrade_keeps_existing_task_force_and_mission(tmp_path, monkeypatch):
             mission = before.w(force_runtime.change, before.actor, project, None, launch)
         finally:
             before.close()
-    assert store.initialize(path)["schema"] == 17
+    assert store.initialize(path)["schema"] == 18
     after = Studio(path)
     try:
         assert after.r(fc.catalog, after.actor, project)["forces"] == catalog["forces"]

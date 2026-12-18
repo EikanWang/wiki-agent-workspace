@@ -380,7 +380,7 @@ def _gate(m: dict, task: dict, a: dict, who: str, output: str) -> None:
     or return the work to the stage's rework stage."""
     force = _force(m)
     stage = force_stage.stage_of(force, task)
-    verdict = force_stage.check(stage, output)
+    verdict = force_stage.check(stage, output, engineering_qa=bool(m.get('engineering') and task['id'] == 'verify'))
     if verdict["status"] == "rework":
         why = _rework(m, task, a, verdict["reason"])
         if not why:

@@ -50,7 +50,7 @@ def _seg(s: Any) -> str:
 
 
 def _root(ctx: Any, h: Any, mid: str) -> Path:
-    return Path(ctx.settings.state_dir) / "task-forces" / _seg(h.path.stem) / _seg(mid)
+    return Path(ctx.settings.state_dir).resolve() / "task-forces" / _seg(h.path.stem) / _seg(mid)
 
 
 def _template(m: dict[str, Any], tid: str) -> dict[str, Any]:

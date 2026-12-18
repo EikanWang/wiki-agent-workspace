@@ -96,6 +96,18 @@ def test_opaque_unreported_estimated_and_in_flight_usage_is_never_zero():
     assert eu.budget_block(u, 0, 0) == ''
 
 
+@pytest.mark.parametrize('call', ['legacy', 'leased:foreign:1234'])
+def test_unresolved_reservation_is_not_running(call):
+    s = Store()
+    s.mission('m1', dispatched=['r1'])
+    s.run('r1')
+    s.db.execute('INSERT INTO pending_dispatch VALUES(?,?)', (call, 'r1'))
+    u = eu.collect(s.db, 'p1', ['m1'])
+    assert not u['detail']['inFlight'] and u['tokens'] is u['cost_usd'] is None
+    assert 'Cannot establish the outcome' in eu.budget_block(u, 100, 0)
+    assert 'clear the repository token limit' in eu.budget_block(u, 100, 0)
+
+
 def test_only_opaque_usage_has_no_token_count():
     s = Store()
     s.mission('m1', dispatched=['r1'])
@@ -147,8 +159,9 @@ async def test_read_failure_is_unknown(monkeypatch, error):
     assert 'unreadable' in eu.budget_block(u, 100, 0)
 
 
-@pytest.mark.parametrize('before,restart', [(True, False), (False, False), (False, True)])
-async def test_cancel_during_dispatch_keeps_usage_unknown(running_app, monkeypatch, before, restart):
+@pytest.mark.parametrize('before,restart,cancel', [(True, False, True), (False, False, True),
+                                                  (False, True, True), (False, True, False)])
+async def test_cancel_during_dispatch_keeps_usage_unknown(running_app, monkeypatch, before, restart, cancel):
     app = await running_app()
     entered, release = threading.Event(), threading.Event()
     original = ExpressionProvider.answer
@@ -177,7 +190,8 @@ async def test_cancel_during_dispatch_keeps_usage_unknown(running_app, monkeypat
     def answer(self, meta, data, settings, toolbox=None):
         called.append(True)
         entered.set()
-        assert release.wait(30)
+        if len(called) == 1:
+            assert release.wait(30)
         return original(self, meta, data, settings, toolbox)
 
     monkeypatch.setattr(ExpressionProvider, 'answer', answer)
@@ -198,12 +212,17 @@ async def test_cancel_during_dispatch_keeps_usage_unknown(running_app, monkeypat
         assert await asyncio.to_thread(entered.wait, 20)
         rid = roots[0]
         # The engine records cancellation as a terminal failure with exit reason 'cancelled'.
-        assert runs.cancel(h, service.OWNER, rid)['status'] in eu.TERMINAL
-        assert h.engine.load(rid).exit_reason == 'cancelled'
+        if cancel:
+            assert runs.cancel(h, service.OWNER, rid)['status'] in eu.TERMINAL
+            assert h.engine.load(rid).exit_reason == 'cancelled'
         if restart:
             await app.stop()
             app = await running_app()
             h = studio_routes._host(app.ctx, 'default')
+            if not cancel:
+                await runs.drive(h, rid)
+                assert called == [True] and rid in h.deferred_roots
+                assert not runs.usage(h, service.OWNER, rid)['attempts']
         u = await eu.usage(app.app, project, [m['id']])
         if before:
             assert u['tokens'] == 0 and u['complete']
@@ -213,6 +232,11 @@ async def test_cancel_during_dispatch_keeps_usage_unknown(running_app, monkeypat
     finally:
         release.set()
     assert await asyncio.to_thread(finished.wait, 20)
+    if not cancel:
+        await runs.resume_deferred(h, set())
+        assert rid not in h.deferred_roots and runs.status_of(h, rid) != 'running'
+        assert runs.usage(h, service.OWNER, rid)['attempts'][0]['state'] == 'succeeded'
+        return
     if before:
         assert not called
         assert not h.session.read(lambda db: db.execute('SELECT 1 FROM pending_dispatch').fetchone())
@@ -274,7 +298,7 @@ async def test_real_mission_usage_matches_studio_run_usage(running_app, monkeypa
     missing = await eu.usage(app.app, project, ['nope'], store='absent-store')
     assert missing['complete'] is False and 'unavailable' in missing['detail']['reasons'][0]
     call, root = host._lease_prefix() + service.new_id(), min(rids)
-    h.session.write(lambda db: db.execute('INSERT INTO pending_dispatch VALUES(?,?)', (call, root)))
+    h.session.write(lambda db: db.execute('INSERT INTO pending_dispatch(call_id,run_id) VALUES(?,?)', (call, root)))
     runs.recover(h)
     runs.recover(h)
     interrupted = await eu.usage(app.app, project, [m['id']])
@@ -283,6 +307,7 @@ async def test_real_mission_usage_matches_studio_run_usage(running_app, monkeypa
     assert 'interrupted' in eu.budget_block(interrupted, 10**9, 0)
     assert eu.budget_block(interrupted, 0, 0) == ''
     assert runs.usage(h, service.OWNER, root)['attempts'][-1]['op'] == 'interrupted:' + call
+    assert runs.usage(h, service.OWNER, root)['requests']['providerRequests'] is None
     late = dict(call_id=call, run=root, op='late', attempt=1, provider='test', model='test', state='succeeded',
                 error=None, t0=1, t1=2, data={}, source='test', usage=[])
     h.session.write(host._record_dispatch, late)

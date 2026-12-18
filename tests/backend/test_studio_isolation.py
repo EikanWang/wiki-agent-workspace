@@ -1094,6 +1094,32 @@ def inspect_all(st, who, rid, inv=None):
     return out
 
 
+def test_hidden_child_interruption_keeps_origin_and_opaque_scope(st):
+    from backend.app.studio import host
+    import socket
+    child, parent = restricted_parent(Restricted(st))
+    rid = launch(st, parent, draft='the draft')
+    [inv] = [i['run'] for i in st.run(rid)['invocations']]
+    op = runs.usage(st.host, st.actor, rid)['attempts'][0]['op']
+
+    def reserve(db):
+        # Roll the engine status back inside a savepoint only for the reservation's state guard.
+        previous = db.execute('SELECT id,status FROM wf_runs WHERE id IN (?,?)', (rid, inv)).fetchall()
+        db.execute("UPDATE wf_runs SET status='running' WHERE id IN (?,?)", (rid, inv))
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as lease:
+            host._reserve_dispatch(db, rid, inv, lease, op, 'provider.host-cli@1', 'host', 2)
+        for run, status in previous:
+            db.execute('UPDATE wf_runs SET status=? WHERE id=?', (status, run))
+    st.w(reserve)
+    runs.recover(st.host)
+    u = runs.usage(st.host, st.actor, rid)
+    assert u['attempts'][-1]['op'] == op and u['attempts'][-1]['attemptNo'] == 2
+    assert u['requests']['opaqueCalls'] == 1 and u['requests']['providerRequests'] is None
+    st.w(access.set_visibility, service.OWNER, st.project, service.REVIEWER, child['definition'], False)
+    hidden = runs.usage(st.host, service.REVIEWER, rid)
+    assert hidden['attempts'] == [] and hidden['requests']['hostCalls'] == 0 and hidden['metrics'] == {}
+
+
 def test_trc11_revoking_review_and_hiding_a_child_leave_no_value_outcome_name_timing_or_count(st):
     x = Restricted(st)
     child, parent = restricted_parent(x)

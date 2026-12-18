@@ -105,7 +105,8 @@ def scopes(db, atts: list[Any]) -> dict[str, str]:
     for ref in refs:
         row = db.execute("SELECT descriptor FROM capability WHERE ref=?", (ref,)).fetchone()
         found[ref] = (json.loads(row[0]).get("usageScope") if row else None) or "request"
-    return {a["attempt_id"]: found[a["provider"]] for a in atts}
+    return {a["attempt_id"]: a['usage_scope'] if isinstance(a, dict) and 'usage_scope' in a else found[a['provider']]
+            for a in atts}
 
 
 def project(atts: list[Any], obs: list[Any], scope: dict[str, str]) -> dict[str, Any]:
@@ -184,9 +185,11 @@ def limit_problems(limits: Any, providers: dict[str, dict[str, Any]], bounds: li
     return out
 
 
-def interrupted(call, root):
+def interrupted(row):
     """Project the durable interruption marker until a late final ledger write replaces it."""
-    _, seq, identity = call.split(':', 2)
-    return dict(attempt_id='da_' + identity.rsplit(':', 1)[-1], run_id=root, op_id='interrupted:' + identity,
-                attempt_no=1, call_no=1, provider='unknown', model_ref='unknown', state='permanent',
+    _, seq, identity = row['call_id'].split(':', 2)
+    return dict(attempt_id='da_' + identity.rsplit(':', 1)[-1], run_id=row['run_id'],
+                op_id=row['op_id'] or 'interrupted:' + identity, invocation_id=row['invocation_id'],
+                identified=bool(row['op_id']), usage_scope=row['usage_scope'] or 'host',
+                attempt_no=row['attempt_no'] or 1, call_no=1, provider=row['provider'] or 'unknown', model_ref='unknown', state='permanent',
                 error='Provider call interrupted; usage unknown', duration_ms=0, recorded_seq=int(seq))

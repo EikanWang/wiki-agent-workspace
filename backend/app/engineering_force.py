@@ -50,6 +50,7 @@ SCOPE = "engineering-mission"
 PROVISION_SCOPE = "engineering-provision"
 OWNER = service.OWNER
 GIT_TIMEOUT = 120
+LOOKUP_TIMEOUT = 3.0
 SETUP_TIMEOUT = 1800
 MAX_UNTRACKED = 500
 STATUS_LIMIT = 256 * 1024
@@ -313,10 +314,14 @@ def _stream(ws, args, timeout, *, role=None, cancelled=None, index_flags=False):
     return p.returncode, bytes(err if p.returncode and err else buf)
 
 
-def _status(ws: Path) -> tuple[list[str], list[str]]:
+def _status(ws: Path, *, ignored=False) -> tuple[list[str], list[str]]:
     """(tracked changes, untracked files) of a worktree; ignored files are not listed."""
     try:
-        rc, raw = _stream(ws, ['git', 'status', '--porcelain=v1', '-z', '--untracked-files=all'], GIT_TIMEOUT)
+        args = ['git', '-c', 'core.fileMode=true', 'status', '--porcelain=v1', '-z', '--untracked-files=all',
+                '--ignore-submodules=none']
+        if ignored:
+            args.append('--ignored')
+        rc, raw = _stream(ws, args, GIT_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ApiError(409, 'engineering_git', f'Git status failed: {exc}') from None
     if rc or (raw and not raw.endswith(b'\0')):
@@ -330,7 +335,7 @@ def _status(ws: Path) -> tuple[list[str], list[str]]:
         if len(entry) < 4:
             continue
         code, path = entry[:2], entry[3:].replace(b'\\', b'\\\\').decode(errors='backslashreplace')
-        if code == b"??":
+        if code in (b'??', b'!!'):
             untracked.append(path)
         else:
             tracked.append(path)
@@ -433,8 +438,20 @@ async def lookup_attempt(app: Any, repo_id: str, item_id: str, attempt: int) -> 
             raise ApiError(409, 'engineering_replay', 'The recorded launch of this issue attempt does not match it.')
         return {'receipt': True, 'mission_id': mid, 'project_id': eng['project']}
 
-    h = await asyncio.to_thread(_host, _ctx(app))
-    return await asyncio.to_thread(h.session.read, read)
+    def locked():
+        session = _host(_ctx(app)).session
+        if not session.lock.acquire(timeout=LOOKUP_TIMEOUT):
+            raise TimeoutError
+        try:
+            return session.read(read)
+        finally:
+            session.lock.release()
+
+    try:
+        async with asyncio.timeout(LOOKUP_TIMEOUT):
+            return await asyncio.to_thread(locked)
+    except TimeoutError:
+        raise ApiError(503, 'engineering_launch_busy', 'Cannot confirm the launch while the Studio store is busy.') from None
 
 
 def _task(m: dict[str, Any], tid: str) -> dict[str, Any]:
@@ -487,10 +504,14 @@ IMPLEMENT_CRITERIA = (
     "End your reply with a line `Commit: <full SHA of HEAD>` and an `Evidence:` line saying which checks you ran "
     "and their results.")
 QA_FORMAT = (
-    'Write exactly one line `Verdict: PASS` and 1–10 lines `Evidence: <full HEAD SHA> <command>: <result>` '
-    '(at most 1000 characters of evidence total). Repeat the SHA on every line. Give one actual command per '
-    'line, without shell lists. A result is `passed` or a positive count followed by `passed`. '
-    'If anything failed or is incomplete, instead write `REWORK: <what must change>` on its own line.')
+    'Give exactly one `Verdict: PASS` and 1–10 `Evidence: <full HEAD SHA> <command>: <result>` lines '
+    '(repeat HEAD; evidence values plus joining newlines ≤1000 characters). Use separate lines outside quotes '
+    'and code fences; headings, emphasis, bullets and numbered lists are OK. Prose is ignored. Use one real '
+    'shell command with balanced quoting per line (quote paths with spaces; no unquoted ; & |, SHA as executable '
+    'or placeholders such as none, no checks, skipped, not run or tests not run). After the last colon write '
+    'only `passed` or a positive integer without leading zeros then ` passed`. Avoid truncated replies. Example:\n'
+    '`Verdict: PASS`\n`Evidence: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa pytest: 3 passed`\n'
+    'For incomplete or failing work instead write `REWORK: <what must change>` alone.')
 VERIFY_CRITERIA = (
     "Your worktree is checked out at the engineer's commit (see the dependency result). Verify independently "
     "that the commit resolves the issue: read the diff against the base, run the tests and checks. Do not edit, "
@@ -535,7 +556,7 @@ def _create(db, ctx: Any, repo: dict[str, Any], item: dict[str, Any]) -> str:
         tasks = [{"id": IMPLEMENT, "stage": IMPLEMENT, "target": TARGET, "dependsOn": [],
                   "title": f"Implement issue{number}: {title}", "criteria": IMPLEMENT_CRITERIA},
                  {"id": VERIFY, "stage": VERIFY, "target": TARGET, "dependsOn": [IMPLEMENT],
-                  "title": f"Verify the engineer's commit for issue{number}: {title}. {QA_FORMAT}", "criteria": VERIFY_CRITERIA}]
+                  "title": f"Verify the engineer's commit for issue{number}. {QA_FORMAT}\n{title}", "criteria": VERIFY_CRITERIA}]
         m = force_schedule.create(service.new_id(), project, _objective(repo, item, prev), snap, tasks)
         lessons = force_insights.context(db, OWNER, project)
         if lessons:
@@ -764,7 +785,12 @@ def _prepare_qa(ctx: Any, h: Any, project: str, mid: str, token: str, cancelled)
         if ws.exists():
             previous = next((x for x in reversed(eng['handoffs']) if 'prepared' in x), {})
             if handoff.get('settingUp'):
-                _checkout(m, ws, sha, _status(ws)[1])  # only setup has had access since the clean checkout
+                baseline = handoff.get('beforeSetup', [])
+                _checkout(m, ws, sha, baseline)
+                extra = set(_status(ws, ignored=True)[1]) - set(baseline)
+                if extra:
+                    raise ApiError(409, 'engineering_workspace', f'QA checkout kept for inspection at {ws}: '
+                                   'unexpected files after interrupted setup: ' + ', '.join(sorted(extra)[:10]))
             else:
                 _checkout(m, ws, previous.get('commit', sha), previous.get('untracked', []))
             folder = os.open(ws, os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -785,12 +811,13 @@ def _prepare_qa(ctx: Any, h: Any, project: str, mid: str, token: str, cancelled)
                 raise ApiError(409, "engineering_workspace", f"The QA worktree is {got}, not where expected.")
         eng['qaIdentity'] = _qa_location(m, ws)
         _checkout(m, ws, sha, [])
+        before_setup = _status(ws, ignored=True)[1]
 
         def preparing(db):
             cur = runtime._load(db, project, mid)
             state = cur['engineering']
             state.update(qaRoot=eng['qaRoot'], qaIdentity=eng['qaIdentity'])
-            _handoff(state, aid)['settingUp'] = True
+            _handoff(state, aid).update(settingUp=True, beforeSetup=before_setup)
             runtime._store(db, cur)
         h.session.write(preparing)
         untracked, text = _setup(ws, eng.get("setup"), "qa", cancelled)
@@ -815,6 +842,7 @@ def _prepare_qa(ctx: Any, h: Any, project: str, mid: str, token: str, cancelled)
             return
         h_.pop('retry', None)
         h_.pop('settingUp', None)
+        h_.pop('beforeSetup', None)
         h_.update(status="ready", prepared=service.now(), untracked=untracked, log=text, observed=observed,
                   attemptNumber=len(_task(cur, VERIFY)['attempts']) + 1)
         force_schedule._event(cur, f"Engineering: QA checkout prepared at {sha[:12]}; handing over to QA")
@@ -844,47 +872,41 @@ def _reported_commit(text: str) -> str | None:
     return None
 
 
-def _plain(line: str) -> str:
-    line = re.sub(r'^(?:[-+*]|\d+[.)])\s+', '', line)
-    return re.sub(r'(?<!\w)[*_`]+|[*_`]+(?!\w)', '', line).strip()
+def _directives(text, name):
+    for line in _own(text):
+        key, sep, value = force_stage.report_line(line).partition(':')
+        if sep and key.lower() == name:
+            yield value.strip().strip('*_`').strip()
 
 
 def _verdict(text: str) -> str | None:
-    lines = [plain for line in _own(text) if re.match(r'verdict\s*:', plain := _plain(line), re.I)]
-    got = VERDICT_LINE.fullmatch(lines[0]) if len(lines) == 1 and '[... output truncated ...]' not in text else None
-    return got[1].lower() if got else None
+    lines = list(_directives(text, 'verdict'))
+    if len(lines) == 1 and lines[0].lower() in ('pass', 'fail') and '[... output truncated ...]' not in text:
+        return lines[0].lower()
+    return None
 
 
 def _evidence(text: str, sha: str) -> bool:
     reports = []
-    for line in _own(text):
-        match = force_stage.EVIDENCE.fullmatch(line)
-        if not match:
-            # Separate result declarations are not command arguments. Ordinary narrative is allowed.
-            plain = _plain(line)
-            if re.match(r'verdict\s*:', plain, re.I):
-                continue  # _verdict handles every verdict, independently of the checks
-            if (re.match(r'(?:rework|result|status|commit|revision|evidence)\s*:', plain, re.I)
-                    or re.fullmatch(r'(?:[\w ./+-]+[: ]+)?(?:fail(?:ed)?|skipped|blocked|did not pass|0 passed)[.!]?', plain, re.I)):
-                return False
-            continue
-        report = match[1].strip().strip('*').strip()
+    for report in _directives(text, 'evidence'):
         reports.append(report)
         if len(reports) > 10 or len('\n'.join(reports)) > force_stage.SHOWN:
             return False
         fields = report.split(maxsplit=1)
-        if len(fields) != 2 or fields[0].lower() != sha:
+        if len(fields) != 2 or fields[0].strip('*_`').lower() != sha:
             return False
         command, _, result = fields[1].rpartition(':')
-        if not re.fullmatch(r'(?:[1-9]\d*\s+)?passed', result.strip(), re.I):
+        if not re.fullmatch(r'(?:[1-9][0-9]*\s+)?passed', result.strip().strip('*_`'), re.I):
             return False
         # Tokenize only to enforce one command. Its flags, quoted arguments and other SHAs are opaque.
         try:
+            command = command.strip().strip('`')
             words = shlex.split(command)
         except ValueError:
             return False
-        if (not words or not re.fullmatch(r'[\w./+@-]+', words[0]) or SHA.fullmatch(words[0].lower())
-                or words[0].lower() in ('none', 'no', 'n/a', 'ran', 'skipped', 'nothing')
+        if (not words or not words[0].strip() or SHA.fullmatch(words[0].lower())
+                or re.fullmatch(r'(?:(?:tests?|checks?) )?(?:not (?:run|executed|performed)|none|no(?: checks?| tests?)?|n/a|skipped|nothing)',
+                                ' '.join(words), re.I)
                 or not re.fullmatch(r'''(?:[^'"\\;&|]|\\.|'[^']*'|"(?:[^"\\]|\\.)*")*''', command)):
             return False
     return bool(reports)
@@ -1158,7 +1180,8 @@ def _provision(db, project: str, live: dict[str, Any] | None, name: str, request
                                                ("issue-engineer", "Issue engineer", "engineer", ENGINEER_TEXT),
                                                ("independent-qa", "Independent QA", "qa", QA_TEXT))]
         m, e, q = (t["id"] for t in made)
-        team_id = 'engineering-issues-' + service.new_id()[:12] if replacement else 'engineering-issues'
+        # The store clock never reuses an allocation, including after a catalog deletion.
+        team_id = f'engineering-issues-{service.tick(db)}-{service.new_id()}'
         force = {"id": fs._free({f["id"] for f in cat["forces"]}, team_id, "-"),
                  "name": fs._free({f["name"] for f in cat["forces"]}, name, " "), "version": 0, "manager": m,
                  "pools": [{"id": "engineers", "name": "Engineers", "template": e, "min": 0, "max": 1,
@@ -1172,7 +1195,7 @@ def _provision(db, project: str, live: dict[str, Any] | None, name: str, request
         return {"project_id": project, "team_id": saved["id"], "name": saved["name"], "description": _describe(saved)}
 
     scope = f'{PROVISION_SCOPE}:{project}'
-    for replacement in (False, True):
+    for _ in range(2):
         ref = service.receipt(db, OWNER, scope, request_id, {'liveModel': live, 'name': name}, make)
         for team in _teams(db):
             if team['project_id'] == project and team['team_id'] == ref['team_id']:

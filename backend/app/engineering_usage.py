@@ -83,15 +83,18 @@ def collect(db, project: str, mission_ids: list[str]) -> dict[str, Any]:
     live = {r["root"] for r in _ids(db, "SELECT coalesce(root_id,id) AS root,status FROM wf_runs WHERE "
                                         "coalesce(root_id,id) IN (SELECT value FROM json_each(?))", every)
             if r["status"] not in TERMINAL and r["status"] != "waiting"} if every else set()
-    legacy = False
+    unresolved = set()
     if every:
-        for call, root in _ids(db, 'SELECT call_id,run_id FROM pending_dispatch WHERE run_id IN '
+        from .studio.host import _lease_prefix
+        for row in _ids(db, 'SELECT * FROM pending_dispatch WHERE run_id IN '
                                   '(SELECT value FROM json_each(?))', every):
+            call, root = row['call_id'], row['run_id']
             if call.startswith('interrupted:'):
-                atts.append(usage_mod.interrupted(call, root))
-            else:
-                legacy |= not call.startswith('leased:')
+                atts.append(usage_mod.interrupted(row))
+            elif call.startswith(_lease_prefix()):
                 live.add(root)
+            else:
+                unresolved.add(root)
     scope = usage_mod.scopes(db, atts)
     obs_by: dict[str, list[Any]] = {}
     for o in obs:
@@ -114,10 +117,10 @@ def collect(db, project: str, mission_ids: list[str]) -> dict[str, Any]:
             for m, v in vals.items():
                 known[m] += v or 0
         flying = sorted(runs & live)
-        tokens_complete = not opaque and not unreported and not flying
+        tokens_complete = not opaque and not unreported and not flying and not runs & unresolved
         any_known = metered > 0 or any(u["missing"] != list(METRICS) for u in unreported)
         tokens = sum(known.values()) if tokens_complete or any_known else None
-        cost_complete = not mine and not flying
+        cost_complete = not mine and not flying and not runs & unresolved
         return {"tokens": tokens, "cost_usd": 0.0 if cost_complete else None,
                 "complete": tokens_complete and cost_complete,
                 "tokensComplete": tokens_complete, "costComplete": cost_complete,
@@ -127,9 +130,10 @@ def collect(db, project: str, mission_ids: list[str]) -> dict[str, Any]:
 
     total = summarise(every)
     reasons = []
-    if legacy:
-        reasons.append('Legacy provider reservation has no worker identity; usage unknown')
-    interrupted = sum(a['op_id'].startswith('interrupted:') for a in atts)
+    if unresolved:
+        reasons.append('Cannot establish the outcome of a provider call; usage unknown. Review the issue and clear '
+                       'the repository token limit to allow another attempt')
+    interrupted = sum(a['op_id'].startswith('interrupted:') or 'invocation_id' in a.keys() for a in atts)
     if interrupted:
         reasons.append(f'{interrupted} provider call(s) interrupted; usage unknown. Review the issue and clear '
                        'the repository token limit to allow another attempt')

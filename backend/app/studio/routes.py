@@ -992,7 +992,7 @@ async def start(ctx: AppContext) -> None:
             return h, force_runtime.enforce_stops(h)
         try:
             h, stopped = await asyncio.to_thread(open_store)
-            out = await h.engine.recover(exclude_roots=stopped)
+            out = await h.engine.recover(exclude_roots=stopped | h.deferred_roots)
             await force_runtime.reconcile(ctx, h)
             if out.get("resumed") or out.get("matched"):
                 log.info("studio store %s: runs recovered: %s", path.name, out)
@@ -1005,6 +1005,8 @@ async def start(ctx: AppContext) -> None:
             for h in list(hostmod.open_hosts()):
                 try:
                     stopped = await asyncio.to_thread(force_runtime.enforce_stops, h)
+                    await runs.resume_deferred(h, stopped)
+                    stopped |= h.deferred_roots
                     await interaction.tick(h, exclude_roots=stopped)  # resolve admitted answers before expiry
                     await runs.tick(h, exclude_roots=stopped)
                     await force_runtime.reconcile(ctx, h)

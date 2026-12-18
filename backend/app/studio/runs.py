@@ -257,7 +257,7 @@ def _check_bindings(db, actor: str, project: str, rev_id: str) -> None:
 def recover(host: Host) -> list[str]:
     """After a restart: complete interrupted launches. (The engine's own `recover` resumes the runs.)"""
     from .host import interrupt_dispatches
-    host.session.write(interrupt_dispatches)
+    host.deferred_roots = host.session.write(interrupt_dispatches)
     # The mission driver reconciles its own reservations. A cancelled attempt must be discarded
     # before an interrupted launch can start. Other Studio launches recover as usual.
     rids = host.session.read(lambda db: [r[0] for r in db.execute(
@@ -269,6 +269,18 @@ def recover(host: Host) -> list[str]:
         if rid not in branches:
             start_reserved(host, rid)
     return rids
+
+
+async def resume_deferred(host: Host, stopped: set[str]) -> None:
+    """Resume only roots deferred at startup, once the previous worker has left its provider call."""
+    if not host.deferred_roots:
+        return
+    from .host import interrupt_dispatches
+    held = await asyncio.to_thread(host.session.write, interrupt_dispatches)
+    for rid in host.deferred_roots - held - stopped:
+        host.deferred_roots.remove(rid)
+        if await asyncio.to_thread(status_of, host, rid) in ('running', 'waiting'):
+            await drive(host, rid)
 
 
 # ====================================================================== reads
@@ -984,8 +996,8 @@ def usage(host: Host, actor: str, rid: str, cut: int | None = None) -> dict[str,
     def get(db):
         atts = db.execute("SELECT * FROM dispatch_record WHERE run_id=? AND (? IS NULL OR recorded_seq<=?) "
                           "ORDER BY recorded_seq", (rid, cut, cut)).fetchall()
-        for (call,) in db.execute("SELECT call_id FROM pending_dispatch WHERE run_id=? AND call_id GLOB 'interrupted:*'", (rid,)):
-            marker = usage_mod.interrupted(call, rid)
+        for row in db.execute("SELECT * FROM pending_dispatch WHERE run_id=? AND call_id GLOB 'interrupted:*'", (rid,)):
+            marker = usage_mod.interrupted(row)
             if cut is None or marker['recorded_seq'] <= cut:
                 atts.append(marker)
         atts.sort(key=lambda a: a['recorded_seq'])
@@ -993,8 +1005,10 @@ def usage(host: Host, actor: str, rid: str, cut: int | None = None) -> dict[str,
                          "ORDER BY recorded_seq", (rid, cut, cut)).fetchall()
         return atts, obs, usage_mod.scopes(db, atts)
     atts, obs, scope = host.session.read(get)
-    gone = access.hidden_ops(host, actor, meta)
-    atts = [a for a in atts if a["op_id"] not in gone]  # no attempt, timing or usage of a hidden invocation
+    origins = [(a['invocation_id'], a['op_id']) for a in atts if 'invocation_id' in a.keys()]
+    gone = access.hidden_ops(host, actor, meta, origins=origins)
+    atts = [a for a in atts if a["op_id"] not in gone and
+            (actor == service.OWNER or 'invocation_id' not in a.keys() or a['invocation_id'] and a['identified'])]
     obs = [o for o in obs if o["attempt_id"] in {a["attempt_id"] for a in atts}]
     out = usage_mod.project(atts, obs, scope)
     return {"run": rid, "attempts": [{"attempt": a["attempt_id"], "op": a["op_id"], "attemptNo": a["attempt_no"],

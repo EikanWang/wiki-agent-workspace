@@ -5,6 +5,7 @@ import os
 import shlex
 import signal
 import subprocess
+import threading
 import tracemalloc
 from pathlib import Path
 
@@ -319,9 +320,92 @@ def test_verdict_and_checks_must_be_unambiguous():
     text = (f'- **Verdict:** **PASS**\nThis verdict covers the following.\nEvidence: {sha} pytest -k "not slow": 3 passed'
             f'\nEvidence: {sha} pytest --last-failed: passed\nEvidence: {sha} git diff --check {"b" * 40} HEAD: passed')
     assert ef._verdict(text) == 'pass' and ef._evidence(text, sha)
-    for contradiction in ('Integration tests failed.', 'Result: FAIL', 'REWORK: broken',
-                          f'Evidence: {sha} lint: 0 passed', f'Evidence: {sha} lint: failed'):
+    for contradiction in (f'Evidence: {sha} lint: 0 passed', f'Evidence: {sha} lint: failed',
+                          f'Evidence: {sha} tests not run: passed', f'Evidence: {sha} not run: passed'):
         assert not ef._evidence(text + '\n' + contradiction, sha)
+    for prefix in ('## ', '1. ', '- ', '**', '### 3) **'):
+        assert ef._verdict(text + '\n' + prefix + 'Verdict: FAIL') is None
+
+
+@pytest.mark.parametrize('bad', ['## Verdict: FAIL', 'not run', 'tests not run'])
+async def test_contradictory_directive_cannot_verify(env, monkeypatch, bad):
+    app, repo, _ = env
+
+    def qa(ws, n, a):
+        report = good_qa(ws, n, a)
+        if bad.startswith('#'):
+            report['output'] += '\n' + bad
+        else:
+            report['output'] = report['output'].replace('pytest', bad)
+        return report
+
+    Workers(monkeypatch, good_engineer, qa)
+    await ef.launch(app.app, repo, item())
+    res = await until_done(app, repo, item())
+    assert res['status'] == 'failed' and "QA's result was refused" in res['detail'], res
+
+
+async def test_qa_only_directives_count(env, monkeypatch):
+    app, repo, _ = env
+
+    def qa(ws, n, a):
+        sha = git(ws, 'rev-parse', 'HEAD')
+        return {'status': 'completed', 'output': f'''## **Verdict:** PASS
+            1. **Evidence:** {sha} "/my path/check": passed
+            2) Evidence: {sha} pytest: 12 passed
+            No tests failed.
+            0 failed
+            12 passed 0 failed
+            Integration tests failed: timeout
+            Commit: {sha}
+            Status: PASS'''}
+
+    Workers(monkeypatch, good_engineer, qa)
+    await ef.launch(app.app, repo, item())
+    res = await until_done(app, repo, item())
+    assert res['status'] == 'verified', res
+    m = mission(app, repo, item())[1]
+    task = m['tasks'][1]
+    prompt = ef.force_runner._work_prompt(m, task, task['attempts'][0])
+    assert prompt.count(ef.QA_FORMAT) >= 2
+
+
+@pytest.mark.parametrize('change', ['mode', 'submodule'])
+async def test_repository_settings_cannot_hide_qa_edits(env, monkeypatch, tmp_path, change):
+    app, repo, _ = env
+    path = Path(repo['path'])
+    if change == 'submodule':
+        child = tmp_path / 'child'
+        child.mkdir()
+        git(path, '-c', 'protocol.file.allow=always', 'submodule', 'add', str(make_repo(child)), 'sub')
+        git(path, 'commit', '-qm', 'add dependency')
+        git(path, 'config', 'submodule.sub.ignore', 'all')
+    else:
+        git(path, 'config', 'core.fileMode', 'false')
+
+    def qa(ws, n, a):
+        if change == 'mode':
+            (ws / 'app.txt').chmod(0o755)
+        else:
+            git(ws, '-c', 'protocol.file.allow=always', 'submodule', 'update', '--init')
+            (ws / 'sub/app.txt').write_text('changed')
+        return good_qa(ws, n, a)
+
+    Workers(monkeypatch, good_engineer, qa)
+    await ef.launch(app.app, repo, item())
+    res = await until_done(app, repo, item())
+    assert res['status'] == 'failed' and 'uncommitted changes' in res['detail'], res
+
+
+async def test_configured_state_symlink_works(env, monkeypatch, tmp_path):
+    app, repo, _ = env
+    alias = tmp_path / 'alias'
+    alias.symlink_to(app.ctx.settings.state_dir, target_is_directory=True)
+    monkeypatch.setattr(app.ctx.settings, 'state_dir', alias)
+    Workers(monkeypatch, good_engineer, good_qa)
+    await ef.launch(app.app, repo, item())
+    res = await until_done(app, repo, item())
+    assert res['status'] == 'verified', res
 
 
 @pytest.mark.parametrize('flag', ['--assume-unchanged', '--skip-worktree'])
@@ -565,16 +649,15 @@ async def test_launch_survives_a_restart_before_preparation(env, running_app, mo
     assert await ef.launch(again.app, repo, it) == mid
 
 
-@pytest.mark.parametrize('role', ['engineer', 'qa'])
-async def test_shutdown_during_setup_resumes_preparation(env, running_app, monkeypatch, tmp_path, role):
+@pytest.mark.parametrize('role,note', [('engineer', ''), ('qa', ''), ('qa', 'notes.txt'), ('qa', 'build/private')])
+async def test_shutdown_during_setup_resumes_preparation(env, running_app, monkeypatch, tmp_path, role, note):
     app, repo, _ = env
     marker = tmp_path / 'setting-up'
     repo['setup'] = f'''d={shlex.quote(str(tmp_path))}
         if [ "$WAW_ENGINEERING_ROLE" = {role} ]; then
             echo start >> "$d/starts"
             if [ {role} = qa ] && [ ! -e "$d/first" ]; then touch "$d/first"
-            elif [ ! -e "$d/setting-up" ]; then touch partial; echo $$ > "$d/setting-up"; exec sleep 60
-            else rm -f partial; fi
+            elif [ ! -e "$d/setting-up" ]; then echo $$ > "$d/setting-up"; exec sleep 60; fi
         fi
         touch .setup-stamp'''
 
@@ -589,10 +672,19 @@ async def test_shutdown_during_setup_resumes_preparation(env, running_app, monke
         while not marker.exists() or not marker.stat().st_size:
             res = await ef.inspect_mission(app.app, repo, item())
             assert res['status'] == 'running', res
+    h, m = mission(app, repo, item())
+    ws = ef._worktree(app.ctx, h, m, 'verify')
     await app.stop()
     assert not (Path('/proc') / marker.read_text().strip()).exists()
+    if note:
+        (ws / note).parent.mkdir(exist_ok=True)
+        (ws / note).write_text('preserve')
     again = await running_app()
     res = await until_done(again, repo, item())
+    if note:
+        assert res['status'] == 'failed' and note in res['detail'], res
+        assert (ws / note).read_text() == 'preserve'
+        return
     assert res['status'] == 'verified', res
     assert len((tmp_path / 'starts').read_text().splitlines()) == (3 if role == 'qa' else 2)
 
@@ -654,3 +746,52 @@ async def test_provision_replaces_missing_or_incompatible_team(env, deleted):
     new = await ef.provision(app.app, project)
     assert new['team_id'] != original['team_id'] and new in await ef.teams(app.app)
     assert new == await ef.provision(app.app, project)
+
+
+async def test_deleted_rehearsal_id_never_routes_to_live_workers(env, monkeypatch):
+    from backend.app.studio.impls import hostcli
+    app, repo, first = env
+    project = repo['project_id']
+    monkeypatch.setattr(hostcli, 'problems', lambda *args: [])
+
+    def delete(db):
+        generation, lib = ef.force_catalog._stored(db, project)
+        ef.force_catalog.save(db, ef.OWNER, project, {**lib, 'forces': [], 'generation': generation})
+    ef._host(app.ctx).session.write(delete)
+    live = await ef.provision(app.app, project, {'provider': 'codex', 'model': 'gpt-5'})
+    replay = await ef.provision(app.app, project)
+    assert len({t['team_id'] for t in (first, live, replay)}) == 3
+    assert replay['rehearsal'] and live['provider'] == 'codex'
+    assert repo['team_id'] not in {t['team_id'] for t in await ef.teams(app.app)}
+    with pytest.raises(ApiError, match='not a Task Force'):
+        await ef.launch(app.app, repo, item())
+
+
+@pytest.mark.parametrize('timeout', [False, True])
+async def test_lookup_waits_for_uncommitted_launch(env, monkeypatch, timeout):
+    app, repo, _ = env
+    it = item()
+    entered, release = threading.Event(), threading.Event()
+    create = ef._create
+    def pause(*args):
+        mid = create(*args)
+        entered.set()
+        assert release.wait(20)
+        return mid
+    monkeypatch.setattr(ef, '_create', pause)
+    monkeypatch.setattr(ef, '_job', lambda *args: None)
+    launch = asyncio.create_task(ef.launch(app.app, repo, it))
+    try:
+        assert await asyncio.to_thread(entered.wait, 10)
+        lookup = asyncio.create_task(ef.lookup_attempt(app.app, repo['id'], it['id'], 1))
+        if timeout:
+            with pytest.raises(ApiError, match='Cannot confirm'):
+                await lookup
+        else:
+            done, _ = await asyncio.wait([lookup], timeout=.3)
+            assert not done
+    finally:
+        release.set()
+        mid = await launch
+    if not timeout:
+        assert (await lookup)['mission_id'] == mid
