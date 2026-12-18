@@ -696,8 +696,11 @@ in titles only, and edit each list of repositories, labels and keywords (**Save 
     Development…** and pick a workspace (the one of the lesson's repository is chosen): the workspace opens with
     its agent panel shown, and the task — warning first, a pull request for your review, never merged or made
     blocking by the agent — goes into its message box as a new task for the whole workspace (no thread to
-    continue, no editor files attached, kind *Implement*). If the box already holds text you have not sent, you
-    are asked first: add the task below it, replace it, or cancel. Nothing is sent until you press Send.
+    continue, no editor files attached, kind *Implement*). This stays so (through folding the panel,
+    reopening the workspace or a reload) until you send it or pick another task or files yourself. If the box
+    already holds text or pasted pictures you have not sent, you are asked first: add the task below the text
+    (keeping or dropping the pictures), keep the pictures with it, replace it all, or cancel (nothing changes).
+    Nothing is sent until you press Send.
     After the check runs in the repository, **Verified as warning…** records it with evidence — say how you
     verified it: a PR or CI run link, or a note (required). Record **False positives…** (the total so far; 0
     once fixed) as you see them. Only a warning without false positives can be recorded as **Verified as

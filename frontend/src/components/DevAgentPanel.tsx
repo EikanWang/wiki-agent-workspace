@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { AgentSession, ApiError, DevWorkspace, Thread, get, post, put } from "../api";
 import { LiveJob, MessageView, SessionChip, useJobStream } from "./DiscussionPanel";
 import ModelPicker from "./ModelPicker";
-import { usePersistentState } from "../persist";
+import { readPersistentState, usePersistentState } from "../persist";
 import { utc8 } from "../time";
 import { composerKeyDown } from "./keys";
 import { PASTE_HINT, PictureStrip, picturesOnly, usePictures } from "./Pictures";
@@ -78,7 +78,10 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
   const pics = usePictures();
   const [selectedKind, setKind] = usePersistentState(`dev.kind.${dev.id}`, "implement");
   const [scope, setScope] = usePersistentState<FileScope>(`dev.scope.${dev.id}`, "current");
-  const [target, setTarget] = useState<string>("__last__"); // a thread id, "__new__", or the latest task
+  // a handed-over task waiting to be sent: a new task of the whole workspace with no editor files. Kept with the text
+  // (through folding the panel, reopening the workspace, a reload) until it is sent or you choose otherwise
+  const [intent, setIntent] = usePersistentState<{ newTask: boolean; noFiles: boolean } | null>(`dev.handoff.${dev.id}`, null);
+  const [target, setTarget] = useState<string>(() => (readPersistentState<{ newTask?: boolean } | null>(`dev.handoff.${dev.id}`, null)?.newTask ? "__new__" : "__last__")); // a thread id, "__new__", or the latest task
   // like a wiki document's discussions: those of the file shown in the editor, or all tasks of the workspace
   const [view, setView] = usePersistentState<"file" | "all">(`dev.view.${dev.id}`, "file");
   const composer = useRef<HTMLTextAreaElement>(null);
@@ -92,21 +95,37 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
   // unsent text in the composer (typed now or kept from before) is never lost: you add the task to it or replace it
   const textNow = useRef(text);
   textNow.current = text;
-  const newTask = useRef(false); // keep "new task" while the editor's file or the view changes under it
+  const picsNow = useRef(pics);
+  picsNow.current = pics;
+  const newTask = useRef(!!intent?.newTask); // keep "new task" while the editor's file or the view changes under it
+  newTask.current = !!intent?.newTask;
+  const endNewTask = () => { newTask.current = false; setIntent((i) => (i?.noFiles ? { newTask: false, noFiles: true } : null)); };
+  const endNoFiles = () => setIntent((i) => (i?.newTask ? { newTask: true, noFiles: false } : null));
   const taken = useRef<number | null>(null);
   useEffect(() => {
     if (!handoff || taken.current === handoff.at) return;
     taken.current = handoff.at;
     void (async () => {
       const cur = textNow.current;
+      const n = picsNow.current.pictures.length;
+      const hasText = !!cur.trim() && cur.trim() !== handoff.text.trim();
       let next = handoff.text;
-      if (cur.trim() && cur.trim() !== handoff.text.trim()) {
-        const c = await chooseAction({ title: "Unsent message", message: "This workspace's message box holds text you have not sent. Add the handed-over task below it, or replace it?",
-          actions: [{ key: "append", label: "Add below it" }, { key: "replace", label: "Replace it", danger: true }] });
-        if (!c) return onHandoffTaken?.();
-        if (c === "append") next = `${textNow.current.trimEnd()}\n\n${handoff.text}`;
+      let keepPictures = true;
+      if (hasText || n) {
+        // pictures alone are unsent content too: they would go with the task unless you say otherwise
+        const what = hasText && n ? `text and ${n} picture(s)` : hasText ? "text" : `${n} picture(s)`;
+        const actions = hasText
+          ? [{ key: "append", label: n ? "Add below it, keep the pictures" : "Add below it" }, ...(n ? [{ key: "append-text", label: "Add below it, drop the pictures" }] : []),
+            { key: "replace", label: n ? "Replace it all" : "Replace it", danger: true }]
+          : [{ key: "keep", label: "Keep the pictures with it" }, { key: "replace", label: "Drop the pictures", danger: true }];
+        const c = await chooseAction({ title: "Unsent message", message: `This workspace's message box holds ${what} you have not sent. What should happen to it with the handed-over task?`, actions });
+        if (!c) return onHandoffTaken?.(); // cancelled: the text and the pictures stay as they are
+        if (c === "append" || c === "append-text") next = `${textNow.current.trimEnd()}\n\n${handoff.text}`;
+        keepPictures = c === "append" || c === "keep";
       }
+      if (!keepPictures) picsNow.current.clear();
       newTask.current = true;
+      setIntent({ newTask: true, noFiles: true });
       setView("all"); setTarget("__new__"); setScope("none"); setKind("implement");
       setText(next);
       composer.current?.focus();
@@ -143,7 +162,7 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
   }, [threads.length, threads[threads.length - 1]?.messages.length, live?.text.length]);
   useEffect(() => {
     if (!focusThread) return;
-    newTask.current = false;
+    endNewTask();
     setTarget(focusThread.id);
     const ft = threads.find((t) => t.id === focusThread.id);
     const fa = ft ? anchorOf(ft) : null;
@@ -178,7 +197,7 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
   const [answerFormat, setAnswerFormat] = useConversationFormat(targetThread);
   const kinds = DEV_KINDS.filter((k) => !k.pr || dev.pr_number);
   const kind = kinds.some((k) => k.id === selectedKind) ? selectedKind : "ask";
-  const chosen = scopeFiles(scope, files);
+  const chosen = intent?.noFiles ? [] : scopeFiles(scope, files);
 
   const send = async () => {
     const body = text.trim() || (pics.pictures.length ? picturesOnly(pics.pictures.length) : "");
@@ -187,7 +206,7 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
     setErr(null);
     try {
       // a new discussion in the file view is about that file (like asking about a wiki document)
-      const anchor = !targetThread && fileView && activeFile ? { root: activeFile.root, file: activeFile.path } : undefined;
+      const anchor = !targetThread && fileView && activeFile && !intent?.newTask ? { root: activeFile.root, file: activeFile.path } : undefined;
       const r = await post<{ job_id: string; thread_id: string }>(`/dev/workspaces/${dev.id}/ask`, {
         text: body, kind, thread_id: targetThread?.id, anchor, context: chosen.length ? { files: chosen } : undefined,
         model_choice: modelChoice ?? undefined, images: pics.urls, answer_format: targetThread ? undefined : answerFormat,
@@ -199,6 +218,7 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
       setJobId(r.job_id);
       if (target === "__new__") setTarget("__last__");
       newTask.current = false;
+      setIntent(null);
       await onReload();
       onSessionsChanged();
     } catch (e) {
@@ -220,7 +240,7 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
         {dev.pr_number && <span className="chip">{dev.github_repo}#{dev.pr_number}</span>}
         {files && (
           <span className="mode-switch" role="tablist" aria-label="Which discussions">
-            <button role="tab" aria-selected={view === "file"} className={view === "file" ? "active" : ""} onClick={() => setView("file")}
+            <button role="tab" aria-selected={view === "file"} className={view === "file" ? "active" : ""} onClick={() => { if (view !== "file") endNewTask(); setView("file"); }}
               title="The discussions of the file shown in the editor" data-testid="dev-view-file">This file</button>
             <button role="tab" aria-selected={view === "all"} className={view === "all" ? "active" : ""} onClick={() => setView("all")}
               title="All tasks and discussions of this workspace" data-testid="dev-view-all">All ({threads.length})</button>
@@ -286,7 +306,7 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
           return (
             <div key={t.id} ref={(el) => { if (el) taskRefs.current.set(t.id, el); }} className={`dev-task ${targetThread?.id === t.id ? "current" : ""}`} data-testid="dev-task" data-thread={t.id}>
               <div className="dev-task-head muted small">
-                <button className="link-btn small" onClick={() => setTarget(t.id)} title="Continue this discussion">{fileView ? "Discussion" : "Task"} {i + 1}</button> · {utc8(t.created_at)}
+                <button className="link-btn small" onClick={() => { endNewTask(); setTarget(t.id); }} title="Continue this discussion">{fileView ? "Discussion" : "Task"} {i + 1}</button> · {utc8(t.created_at)}
                 {a && !a.start_line && <span className="chip" data-testid="dev-task-about">{a.folder ? `📁 ${a.file}` : fileView ? "whole file" : a.file.split("/").pop()}</span>}
               </div>
               {a && a.start_line && (
@@ -318,7 +338,7 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
           <select value={kind} onChange={(e) => setKind(e.target.value)} title={DEV_KINDS.find((k) => k.id === kind)?.hint} data-testid="dev-kind">
             {kinds.map((k) => <option key={k.id} value={k.id} title={k.hint}>{k.label}</option>)}
           </select>
-          <select value={targetThread ? (target === "__last__" ? "__last__" : targetThread.id) : "__new__"} onChange={(e) => { newTask.current = false; setTarget(e.target.value); }} title="Continue a task (the agent keeps its context) or start a new one" data-testid="dev-target">
+          <select value={targetThread ? (target === "__last__" ? "__last__" : targetThread.id) : "__new__"} onChange={(e) => { endNewTask(); setTarget(e.target.value); }} title="Continue a task (the agent keeps its context) or start a new one" data-testid="dev-target">
             <option value="__new__">{fileView ? `New discussion about ${activeFile!.path.split("/").pop()}` : "New task"}</option>
             {last && <option value="__last__">Continue the latest {fileView ? "discussion" : "task"}</option>}
             {shown.map((t, i) => <option key={t.id} value={t.id}>Continue {label(t, i)}</option>)}
@@ -326,7 +346,7 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
         </div>
         {files && (
           <div className="row nowrap">
-            <select value={scope} onChange={(e) => setScope(e.target.value as FileScope)} title="Files sent with the request (their content when it fits)" data-testid="dev-scope">
+            <select value={intent?.noFiles ? "none" : scope} onChange={(e) => { endNoFiles(); setScope(e.target.value as FileScope); }} title="Files sent with the request (their content when it fits)" data-testid="dev-scope">
               <option value="none">No files</option>
               <option value="current">Current file{files.active ? `: ${files.active.path.split("/").pop()}` : " (none)"}</option>
               <option value="open">Open files ({files.open.length})</option>

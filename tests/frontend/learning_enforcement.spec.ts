@@ -355,6 +355,65 @@ test("agent learning: hand the draft to PR Development as a new workspace task; 
     await expect(page.getByTestId("dev-scope")).toHaveValue("none"); // no editor files
     await expect(page.getByTestId("dev-send")).toBeEnabled(); // yours to send: no turn started
     expect(await conversation()).toBe(1);
+    // the new-task, no-files choice stays with the text: folding the panel, reopening the workspace, a reload
+    const stillHandedOff = async () => {
+      await expect(composer).toHaveValue(task, { timeout: 15000 });
+      await expect(page.getByTestId("dev-target")).toHaveValue("__new__");
+      await expect(page.getByTestId("dev-scope")).toHaveValue("none");
+      await expect(page.getByTestId("dev-kind")).toHaveValue("implement");
+    };
+    await page.getByTestId("dev-view").getByRole("button", { name: "Agent", exact: true }).click();
+    await page.getByTestId("dev-agent-strip").click();
+    await stillHandedOff();
+    await page.evaluate((d) => window.dispatchEvent(new CustomEvent("waw:open-dev", { detail: { id: d } })), dev.id); // reopened, no new task
+    await stillHandedOff();
+    await page.reload();
+    await expect(page.getByTestId("dev-view")).toBeVisible({ timeout: 15000 });
+    await stillHandedOff();
+    // pictures alone are unsent content: cancel keeps them, dropping them clears them, keeping them keeps them
+    const paste = (name: string) => composer.evaluate((el, n) => {
+      const b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+      const dt = new DataTransfer();
+      dt.items.add(new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], n, { type: "image/png" }));
+      el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+    }, name);
+    const pictures = page.locator(".dev-composer").getByTestId("composer-picture");
+    await composer.fill("");
+    await paste("one.png");
+    await expect(pictures).toHaveCount(1);
+    await handOff();
+    await expect(page.getByTestId("confirm-dialog")).toContainText("1 picture(s) you have not sent");
+    await page.getByTestId("confirm-cancel").click();
+    await expect(pictures).toHaveCount(1);
+    await expect(composer).toHaveValue("");
+    await handOff();
+    await page.getByTestId("confirm-keep").click();
+    await expect(composer).toHaveValue(task);
+    await expect(pictures).toHaveCount(1);
+    await composer.fill("");
+    await handOff();
+    await page.getByTestId("confirm-replace").click();
+    await expect(composer).toHaveValue(task);
+    await expect(pictures).toHaveCount(0);
+    // text and pictures: add below and keep them, add below and drop them, or replace it all
+    await composer.fill(`Note with a picture ${id}`);
+    await paste("two.png");
+    await handOff();
+    await expect(page.getByTestId("confirm-dialog")).toContainText("text and 1 picture(s)");
+    await page.getByTestId("confirm-append").click();
+    await expect(composer).toHaveValue(`Note with a picture ${id}\n\n${task}`);
+    await expect(pictures).toHaveCount(1);
+    await composer.fill(`Note again ${id}`);
+    await handOff();
+    await page.getByTestId("confirm-append-text").click();
+    await expect(composer).toHaveValue(`Note again ${id}\n\n${task}`);
+    await expect(pictures).toHaveCount(0);
+    await composer.fill(`Last note ${id}`);
+    await paste("three.png");
+    await handOff();
+    await page.getByTestId("confirm-replace").click();
+    await expect(composer).toHaveValue(task);
+    await expect(pictures).toHaveCount(0);
     // text of your own, not sent, to continue the latest task with the open files; the agent panel folded
     await composer.fill(`My own note ${id}`);
     await page.getByTestId("dev-target").selectOption("__last__");
