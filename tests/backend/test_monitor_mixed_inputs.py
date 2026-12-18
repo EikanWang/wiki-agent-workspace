@@ -150,7 +150,7 @@ async def test_large_documents_go_as_files(running_app, settings, fake_env, work
     prompt = (fake_env / "opencode_last_prompt").read_text()
     assert "1" * 60_000 not in prompt and len(prompt.encode()) < 10_000
     files = (fake_env / "opencode_last_files").read_text().split()
-    assert sorted(Path(f).name for f in files) == ["01-part1.txt", "02-s.png", "03-part2.txt"]
+    assert [Path(f).name for f in files] == ["01-part1.txt", "02-s.png", "03-part2.txt"]  # --file in item order
     by = {Path(f).name: f for f in files}
     assert Path(by["03-part2.txt"]).read_text() == "2" * 60_000
     assert prompt.index(by["01-part1.txt"]) < prompt.index(by["02-s.png"]) < prompt.index(by["03-part2.txt"])
@@ -239,39 +239,96 @@ async def test_remote_session_gets_inputs_over_ssh(running_app, settings, fake_e
     assert "me@box" in (fake_env / "ssh_calls.log").read_text()
 
 
+class FakeMachine:
+    def __init__(self, root: Path):
+        self.root = root
+
+    async def expand(self, p):
+        return str(self.root) + p[1:]
+
+    async def run(self, args, timeout=60, stdin=None, **_):
+        r = subprocess.run(args, input=stdin, capture_output=True)
+        return r.returncode, r.stdout.decode(), r.stderr.decode()
+
+
 async def test_remote_session_files_go_to_the_machine(monkeypatch, tmp_path):
     from backend.app import monitor, monitor_items
 
-    class T:
-        async def expand(self, p):
-            return str(tmp_path) + p[1:]
-
-        async def run(self, args, timeout=60, stdin=None, **_):
-            r = subprocess.run(args, input=stdin, capture_output=True)
-            return r.returncode, r.stdout.decode(), r.stderr.decode()
-
-    monkeypatch.setattr(monitor.remote, "target", lambda ctx, machine: T())
+    monkeypatch.setattr(monitor.remote, "target", lambda ctx, machine: FakeMachine(tmp_path))
     raw = png()
+    # 42 KB of quotes and letters: twice its size after the two layers of shell quoting of a remote command
+    quoted = "'abc'" * (42 * 1024 // 5)
+    assert monitor_items.remote_size(quoted) > 128 * 1024
     items = monitor_items.parse([
-        {"name": "n.md", "mediaType": "text/markdown", "text": "z" * 30_000},
+        {"name": "n.md", "mediaType": "text/markdown", "text": quoted},
         {"name": "p.png", "mediaType": "image/png", "data_url": url_of(raw)},
-        {"name": "m.md", "mediaType": "text/markdown", "text": "y" * 30_000}])
-    # 60 KB of documents: inline for a local session, as files on the machine for a remote one (smaller budget)
+        {"name": "m.md", "mediaType": "text/markdown", "text": "y" * 100}])
+    # inline for a local session (one argv entry, not quoted), as files on the machine for a remote one
     assert monitor_items.fits_inline("t", items, "opencode", remote=False)
+    assert not monitor_items.fits_inline("t", items, "opencode", remote=True)
     msg, files = await monitor._message_files(None, "opencode", "box", "t", items, [])
     assert files["listed"] and [Path(p).name for p in files["images"]] == ["02-p.png"]
-    assert [Path(p).name for p in files["files"]] == ["01-n.md", "03-m.md"]
-    assert all(str(tmp_path / ".cache/wiki-agent-workspace/attachments") in p for p in files["images"] + files["files"])
-    assert Path(files["images"][0]).read_bytes() == raw and Path(files["files"][1]).read_text() == "y" * 30_000
-    assert "z" * 30_000 not in msg and msg.index("01-n.md") < msg.index("02-p.png") < msg.index("03-m.md")
+    assert [Path(p).name for p in files["files"]] == ["01-n.md", "02-p.png", "03-m.md"]  # in item order
+    assert all(str(tmp_path / ".cache/wiki-agent-workspace/attachments") in p for p in files["files"])
+    assert Path(files["files"][1]).read_bytes() == raw and Path(files["files"][0]).read_text() == quoted
+    assert quoted not in msg and msg.index("01-n.md") < msg.index("02-p.png") < msg.index("03-m.md")
+    assert monitor_items.remote_size(msg) < monitor_items.INLINE_BYTES_REMOTE
     argv, stdin = monitor._send_argv(None, "opencode", "ses_x", msg, "/w", "1.18.3", "opencode", **files)
-    assert [a for a in argv if a.startswith("--file=")] == [f"--file={p}" for p in files["images"] + files["files"]]
+    assert [a for a in argv if a.startswith("--file=")] == [f"--file={p}" for p in files["files"]]
     assert argv[-2:] == ["--", msg] and stdin is None
+    # the same documents without quotes stay inline there (their quoted size is what counts)
+    plain = monitor_items.parse([{"name": "n.md", "mediaType": "text/markdown", "text": "z" * 60_000}])
+    assert monitor_items.fits_inline("t", plain, "opencode", remote=True)
     # Codex there: documents inline (stdin), only the picture copied
     msg, files = await monitor._message_files(None, "codex", "box", "", items, [])
-    assert files["files"] == [] and "z" * 30_000 in msg and msg.startswith("(no text")
+    assert [Path(p).name for p in files["files"]] == ["02-p.png"] and quoted in msg and msg.startswith("(no text")
     argv, stdin = monitor._send_argv(None, "codex", "cx", msg, "/w", None, "codex", **files)
     assert stdin == msg.encode() and [a for a in argv if a.startswith("--image=")] == [f"--image={files['images'][0]}"]
+
+
+async def test_remote_message_too_long_even_with_files_is_refused(monkeypatch, tmp_path):
+    from backend.app import monitor, monitor_items
+    from backend.app.errors import ApiError
+
+    monkeypatch.setattr(monitor.remote, "target", lambda ctx, machine: FakeMachine(tmp_path))
+    items = monitor_items.parse([{"name": "n.md", "mediaType": "text/markdown", "text": "'" * 30_000}])
+    with pytest.raises(ApiError) as exc:
+        await monitor._message_files(None, "claude", "box", "'" * 30_000, items, [])
+    assert exc.value.code == "MESSAGE_TOO_LONG"
+    assert not (tmp_path / ".cache").exists()  # nothing written
+
+
+async def test_remote_send_runs_within_the_argument_limit(running_app, settings, fake_env, tmp_path, monkeypatch):
+    """Over the fake ssh: a document that would be too long once quoted goes as a file and the turn runs."""
+    from backend.app import monitor_remote
+    from backend.app.config import DevHost, DevSettings
+    from backend.app.development import targets
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    targets._HOMES.clear()
+    monitor_remote.forget()
+    settings.development = DevSettings(ssh=str(FAKES / "fake-ssh"), worktrees_dir=tmp_path / "worktrees", hosts=[
+        DevHost(name="box", ssh="me@box", work_dir=str(tmp_path / "remote"), opencode=str(FAKES / "fake-opencode"))])
+    h = await running_app(settings)
+    proj = tmp_path / "rproj"
+    proj.mkdir()
+    sid = opencode_session(proj, fake_env)
+    quoted = "'abc'" * (42 * 1024 // 5)
+    (fake_env / "opencode_last_files").unlink(missing_ok=True)
+    r = await h.api.post(f"/api/v1/monitor/session/opencode/{sid}/send", params={"machine": "box"}, json={"text": "q", "items": [
+        {"name": "q.txt", "mediaType": "text/plain", "text": quoted}, {"name": "p.png", "mediaType": "image/png", "data_url": url_of(png())}]})
+    assert r.status_code == 202, r.text
+    for _ in range(200):
+        d = (await h.api.get(f"/api/v1/monitor/session/opencode/{sid}", params={"machine": "box"})).json()
+        if d["send"] and d["send"]["state"] != "running":
+            break
+        await asyncio.sleep(0.05)
+    assert d["send"]["state"] == "done", d
+    files = (fake_env / "opencode_last_files").read_text().split()
+    assert [Path(f).name for f in files] == ["01-q.txt", "02-p.png"] and Path(files[0]).read_text() == quoted
+    assert quoted not in (fake_env / "opencode_last_prompt").read_text()
 
 
 def test_compose_markers_and_names():

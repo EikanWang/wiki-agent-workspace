@@ -859,6 +859,8 @@ function QuickReply({ item, ctx, onClose, onOpen }: { item: MonItem; ctx: TileCt
   const [text, setText] = useKept(ctx.kept, `reply:${keyOf(item)}`, "");
   const [items, setItems] = useKeptItems(ctx.kept, `replyItems:${keyOf(item)}`);
   const [reading, setReading] = useState(false);
+  const readingRef = useRef(false);
+  readingRef.current = reading;
   const [lost, setLost] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -867,12 +869,14 @@ function QuickReply({ item, ctx, onClose, onOpen }: { item: MonItem; ctx: TileCt
   const cmd = /^\/(\w+)/.exec(text.trim());
   const isCommand = !!cmd && commandsFor(item.provider).some((c) => c.name === cmd[1].toLowerCase() || (cmd[1].toLowerCase() === "variant" && c.name === "effort"));
   const toConversation = async () => {
+    if (reading) return; // (files being read or an input being written would be left behind)
     const key = `text:${keyOf(item)}`, itemsKey = `items:${keyOf(item)}`;
     const draft = ctx.kept.get(key);
     const draftItems = (ctx.kept.get(itemsKey) as MixedItem[] | undefined) ?? [];
     if (((draft && draft !== text) || draftItems.length) && !await confirmAction({ title: "Replace conversation draft?",
       message: `This conversation already has an unsent message${draftItems.length ? ` (with ${draftItems.length} input${draftItems.length === 1 ? "" : "s"})` : ""}. Replace it with the command from Quick Reply${items.length ? " and its inputs" : ""}?`,
       confirmLabel: "Replace draft" })) return;
+    if (readingRef.current) return; // (an input was started meanwhile)
     ctx.kept.set(key, text);
     if (items.length) ctx.kept.set(itemsKey, items); else ctx.kept.delete(itemsKey);
     setText("");
@@ -907,7 +911,9 @@ function QuickReply({ item, ctx, onClose, onOpen }: { item: MonItem; ctx: TileCt
         onCancelled={(names) => setLost(`Not added (closed while being read or written): ${names.join(", ")}`)} />
       {lost && <div className="warn small" role="status" data-testid="mon-reply-inputs-lost">{lost}</div>}
       {isCommand && <div className="warn small" role="status" data-testid="mon-reply-command">/{cmd![1]} is a command of the conversation's composer (not sent to the agent).{" "}
-        <button className="link-btn small" onClick={toConversation} data-testid="mon-reply-to-conversation">Use it in the conversation</button></div>}
+        <button className="link-btn small" onClick={toConversation} disabled={reading} data-testid="mon-reply-to-conversation"
+          title={reading ? "Wait until the inputs are read, or add or cancel the input being written" : undefined}>Use it in the conversation</button>
+        {reading && <span className="muted" data-testid="mon-reply-to-conversation-wait"> (finish the inputs first)</span>}</div>}
       <div className="row">
         {busy && <span className="muted small">It is still answering your last message.</span>}
         <span className="spacer" />

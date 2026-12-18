@@ -1115,8 +1115,9 @@ def _send_argv(ctx: AppContext, provider: str, sid: str, text: str, cwd: str, ve
                exe: str | None = None, *, model: str | None = None, variant: str | None = None, agent: str | None = None,
                current_model: str | None = None, images: list[str] | None = None, files: list[str] | None = None,
                listed: bool = False) -> tuple[list[str], bytes | None]:
-    """`images`: picture files to attach; `files`: document files to attach (OpenCode; the others read the paths the
-    message names); `listed`: the message itself already names every picture's path (mixed inputs)."""
+    """`images`: picture files to attach; `files`: every file of a message with mixed inputs, pictures and documents
+    in item order (OpenCode attaches them all, in that order, instead of `images`; the others read the documents'
+    paths the message names); `listed`: the message itself already names every picture's path (mixed inputs)."""
     images = images or []
     files = files or []
     exe = exe or _bin(ctx, provider)
@@ -1139,7 +1140,7 @@ def _send_argv(ctx: AppContext, provider: str, sid: str, text: str, cwd: str, ve
             opts += ["--variant", variant] if variant else []
         opts += ["--agent", agent] if agent else []
         # --file swallows the following arguments: right before "--" (which ends them)
-        opts += [f"--file={p}" for p in [*images, *files]]
+        opts += [f"--file={p}" for p in (files or images)]
         return [exe, "run", "--session", sid, *here, *opts, "--format", "json", "--", text], None
     if agent:
         raise bad_request(f"{provider} has no agents to choose (/agent is for OpenCode)", "UNSUPPORTED_CONTROL")
@@ -1248,13 +1249,14 @@ async def _message_files(ctx: AppContext, provider: str, machine: str | None, te
         images = await _remote_images(ctx, machine, pictures) if machine else _local_images(ctx, pictures)
         return text, {"images": images}
     inline = mitems.fits_inline(text, items, provider, bool(machine))
+    if not inline and not mitems.fits(text, items, provider, bool(machine)):  # (before anything is written)
+        raise bad_request("the message is too long to be sent with its inputs: shorten its text", "MESSAGE_TOO_LONG")
     files = mitems.files_of(items, inline)
     written = await _remote_files(ctx, machine, files) if machine else _local_files(ctx, files)
     paths = {name: p for (name, _), p in zip(files, written)}
-    names = [mitems.file_name(n, it) for n, it in enumerate(items, 1)]
-    images = [paths[f] for f, it in zip(names, items) if "data" in it]
-    docs = [paths[f] for f, it in zip(names, items) if "data" not in it and f in paths]
-    return mitems.compose(text, items, paths), {"images": images, "files": docs, "listed": True}
+    images = [paths[mitems.file_name(n, it)] for n, it in enumerate(items, 1) if "data" in it]
+    # (`files_of` lists them in item order)
+    return mitems.compose(text, items, paths), {"images": images, "files": written, "listed": True}
 
 
 @router.post("/monitor/session/{provider}/{sid}/send", status_code=202)

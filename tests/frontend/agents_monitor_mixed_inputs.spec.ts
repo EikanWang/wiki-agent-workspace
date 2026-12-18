@@ -191,3 +191,32 @@ test("the inputs are part of the draft: kept on close, on a refused send and by 
   await expect(box).toHaveCount(0);
   expect(errs).toEqual([]);
 });
+
+test("Quick Reply hands a command to the conversation only once the input being written is added or cancelled", async ({ page }) => {
+  const { errs, card, stage } = await session(page, "monmix3");
+  await card.hover();
+  await card.getByTestId("mon-reply").click();
+  const box = card.getByTestId("mon-reply-box");
+  await write(box, "Text", "done.txt", "finished");
+  // a document being written (not added yet) and a command
+  await box.getByTestId("mixed-write").click();
+  const entry = box.getByTestId("mixed-entry");
+  await entry.getByTestId("mixed-entry-name").fill("half.txt");
+  await entry.getByTestId("mixed-entry-text").fill("still writing");
+  await box.getByTestId("mon-reply-input").fill("/model");
+  const hand = box.getByTestId("mon-reply-to-conversation");
+  await expect(hand).toBeDisabled();
+  await expect(box.getByTestId("mon-reply-to-conversation-wait")).toBeVisible();
+  await hand.click({ force: true }); // (nothing happens: the conversation does not open, nothing is lost)
+  await expect(stage).toHaveCount(0);
+  await expect(entry.getByTestId("mixed-entry-text")).toHaveValue("still writing");
+  // added: the command goes with both inputs
+  await entry.getByTestId("mixed-entry-save").click();
+  await expect(hand).toBeEnabled();
+  await hand.click();
+  await expect(stage).toBeVisible();
+  await expect(stage.getByTestId("mon-input")).toHaveValue("/model");
+  await expectOrder(stage, ["done.txt", "half.txt"]);
+  await expect(stage.locator('[data-testid="mixed-item"][data-name="half.txt"]').getByTestId("mixed-item-text")).toContainText("still writing");
+  expect(errs).toEqual([]);
+});

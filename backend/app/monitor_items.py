@@ -8,7 +8,8 @@ written. The session's CLI then gets one message that lists every input in its p
 - a picture is written to a file (on the session's machine for a remote session) and attached to the turn the way
   the provider takes pictures (OpenCode `--file`, Codex `--image`, Claude Code reads the path the message names);
 - a document is given in full in the message between markers its text does not hold, when the whole message stays
-  small enough to be one command-line argument (`INLINE_BYTES`; Codex reads the message on stdin, so always). A
+  small enough to be one command-line argument (`INLINE_BYTES`; for a remote session, as it is after the two layers
+  of shell quoting that carry it over ssh, `INLINE_BYTES_REMOTE`; Codex reads the message on stdin, so always). A
   larger message gives every document as a file instead (OpenCode `--file`, the others read the path it names).
 
 The text of the message may be empty when it has inputs: it then says so.
@@ -18,11 +19,19 @@ from __future__ import annotations
 
 import hashlib
 import re
+import shlex
 from typing import Any
 
-# the message as one argv entry (Linux limits one to 128 KiB; a remote one also goes through ssh and a shell)
+# the message as one argv entry (Linux limits one to 128 KiB). A remote session's command is one argv entry of ssh
+# and of the remote shell: the message quoted twice (development.targets.SshTarget.spawn_argv quotes the argv into a
+# script, then the script), with room left for the rest of that command
 INLINE_BYTES = 96 * 1024
-INLINE_BYTES_REMOTE = 48 * 1024
+INLINE_BYTES_REMOTE = 96 * 1024
+
+
+def remote_size(message: str) -> int:
+    """The bytes `message` takes in a remote session's command line (quoted as an argument, then within the script)."""
+    return len(shlex.quote(shlex.quote(message)).encode("utf-8"))
 NO_TEXT = "(no text: see the inputs below)"
 EXT = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
 
@@ -93,11 +102,21 @@ def compose(text: str, items: list[dict[str, Any]], paths: dict[str, str] | None
     return "\n".join(parts)
 
 
+def _fits(text: str, items: list[dict[str, Any]], provider: str, remote: bool, inline: bool) -> bool:
+    if provider == "codex":
+        return True
+    # the files' paths are not known yet: give each a generous one
+    probe = compose(text, items, {f: "/" + "x" * 200 for f, _ in files_of(items, inline)} if items else None)
+    if remote:
+        return remote_size(probe) <= INLINE_BYTES_REMOTE
+    return len(probe.encode("utf-8")) <= INLINE_BYTES
+
+
 def fits_inline(text: str, items: list[dict[str, Any]], provider: str, remote: bool) -> bool:
     """Whether the documents can be given in the message itself (Codex: always, it reads the message on stdin)."""
-    if provider == "codex" or not any("data" not in it for it in items):
-        return True
-    limit = INLINE_BYTES_REMOTE if remote else INLINE_BYTES
-    # the pictures' paths are not known yet: give each a generous one
-    probe = compose(text, items, {file_name(n, it): "/" + "x" * 200 for n, it in enumerate(items, 1) if "data" in it})
-    return len(probe.encode("utf-8")) <= limit
+    return not any("data" not in it for it in items) or _fits(text, items, provider, remote, True)
+
+
+def fits(text: str, items: list[dict[str, Any]], provider: str, remote: bool) -> bool:
+    """Whether the message, its documents given as files, is small enough to be sent at all."""
+    return _fits(text, items, provider, remote, False)
