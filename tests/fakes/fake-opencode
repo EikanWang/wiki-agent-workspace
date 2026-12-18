@@ -259,6 +259,20 @@ def main(argv):
         emit({"type": "text", "sessionID": session, "part": {"id": "prt_1", "type": "text", "text": text}})
         emit({"type": "step_finish", "sessionID": session, "part": {"type": "step-finish", "reason": "stop"}})
         return 0
+    if prompt.startswith("WAW-LESSON-ENFORCEMENT"):
+        # review learning: an enforcement draft for a lesson; [[no-examples]] in the lesson: an answer without examples
+        with (STATE / "enforcement_prompts.log").open("a") as fh:
+            fh.write(prompt + "\n\0\n")
+        time.sleep(float(os.environ.get("FAKE_ENFORCEMENT_DELAY", "0")))
+        bad = "[[no-examples]]" in prompt
+        text = json.dumps({"tooling": "flake8 via .pre-commit-config.yaml" if ".pre-commit-config.yaml" in prompt else "none found",
+                           "files": [{"path": "tools/lint/no_print.py", "language": "python", "code": "def check(src):\n    return 'print(' in src\n"}],
+                           "positive": [] if bad else ["print('debug')"], "negative": [] if bad else ["log.info('debug')"],
+                           "validation": ["python -m pytest tools/lint"], "handoff": "Adds a no-print lint rule as a warning."})
+        emit({"type": "step_start", "sessionID": session, "part": {"type": "step-start"}})
+        emit({"type": "text", "sessionID": session, "part": {"id": "prt_1", "type": "text", "text": text}})
+        emit({"type": "step_finish", "sessionID": session, "part": {"type": "step-finish", "reason": "stop"}})
+        return 0
     if prompt.startswith("WAW-REVIEW-LEARNING") or prompt.startswith("WAW-REVIEW-TEACH"):
         # review learning: a lesson about guard questions when one was discarded, else about tests; existing active
         # lessons are confirmed by the cases. Teaching: the lesson repeats the comment.
@@ -280,7 +294,7 @@ def main(argv):
                                 "why": "discarded guard questions", "cases": cases})
             if "commented:" in prompt.split("CASES:", 1)[1]:
                 changes.append({"op": "add", "scope": "all", "paths": [], "text": "Point out missing tests for new code paths.",
-                                "why": "missed points", "cases": cases})
+                                "kind": "test", "why": "missed points", "cases": cases})
             text = "```json\n" + json.dumps({"changes": changes}) + "\n```"
         emit({"type": "step_start", "sessionID": session, "part": {"type": "step-start"}})
         emit({"type": "text", "sessionID": session, "part": {"id": "prt_1", "type": "text", "text": text}})

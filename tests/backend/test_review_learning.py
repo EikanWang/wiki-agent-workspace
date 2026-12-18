@@ -79,7 +79,7 @@ async def test_feedback_becomes_lessons_that_reach_the_next_review(running_app, 
     assert (st["suggested"], st["edited"], st["discarded"], st["missed"]) == (2, 1, 1, 1)
     by = {x["text"]: x for x in o["lessons"]}
     guard, tests = by["Skip questions about guards; the user discards them."], by["Point out missing tests for new code paths."]
-    assert (guard["status"], guard["scope"], guard["evidence"]) == ("proposed", "pytorch/pytorch", 3)
+    assert (guard["status"], guard["scope"], guard["evidence_cases"]) == ("proposed", "pytorch/pytorch", 3)
     assert tests["scope"] == "*" and o["proposed"] == 2
     assert (await api.get("/api/v1/review-learning/summary")).json() == {"proposed": 2, "flagged": 0, "running": False}
     with open(fake_env / "learning_prompts.log") as fh:
@@ -150,7 +150,7 @@ async def test_other_reviewers_deletes_teaching_and_revisions(running_app, works
     assert d["text"] == "Learned: Check the dtype of the output."
     t = (await api.post("/api/v1/review-learning/teach", json={"repo": "pytorch/pytorch", "scope": "repo", "text": d["text"], "number": 7,
                                                                   "path": "aten/gemm.cpp", "body": "Check the dtype of the output.", "paths": ["aten/*"]})).json()
-    assert (t["status"], t["source"], t["scope"], t["paths"], t["evidence"]) == ("active", "taught", "pytorch/pytorch", ["aten/*"], 1)
+    assert (t["status"], t["source"], t["scope"], t["paths"], t["evidence_cases"]) == ("active", "taught", "pytorch/pytorch", ["aten/*"], 1)
     assert not rl.pending_cases(h.ctx)  # a taught case is not distilled again
     # path globs: only for PRs touching matching files
     assert [x.id for x in rl.select_lessons(h.ctx, "pytorch/pytorch", ["aten/gemm.cpp"])] == [t["id"]]
@@ -166,7 +166,7 @@ async def test_other_reviewers_deletes_teaching_and_revisions(running_app, works
         {"op": "contradict", "id": t["id"], "why": "the user discarded dtype comments", "cases": [cid]},
         {"op": "add", "text": tests["text"], "cases": [cid]},  # the same as an existing (proposed) lesson: more evidence, not again
         {"op": "add", "text": "  "}, {"op": "nonsense"}], [cid])
-    assert got == {"added": 0, "revised": 1, "confirmed": 1, "contradicted": 1}
+    assert got == {"added": 0, "revised": 1, "confirmed": 1, "contradicted": 1, "classified": 0}
     o = (await api.get("/api/v1/review-learning")).json()
     rev = next(x for x in o["lessons"] if x["replaces"] == t["id"])
     assert rev["status"] == "proposed" and rev["replaces_text"] == t["text"] and o["flagged"] == 1

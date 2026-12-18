@@ -14,16 +14,27 @@ The loop:
 4. **Inject**: an agent review's prompt gets the active lessons of the repository (and of every repository) whose
    path globs match the PR, a few real examples from the repository, and the agent's track record there (applied /
    discarded per severity), with an instruction to check each comment against them before suggesting it.
+5. **Enforce**: the distiller suggests how each lesson could be enforced — a deterministic `lint` rule, a behavioural
+   `test`, a structural `ci` check, or `prompt` (contextual: it stays in the review prompt). You approve or change the
+   kind. For an active lint / test / ci lesson you can ask for a draft (a read-only model turn that sees the names and
+   excerpts of the connected checkout's tooling files): the proposed rule, test or check, examples it must and must
+   not flag, how to validate it and a warning-first PR handoff. The app never runs the draft or opens the PR. You
+   record what you verified outside: `warning` (landed non-blocking, with evidence), then `blocking` (no false
+   positives); a blocking lesson is enforced by its check and leaves the review prompt. Every step names the lesson's
+   `revision`, so a step taken on a stale view is refused.
 """
 
 from __future__ import annotations
 
 import asyncio
 import fnmatch
+import hashlib
 import json
 import logging
 import re
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, Depends
@@ -45,6 +56,11 @@ REASONS = {"wrong": "Wrong", "nitpick": "Nitpick", "minor": "Not important", "di
            "scope": "Out of scope", "other": "Other"}
 SEVERITIES = ("blocker", "major", "minor", "nit")
 STATUSES = ("proposed", "active", "off", "rejected")
+KINDS = ("prompt", "lint", "test", "ci")
+ENFORCEMENTS = ("prompt", "candidate", "generated", "warning", "blocking")
+ENFORCED = ("warning", "blocking")  # verified outside: the lesson is frozen until you reset it
+ACTIONS = ("generate", "warning", "blocking", "reset", "feedback")
+KIND_LABELS = {"lint": "lint rule", "test": "behavioural test", "ci": "CI check"}
 DEFAULT_SETTINGS: dict[str, Any] = {
     "enabled": True,  # lessons, examples and the track record go into agent reviews
     "auto": True,  # distil after each published review
@@ -275,7 +291,9 @@ def select_lessons(ctx: AppContext, repo: str, paths: list[str]) -> list[Any]:
     st = load_settings(ctx)
     full = repo.lower()
     with ctx.db.read() as s:
-        rows = s.query(ReviewLesson).filter(ReviewLesson.status == "active", ReviewLesson.scope.in_([full, "*"])).all()
+        # a verified blocking check enforces the lesson: the reviewer need not repeat it
+        rows = s.query(ReviewLesson).filter(ReviewLesson.status == "active", ReviewLesson.scope.in_([full, "*"]),
+                                            ReviewLesson.enforcement != "blocking").all()
     rows = [r for r in rows if _applies(r, paths)]
     # this repository's first, then those cases confirmed most, then the newest
     rows.sort(key=lambda r: (r.scope != full, -(r.confirmed_count or 0), -(_aware(r.updated_at) or _now()).timestamp()))
@@ -407,12 +425,31 @@ def _case_dict(c: Any) -> dict[str, Any]:
             "distilled": bool(c.distilled), "created_at": _iso(c.created_at)}
 
 
+def lesson_revision(r: Any) -> str:
+    """A token of what you see of a lesson (not its counters): an edit or an enforcement step that names an older
+    one is refused, so nothing is decided on a stale view."""
+    parts = [r.id, r.scope, r.paths, r.text, r.status, r.replaces, r.flagged, r.kind or "prompt", r.kind_suggested,
+             r.enforcement or "prompt", r.draft or "", r.enforcement_evidence or "", r.false_positives or 0]
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:16]
+
+
 def lesson_dict(r: Any, replaced: str | None = None) -> dict[str, Any]:
     ev = _paths(r.evidence)
     return {"id": r.id, "scope": r.scope, "paths": _paths(r.paths), "text": r.text, "status": r.status, "source": r.source,
-            "rationale": r.rationale or "", "evidence": len(ev), "replaces": r.replaces, "replaces_text": replaced,
+            "rationale": r.rationale or "", "evidence_cases": len(ev), "replaces": r.replaces, "replaces_text": replaced,
             "used": r.used_count or 0, "confirmed": r.confirmed_count or 0, "contradicted": r.contradicted_count or 0,
-            "flagged": r.flagged, "created_at": _iso(r.created_at), "updated_at": _iso(r.updated_at)}
+            "flagged": r.flagged, "kind": r.kind or "prompt", "suggested_kind": r.kind_suggested, "kind_reviewed": bool(r.kind_reviewed),
+            "enforcement": r.enforcement or "prompt", "draft": r.draft or "", "evidence": r.enforcement_evidence or "",
+            "false_positives": r.false_positives or 0, "revision": lesson_revision(r),
+            "created_at": _iso(r.created_at), "updated_at": _iso(r.updated_at)}
+
+
+def _base_enforcement(kind: str) -> str:
+    return "prompt" if kind == "prompt" else "candidate"
+
+
+def _kind(v: Any, default: str = "prompt") -> str:
+    return v if isinstance(v, str) and v in KINDS else default
 
 
 def distill_prompt(repo: str, cases: list[dict[str, Any]], lessons: list[dict[str, Any]]) -> str:
@@ -437,7 +474,9 @@ def distill_prompt(repo: str, cases: list[dict[str, Any]], lessons: list[dict[st
     def lesson_line(lsn: dict[str, Any]) -> str:
         scope = "this repository" if lsn["scope"] != "*" else "every repository"
         paths = f" files {', '.join(lsn['paths'])}" if lsn["paths"] else ""
-        return f"[{lsn['id']}] ({lsn['status']}; {scope}{paths}) {lsn['text']}"
+        kind = f"; kind {lsn['kind']}" + ("" if lsn["kind_reviewed"] else " (not reviewed by the user)")
+        enf = {"warning": "; enforced by a warning check", "blocking": "; enforced by a blocking check"}.get(lsn["enforcement"], "")
+        return f"[{lsn['id']}] ({lsn['status']}; {scope}{paths}{kind}{enf}) {lsn['text']}"
 
     active = [x for x in lessons if x["status"] in ("active", "proposed", "off")]
     rejected = [x for x in lessons if x["status"] == "rejected"]
@@ -451,15 +490,23 @@ def distill_prompt(repo: str, cases: list[dict[str, Any]], lessons: list[dict[st
         "Generalize only from what the cases support; one case is enough for a lesson only when it is clear-cut "
         "(an explicit reason, a precise edit). Prefer revising or confirming an existing lesson over adding a near "
         "duplicate. Never propose again what was rejected. Judge only from the information here; do not run tools.",
+        "Classify each lesson you add or revise by how it could be enforced: \"lint\" — deterministic, decidable from "
+        "the source text alone by a static rule (a pattern, a forbidden call, a naming or formatting rule); \"test\" — "
+        "behavioural, needs the code to run (an output, an error, a dtype, a performance bound); \"ci\" — structural, "
+        "about the repository or the change as a whole (required files, layout, dependencies, generated files kept in "
+        "sync, PR metadata); \"prompt\" — contextual, needs judgement a check cannot make (design, naming quality, "
+        "how strongly to comment). When unsure, \"prompt\". The user approves every classification.",
         "EXISTING LESSONS:\n" + ("\n".join(lesson_line(x) for x in active) or "(none)"),
         "REJECTED by the user (do not propose these or the same idea again):\n" + ("\n".join(f"- {x['text']}" for x in rejected) or "(none)"),
         "CASES:\n" + "\n".join(case_line(c) for c in cases),
         'Reply with ONLY a JSON object: {"changes": [ ... ]}, each change one of\n'
         '{"op": "add", "scope": "repo" | "all", "paths": [<optional file globs, e.g. "aten/src/ATen/native/xpu/*">], '
-        '"text": "<the lesson, one or two sentences, addressed to the reviewer>", "why": "<which cases show it>", "cases": ["<case id>", ...]}\n'
-        '{"op": "revise", "id": "<lesson id>", "text": "<the better lesson>", "why": "...", "cases": [...]}\n'
+        '"text": "<the lesson, one or two sentences, addressed to the reviewer>", "kind": "prompt" | "lint" | "test" | "ci", '
+        '"why": "<which cases show it>", "cases": ["<case id>", ...]}\n'
+        '{"op": "revise", "id": "<lesson id>", "text": "<the better lesson>", "kind": "...", "why": "...", "cases": [...]}\n'
         '{"op": "confirm", "id": "<lesson id>", "cases": [...]}\n'
         '{"op": "contradict", "id": "<lesson id>", "why": "<what the cases show instead>", "cases": [...]}\n'
+        '{"op": "classify", "id": "<lesson id whose kind is not reviewed by the user>", "kind": "...", "why": "..."}\n'
         'Use "scope": "all" only for habits that clearly do not depend on this repository. An empty list is a fine answer.',
     ])
 
@@ -501,7 +548,7 @@ def apply_changes(ctx: AppContext, repo: str, changes: Any, case_ids: list[str])
     from .db import new_id
     from .models import ReviewLesson
 
-    done = {"added": 0, "revised": 0, "confirmed": 0, "contradicted": 0}
+    done = {"added": 0, "revised": 0, "confirmed": 0, "contradicted": 0, "classified": 0}
     if not isinstance(changes, list):
         return done
     valid = set(case_ids)
@@ -526,17 +573,20 @@ def apply_changes(ctx: AppContext, repo: str, changes: Any, case_ids: list[str])
                         done["confirmed"] += 1
                     continue
                 paths = [str(p).strip()[:200] for p in (ch.get("paths") or []) if str(p).strip()][:10] if isinstance(ch.get("paths"), list) else []
+                kind = _kind(ch.get("kind"))
                 row = ReviewLesson(id=new_id(), scope="*" if ch.get("scope") == "all" else full, paths=json.dumps(paths), text=text,
                                    status="proposed", source="distilled", rationale=why, evidence=json.dumps(cases),
-                                   created_at=_now(), updated_at=_now())
+                                   kind=kind, enforcement=_base_enforcement(kind), created_at=_now(), updated_at=_now())
                 s.add(row)
                 lessons[row.id], by_text[_norm(text)] = row, row
                 done["added"] += 1
             elif op == "revise" and target is not None and text and target.status in ("active", "off"):
                 if _norm(text) in by_text:
                     continue
+                kind = _kind(ch.get("kind"), target.kind or "prompt")
                 row = ReviewLesson(id=new_id(), scope=target.scope, paths=target.paths, text=text, status="proposed", source="distilled",
-                                   rationale=why, evidence=json.dumps(cases), replaces=target.id, created_at=_now(), updated_at=_now())
+                                   rationale=why, evidence=json.dumps(cases), replaces=target.id, kind=kind,
+                                   enforcement=_base_enforcement(kind), created_at=_now(), updated_at=_now())
                 s.add(row)
                 by_text[_norm(text)] = row
                 done["revised"] += 1
@@ -549,6 +599,18 @@ def apply_changes(ctx: AppContext, repo: str, changes: Any, case_ids: list[str])
                 if target.status == "active":
                     target.flagged = why or "recent reviews disagree with it"
                 done["contradicted"] += 1
+            elif op == "classify" and target is not None and not target.kind_reviewed and target.status != "rejected":
+                # a suggestion only: you decide the kind (a proposed lesson carries it until you approve the lesson)
+                kind = ch.get("kind")
+                if kind not in KINDS or kind == (target.kind or "prompt"):
+                    continue
+                if target.status == "proposed":
+                    target.kind, target.enforcement, target.kind_suggested = kind, _base_enforcement(kind), None
+                elif target.enforcement not in ENFORCED:
+                    target.kind_suggested = kind
+                else:
+                    continue
+                done["classified"] += 1
     return done
 
 
@@ -561,7 +623,8 @@ async def distill(ctx: AppContext) -> dict[str, Any]:
         return load_state(ctx)
     async with _lock:
         _failed.clear()
-        run: dict[str, Any] = {"totals": {"cases": 0, "added": 0, "revised": 0, "confirmed": 0, "contradicted": 0}, "errors": {}}
+        run: dict[str, Any] = {"totals": {"cases": 0, "added": 0, "revised": 0, "confirmed": 0, "contradicted": 0, "classified": 0},
+                               "errors": {}}
         await _distill_once(ctx, run)
         while _again and pending_cases(ctx, exclude_failed=True):
             await _distill_once(ctx, run)
@@ -672,6 +735,7 @@ class LessonIn(BaseModel):
     scope: str = "*"
     text: str
     paths: list[str] = []
+    kind: str | None = None
 
 
 class LessonEditIn(BaseModel):
@@ -679,7 +743,16 @@ class LessonEditIn(BaseModel):
     scope: str | None = None
     paths: list[str] | None = None
     status: str | None = None
+    kind: str | None = None  # also accepts (or, with the current kind, dismisses) the distiller's suggestion
     clear_flag: bool = False
+    revision: str | None = None  # the lesson as you saw it: refused when it changed since
+
+
+class EnforcementIn(BaseModel):
+    action: str
+    revision: str
+    evidence: str | None = None
+    false_positives: int | None = None
 
 
 class TeachIn(BaseModel):
@@ -693,6 +766,7 @@ class TeachIn(BaseModel):
     line_text: str = ""
     body: str = ""  # the comment it was taught from
     author: str | None = None
+    kind: str | None = None
 
 
 class TeachDraftIn(BaseModel):
@@ -712,6 +786,33 @@ def _scope(v: str) -> str:
 
 def _clean_paths(ps: list[str]) -> list[str]:
     return [p.strip()[:200] for p in ps if p and p.strip()][:10]
+
+
+def _given_kind(v: str | None) -> str | None:
+    if v is None:
+        return None
+    if v not in KINDS:
+        raise ApiError(400, "INVALID_KIND", "kind must be prompt, lint, test or ci")
+    return v
+
+
+def _new_kind(r: Any, v: str | None) -> None:
+    """A lesson you create: the kind you chose (reviewed), else contextual until classified."""
+    kind = _given_kind(v)
+    r.kind, r.kind_reviewed, r.enforcement = kind or "prompt", kind is not None, _base_enforcement(kind or "prompt")
+    r.draft, r.enforcement_evidence, r.false_positives = "", "", 0
+
+
+def _check_revision(r: Any, revision: str | None) -> None:
+    if revision is not None and revision != lesson_revision(r):
+        raise ApiError(409, "STALE_REVISION", "the lesson changed since you looked at it: reload it and try again",
+                       {"revision": lesson_revision(r)})
+
+
+def _not_enforced(r: Any, what: str) -> None:
+    if (r.enforcement or "prompt") in ENFORCED:
+        raise ApiError(409, "LESSON_ENFORCED", f"a check you verified enforces this lesson ({r.enforcement}): reset its "
+                       f"enforcement before you {what}")
 
 
 def overview(ctx: AppContext) -> dict[str, Any]:
@@ -773,6 +874,7 @@ def add_lesson(body: LessonIn, auth: tuple[AppContext, str] = Depends(require_ow
     with auth[0].db.write() as s:
         r = ReviewLesson(id=new_id(), scope=_scope(body.scope), paths=json.dumps(_clean_paths(body.paths)), text=text[:1000], status="active",
                          source="manual", created_at=_now(), updated_at=_now())
+        _new_kind(r, body.kind)
         s.add(r)
         s.flush()
         return lesson_dict(r)
@@ -786,25 +888,49 @@ def edit_lesson(lesson_id: str, body: LessonEditIn, auth: tuple[AppContext, str]
         r = s.get(ReviewLesson, lesson_id)
         if r is None:
             raise ApiError(404, "LESSON_NOT_FOUND", "lesson not found")
+        _check_revision(r, body.revision)
+        text = scope = paths = None
         if body.text is not None:
             if not body.text.strip():
                 raise ApiError(400, "INVALID_LESSON", "a lesson needs text")
-            r.text = body.text.strip()[:1000]
+            text = body.text.strip()[:1000]
         if body.scope is not None:
-            r.scope = _scope(body.scope)
+            scope = _scope(body.scope)
         if body.paths is not None:
-            r.paths = json.dumps(_clean_paths(body.paths))
+            paths = json.dumps(_clean_paths(body.paths))
+        kind = _given_kind(body.kind)
+        if body.status is not None and body.status not in STATUSES:
+            raise ApiError(400, "INVALID_STATUS", "status must be proposed, active, off or rejected")
+        changes = {k for k, new, cur in (("text", text, r.text), ("scope", scope, r.scope), ("paths", paths, r.paths),
+                                         ("kind", kind, r.kind or "prompt"), ("status", body.status, r.status))
+                   if new is not None and new != cur}
+        if changes:
+            _not_enforced(r, f"change its {', '.join(sorted(changes))}")
+        if (changes & {"text", "scope", "paths", "kind"}) and r.enforcement == "generated":
+            r.draft = ""  # written for the lesson as it was
+            r.enforcement = _base_enforcement(kind or r.kind or "prompt")
+        if text is not None:
+            r.text = text
+        if scope is not None:
+            r.scope = scope
+        if paths is not None:
+            r.paths = paths
+        if kind is not None:  # your decision: the distiller's suggestion is settled
+            if kind != (r.kind or "prompt"):
+                r.kind, r.enforcement = kind, _base_enforcement(kind)
+            r.kind_suggested, r.kind_reviewed = None, True
         if body.clear_flag:
             r.flagged = None
         if body.status is not None:
-            if body.status not in STATUSES:
-                raise ApiError(400, "INVALID_STATUS", "status must be proposed, active, off or rejected")
-            if body.status == "active" and r.status == "proposed" and r.replaces:  # an accepted revision replaces its lesson
-                old = s.get(ReviewLesson, r.replaces)
-                if old is not None:
-                    old.status = "off"
-                    r.used_count, r.confirmed_count = old.used_count, old.confirmed_count
-                    r.evidence = json.dumps(_paths(old.evidence) + _paths(r.evidence))
+            if body.status == "active" and r.status == "proposed":
+                r.kind_reviewed = True  # approving a lesson approves its kind
+                if r.replaces:  # an accepted revision replaces its lesson
+                    old = s.get(ReviewLesson, r.replaces)
+                    if old is not None:
+                        _not_enforced(old, "replace the lesson it enforces")
+                        old.status = "off"
+                        r.used_count, r.confirmed_count = old.used_count, old.confirmed_count
+                        r.evidence = json.dumps(_paths(old.evidence) + _paths(r.evidence))
             r.status = body.status
             if body.status != "active":
                 r.flagged = None
@@ -821,6 +947,7 @@ def delete_lesson(lesson_id: str, auth: tuple[AppContext, str] = Depends(require
         r = s.get(ReviewLesson, lesson_id)
         if r is None:
             raise ApiError(404, "LESSON_NOT_FOUND", "lesson not found")
+        _not_enforced(r, "delete it")
         s.delete(r)
     return {"deleted": lesson_id}
 
@@ -856,6 +983,7 @@ def teach(body: TeachIn, auth: tuple[AppContext, str] = Depends(require_owner_mu
         s.add(c)
         r = ReviewLesson(id=new_id(), scope="*" if body.scope == "all" else repo, paths=json.dumps(_clean_paths(body.paths)), text=text[:1000],
                          status="active", source="taught", evidence=json.dumps([c.id]), created_at=_now(), updated_at=_now())
+        _new_kind(r, body.kind)
         s.add(r)
         s.flush()
         return lesson_dict(r)
@@ -879,3 +1007,236 @@ async def teach_draft(body: TeachDraftIn, auth: tuple[AppContext, str] = Depends
     if not text:
         raise ApiError(502, "BAD_ANSWER", "the model did not suggest a lesson")
     return {"text": text[:1000]}
+
+
+# ---------------------------------------------------------------------- enforcement
+
+TOOLING_FILES = (
+    ".pre-commit-config.yaml", ".lintrunner.toml", "pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini", ".flake8",
+    "ruff.toml", ".ruff.toml", "mypy.ini", ".pylintrc", ".clang-tidy", ".clang-format", ".eslintrc", ".eslintrc.json",
+    ".eslintrc.js", ".eslintrc.cjs", "eslint.config.js", "eslint.config.mjs", "package.json", ".golangci.yml",
+    ".golangci.yaml", "Cargo.toml", "clippy.toml", ".rubocop.yml", "Makefile", "CMakeLists.txt",
+)
+TOOLING_DIRS = ("tests", "test", "testing", "tools/linter", "scripts")
+EXCERPT = 1200  # characters per tooling file
+TOOLING_BUDGET = 9000
+_generating: set[str] = set()  # lessons whose draft is being written
+
+
+def _inside(root: Path, p: Path) -> bool:
+    try:
+        return p.resolve().is_relative_to(root)
+    except OSError:
+        return False
+
+
+def tooling(ctx: AppContext, repo: str) -> str:
+    """What the connected checkout of `repo` already has for linting, tests and CI: the names (and short excerpts)
+    of its tooling files, read without running anything. Nothing connected: says so."""
+    from .local_repos import get_link
+
+    link = get_link(ctx, repo)
+    root = Path(link["path"]).resolve() if link else None
+    if root is None or not root.is_dir():
+        return f"No local checkout of {repo} is connected: you cannot see its tooling. Name the tool you assume and what to check first."
+    files = [root / f for f in TOOLING_FILES]
+    wf = root / ".github" / "workflows"
+    workflows = sorted(p for p in wf.glob("*.y*ml") if _inside(root, p))[:20] if _inside(root, wf) and wf.is_dir() else []
+    out = [f"The local checkout of {repo} (read only; nothing was run):"]
+    dirs = [d for d in TOOLING_DIRS if _inside(root, root / d) and (root / d).is_dir()]
+    if dirs:
+        out.append("Test / tool folders: " + ", ".join(f"{d}/" for d in dirs))
+    if workflows:
+        out.append("CI workflows: " + ", ".join(f".github/workflows/{p.name}" for p in workflows))
+    budget = TOOLING_BUDGET
+    for p in [f for f in files if f.is_file() and _inside(root, f)] + workflows:
+        rel = p.resolve().relative_to(root).as_posix()
+        try:
+            text = p.read_text(errors="replace")[:EXCERPT]
+        except OSError:
+            continue
+        if budget <= 0:
+            out.append(f"--- {rel} (present; not shown)")
+            continue
+        text = text[:budget]
+        budget -= len(text)
+        out.append(f"--- {rel}\n{text}")
+    if len(out) == 1:
+        out.append("(no linter, test or CI configuration found at the top level)")
+    return "\n".join(out)
+
+
+def draft_prompt(lesson: Any, tools: str) -> str:
+    kind = lesson.kind
+    globs = _paths(lesson.paths)
+    what = {"lint": "a deterministic lint rule (extend the repository's existing linter when it has one)",
+            "test": "a behavioural test (in the repository's existing test framework)",
+            "ci": "a structural CI check (a job or a step in the repository's existing CI)"}[kind]
+    return "\n\n".join([
+        "WAW-LESSON-ENFORCEMENT",
+        f"An AI code reviewer follows this lesson when it reviews pull requests of {lesson.scope}"
+        + (f" (files {', '.join(globs)})" if globs else "") + f":\n{lesson.text}",
+        f"Draft {what} that enforces it, so the reviewer need not. This is a draft for the user: it is not run and not "
+        "published by anyone but them. Base it on the tooling below; do not run tools.",
+        "TOOLING:\n" + tools,
+        'Reply with ONLY a JSON object: {"tooling": "<the existing tool or framework to extend, and why>", '
+        '"files": [{"path": "<file to add or change>", "language": "<fence language>", "code": "<its proposed content or the change>"}], '
+        '"positive": ["<code it must flag>", ...], "negative": ["<similar code it must not flag>", ...], '
+        '"validation": ["<a step to verify it, e.g. a command and what it must print>", ...], '
+        '"handoff": "<the pull request description: what it adds and that it lands as a warning first>"}',
+    ])
+
+
+def _fence(text: str, lang: str = "") -> str:
+    ticks = "```"
+    while ticks in text:
+        ticks += "`"
+    return f"{ticks}{lang}\n{text.rstrip()}\n{ticks}"
+
+
+def _strs(v: Any, n: int, size: int) -> list[str]:
+    return [str(x).strip()[:size] for x in v if str(x).strip()][:n] if isinstance(v, list) else []
+
+
+def render_draft(lesson: Any, data: Any) -> str:
+    """The draft as markdown, around the model's answer; the warning-first handoff and the checks it must pass are
+    always there, whatever the model wrote. Refused when the answer lacks code or examples either way."""
+    if not isinstance(data, dict):
+        raise ApiError(502, "BAD_ANSWER", "the model did not answer with JSON")
+    files = [f for f in (data.get("files") or []) if isinstance(f, dict) and str(f.get("code") or "").strip()][:5] \
+        if isinstance(data.get("files"), list) else []
+    pos, neg = _strs(data.get("positive"), 6, 2000), _strs(data.get("negative"), 6, 2000)
+    if not files or not pos or not neg:
+        raise ApiError(502, "BAD_ANSWER", "the model's draft needs proposed code and examples it must and must not flag")
+    label = KIND_LABELS[lesson.kind]
+    lang = re.sub(r"[^\w+-]", "", str(files[0].get("language") or ""))[:20]
+    out = [f"# Enforcement draft: {label}",
+           "> Drafted by a read-only model turn. Nothing was run, committed or published: review it, run it yourself "
+           "and open the pull request yourself. Land it as a warning first.",
+           f"**Lesson** ({lesson.scope}{', files ' + ', '.join(_paths(lesson.paths)) if _paths(lesson.paths) else ''}): {lesson.text}",
+           "## Existing tooling", str(data.get("tooling") or "").strip()[:3000] or "(the model named none)",
+           f"## Proposed {label}"]
+    for f in files:
+        flang = re.sub(r"[^\w+-]", "", str(f.get("language") or ""))[:20]
+        out += [f"### `{str(f.get('path') or '(new file)').strip()[:200]}`", _fence(str(f["code"])[:12000], flang)]
+    out.append("## Must flag (positive examples)")
+    out += [_fence(x, lang) for x in pos]
+    out.append("## Must not flag (negative examples)")
+    out += [_fence(x, lang) for x in neg]
+    steps = _strs(data.get("validation"), 10, 1000) + [
+        "Every positive example above is flagged and every negative example passes.",
+        "Run it over the whole repository (or its recent history) and count the false positives before it lands.",
+    ]
+    out += ["## Validation", "\n".join(f"{i}. {x}" for i, x in enumerate(steps, 1))]
+    out += ["## Pull request handoff (warning first)", str(data.get("handoff") or "").strip()[:4000],
+            "Land it non-blocking (a warning-level rule, a CI step that reports without failing, a test kept out of the "
+            "gating set). When it has run clean, record the evidence in Review learning as **Warning**; switch it to "
+            "**Blocking** only when it has shown no false positives — then the lesson leaves the review prompt."]
+    return "\n\n".join(x for x in out if x)[:60000]
+
+
+def _evidence(cur: str | None, stage: str, add: str | None) -> str:
+    add = (add or "").strip()
+    if not add:
+        return cur or ""
+    entry = f"[{_now().date().isoformat()} {stage}] {add[:2000]}"
+    return ("\n".join(x for x in (cur or "", entry) if x))[-8000:]
+
+
+def _enforceable(r: Any, action: str) -> None:
+    if (r.kind or "prompt") == "prompt":
+        raise ApiError(409, "NOT_ENFORCEABLE", "a contextual (prompt) lesson stays in the review prompt: classify it as lint, "
+                       "test or ci first")
+    if r.status != "active":
+        raise ApiError(409, "LESSON_NOT_ACTIVE", "only an active lesson can be enforced")
+    if r.scope == "*":
+        raise ApiError(409, "SCOPE_REQUIRED", "a check lives in one repository: set the lesson's scope to it first")
+    allowed = {"generate": ("candidate", "generated"), "warning": ("candidate", "generated", "blocking"),
+               "blocking": ("warning",), "feedback": ENFORCED}[action]
+    if (r.enforcement or "prompt") not in allowed:
+        need = {"generate": "reset its verified enforcement first", "blocking": "record it as a warning first",
+                "feedback": "record it as a warning first"}.get(action, "")
+        raise ApiError(409, "BAD_TRANSITION", f"cannot {action} a lesson that is {r.enforcement}" + (f": {need}" if need else ""))
+
+
+def _false_positives(v: int | None) -> int | None:
+    if v is None:
+        return None
+    if v < 0 or v > 1_000_000:
+        raise ApiError(400, "INVALID_FALSE_POSITIVES", "false_positives must be 0 or more")
+    return v
+
+
+@router.post("/review-learning/lessons/{lesson_id}/enforcement")
+async def lesson_enforcement(lesson_id: str, body: EnforcementIn, auth: tuple[AppContext, str] = Depends(require_owner_mutating)):
+    """One step of a lesson's enforcement, at the revision you saw: `generate` a draft (a read-only model turn; never
+    run, never published), record a `warning` you verified outside (evidence required), promote it to `blocking`
+    (no false positives), `feedback` (more evidence, the false positives so far; any demote a blocking one to a
+    warning), or `reset` (back to a candidate: draft and evidence cleared)."""
+    from .models import ReviewLesson
+
+    ctx = auth[0]
+    if body.action not in ACTIONS:
+        raise ApiError(400, "INVALID_ACTION", "action must be generate, warning, blocking, reset or feedback")
+    fps = _false_positives(body.false_positives)
+    if body.action == "generate":
+        with ctx.db.read() as s:
+            r = s.get(ReviewLesson, lesson_id)
+            if r is None:
+                raise ApiError(404, "LESSON_NOT_FOUND", "lesson not found")
+            _check_revision(r, body.revision)
+            _enforceable(r, "generate")
+            if lesson_id in _generating:
+                raise ApiError(409, "GENERATING", "a draft for this lesson is being written")
+            r = SimpleNamespace(kind=r.kind, scope=r.scope, paths=r.paths, text=r.text)
+        _generating.add(lesson_id)
+        try:
+            data = parse_json(await ask_model(ctx, draft_prompt(r, await asyncio.to_thread(tooling, ctx, r.scope)),
+                                              f"Review learning: enforce a lesson of {r.scope}"))
+            draft = render_draft(r, data)
+        finally:
+            _generating.discard(lesson_id)
+        with ctx.db.write() as s:
+            row = s.get(ReviewLesson, lesson_id)
+            if row is None:
+                raise ApiError(404, "LESSON_NOT_FOUND", "lesson not found")
+            _check_revision(row, body.revision)  # edited while the draft was written: it is for the old lesson
+            row.draft, row.enforcement = draft, "generated"
+            row.updated_at = _now()
+            s.flush()
+            return lesson_dict(row)
+    with ctx.db.write() as s:
+        r = s.get(ReviewLesson, lesson_id)
+        if r is None:
+            raise ApiError(404, "LESSON_NOT_FOUND", "lesson not found")
+        _check_revision(r, body.revision)
+        if lesson_id in _generating:
+            raise ApiError(409, "GENERATING", "a draft for this lesson is being written")
+        if body.action == "reset":
+            r.enforcement = _base_enforcement(r.kind or "prompt")
+            r.draft, r.enforcement_evidence, r.false_positives = "", "", 0
+        else:
+            _enforceable(r, body.action)
+            if body.action == "warning":
+                if not (body.evidence or "").strip():
+                    raise ApiError(400, "EVIDENCE_REQUIRED", "say how you verified the warning check (a PR, a CI run)")
+                r.enforcement, r.false_positives = "warning", fps if fps is not None else (r.false_positives or 0)
+            elif body.action == "blocking":
+                if not (body.evidence or "").strip():
+                    raise ApiError(400, "EVIDENCE_REQUIRED", "say how you verified that the warning ran clean")
+                n = fps if fps is not None else (r.false_positives or 0)
+                if n > 0:
+                    raise ApiError(409, "FALSE_POSITIVES", f"the check has {n} false positive{'s' if n != 1 else ''}: fix it "
+                                   "(and record 0) before it blocks")
+                r.enforcement, r.false_positives = "blocking", 0
+            else:  # feedback
+                if not (body.evidence or "").strip() and fps is None:
+                    raise ApiError(400, "INVALID_FEEDBACK", "feedback needs evidence or the false positives so far")
+                if fps is not None:
+                    r.false_positives = fps
+                    if fps > 0 and r.enforcement == "blocking":
+                        r.enforcement = "warning"  # a check that misfires must not block: back in the review prompt
+            r.enforcement_evidence = _evidence(r.enforcement_evidence, body.action, body.evidence)
+        r.updated_at = _now()
+        s.flush()
+        return lesson_dict(r)

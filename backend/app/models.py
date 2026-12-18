@@ -141,6 +141,14 @@ class ReviewLesson(Base):
     confirmed_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     contradicted_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     flagged: Mapped[str | None] = mapped_column(Text, nullable=True)  # why recent reviews contradict it (for you to look at)
+    kind: Mapped[str] = mapped_column(String(8), nullable=False, default="prompt", server_default="prompt")  # prompt | lint | test | ci
+    kind_suggested: Mapped[str | None] = mapped_column(String(8), nullable=True)  # the distiller's classification, for you to accept
+    kind_reviewed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")  # you decided the kind
+    # prompt | candidate | generated | warning | blocking (verified blocking lessons leave the review prompt)
+    enforcement: Mapped[str] = mapped_column(String(10), nullable=False, default="prompt", server_default="prompt")
+    draft: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")  # the generated enforcement draft (markdown)
+    enforcement_evidence: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")  # your verification notes
+    false_positives: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 

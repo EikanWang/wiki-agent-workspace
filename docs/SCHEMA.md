@@ -147,6 +147,13 @@ of the repository (or of every repository) whose path globs match the PR go into
 | `replaces` | UUID, nullable | A proposed revision of that lesson (accepting it turns the old one off). |
 | `used_count`, `confirmed_count`, `contradicted_count` | INTEGER | Reviews it went into; cases that agree / disagree with it. |
 | `flagged` | TEXT, nullable | Why recent reviews contradict it (shown to you; the lesson is not turned off by itself). |
+| `kind` | `prompt` \| `lint` \| `test` \| `ci` | How it could be enforced: contextual (stays in the review prompt), a deterministic lint rule, a behavioural test, a structural CI check. The distiller proposes it with a new lesson; you approve it with the lesson or change it. Lessons from before: `prompt`. |
+| `kind_suggested` | nullable | The distiller's classification of an approved lesson whose kind you have not decided (for you to accept or dismiss). |
+| `kind_reviewed` | BOOLEAN | You decided the kind (set it, or approved the proposed lesson): the distiller no longer suggests one. |
+| `enforcement` | `prompt` \| `candidate` \| `generated` \| `warning` \| `blocking` | `prompt`: a contextual lesson; `candidate`: lint / test / ci without a draft; `generated`: a draft is written; `warning` / `blocking`: you verified outside that a check enforces it, non-blocking / blocking. A blocking lesson leaves the review prompt; a warning or blocking lesson cannot be edited, re-classified, switched or deleted until you reset it. |
+| `draft` | TEXT | The enforcement draft (markdown: existing tooling, proposed code, examples it must and must not flag, validation, warning-first PR handoff); never run or published by the app. Cleared when the lesson changes or is reset. |
+| `enforcement_evidence` | TEXT | Your verification notes, one dated line per step (`[date warning] …`); cleared by a reset. |
+| `false_positives` | INTEGER | False positives of the check so far; above 0 a lesson cannot become blocking, and a blocking one goes back to warning. |
 | `created_at`, `updated_at` | DATETIME | Lifecycle. |
 
 ## `named_workspaces` — named sets of folders (VS Code-style workspaces)
