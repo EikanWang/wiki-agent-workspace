@@ -1182,6 +1182,7 @@ class EngineeringItem(Base):
     reason_code: Mapped[str] = mapped_column(Text, nullable=False, default='')
     feedback_omitted: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     feedback_oversized: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    revision_instructions: Mapped[str] = mapped_column(Text, nullable=False, default='')
     publication_started: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     feedback_events: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     closed_from: Mapped[str] = mapped_column(Text, nullable=False, default="")

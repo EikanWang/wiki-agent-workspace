@@ -193,18 +193,18 @@ async def _process(*args: str, timeout: float, **kwargs: Any) -> tuple[int, str,
                 await asyncio.Future()  # give remaining group members the rest of the grace period
         except ProcessLookupError:
             pass
-        except TimeoutError:
+        except (TimeoutError, asyncio.CancelledError) as exc:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
             # A child in another session can hold both writers indefinitely. Close our
             # readers so the subprocess transport can finish reaping the leader.
-            try:
-                await asyncio.wait_for(proc.communicate(), 0.25)
-            except TimeoutError:
-                proc._transport.close()
+            proc._transport.close()
+            async with asyncio.timeout(2):
                 await proc.wait()
+            if isinstance(exc, asyncio.CancelledError):
+                raise
 
     try:
         out, err = await asyncio.wait_for(proc.communicate(), timeout)
@@ -291,16 +291,22 @@ async def _connection(query: str, pick: Callable[[dict[str, Any]], dict[str, Any
     out: list[dict[str, Any]] = []
     after = None
     for _ in range(MAX_PAGES):
-        conn = pick(await _graphql(query, **variables, n=GQL_PAGE, after=after))
-        if conn is None:
+        try:
+            conn = pick(await _graphql(query, **variables, n=GQL_PAGE, after=after))
+            if conn is None and after is None and query == CHECKS_QUERY:
+                return []  # only an initial null rollup means no checks
+            nodes, info = conn['nodes'], conn['pageInfo']
+            if not isinstance(nodes, list) or not all(isinstance(n, dict) for n in nodes) or type(info['hasNextPage']) is not bool:
+                raise ValueError
+        except (KeyError, TypeError, AttributeError, ValueError) as exc:
+            raise EngineeringGitHubError('ENG_GH_ANSWER', 'GitHub returned an incomplete page', status=502) from exc
+        out.extend(nodes)
+        if not info['hasNextPage']:
             return out
-        out += [n for n in conn.get("nodes") or [] if n is not None]
-        info = conn.get("pageInfo") or {}
-        if not info.get("hasNextPage"):
-            return out
-        after = info.get("endCursor")
-        if not after:
+        cursor = info.get('endCursor')
+        if not isinstance(cursor, str) or not cursor or cursor == after:
             raise EngineeringGitHubError("ENG_GH_ANSWER", "GitHub returned a page without a cursor", status=502)
+        after = cursor
     raise EngineeringGitHubError("ENG_GH_TOO_MANY", "a pull request connection has too many entries", status=502)
 
 
@@ -384,7 +390,7 @@ async def _pages(path: str) -> list[dict[str, Any]]:
     sep = "&" if "?" in path else "?"
     for page in range(1, MAX_PAGES + 1):
         batch = await _api(f"{path}{sep}per_page={PER_PAGE}&page={page}")
-        if not isinstance(batch, list):
+        if not isinstance(batch, list) or not all(isinstance(row, dict) for row in batch):
             raise EngineeringGitHubError("ENG_GH_ANSWER", f"GitHub answered {path} with no list", status=502)
         out += batch
         if len(batch) < PER_PAGE:
@@ -561,6 +567,10 @@ async def _find(r: dict, it: dict) -> dict | None:
         prs = [_rest_pr(x, r['slug']) for x in rows]
     if not prs:
         return None
+    return _identify(prs, it)
+
+
+def _identify(prs, it):
     if len(prs) != 1 or not _ours(prs[0], it):
         candidates = [dict(pr_number=p['number'], pr_url=p['url'], pr_state=p['state'].lower(),
                            head_sha=p['headRefOid'], pr_base=p['baseRefName'], marked=_ours(p, it))
@@ -581,9 +591,10 @@ async def _require_pr(r: dict[str, Any], it: dict[str, Any]) -> dict[str, Any]:
 
 async def _set_draft(r: dict[str, Any], number: int, draft: bool, it: dict) -> None:
     async def reconcile():
-        p = await _rest_view(r, number)
+        p = _identify([await _rest_view(r, number)], it)
         _target(r, p)
-        return "done" if p["state"] == "OPEN" and p["isDraft"] == draft else None
+        _same_head(p['headRefOid'], it, number)
+        return 'done' if _verified_pr(r, it, p) and p['state'] == 'OPEN' and p['isDraft'] == draft else None
 
     await _gh(["pr", "ready", str(number), "--repo", r["slug"], *(["--undo"] if draft else [])], repo=r,
               step="draft" if draft else "ready", reconcile=reconcile,
@@ -641,7 +652,7 @@ async def _push(r: dict[str, Any], remote: str, it: dict[str, Any]) -> None:
 async def _create(r: dict[str, Any], it: dict[str, Any], body: str) -> dict[str, Any]:
     async def reconcile() -> str | None:
         pr = await _publication_pr(r, it)
-        if pr and pr['baseRefName'] == r['base'] and pr['state'] == 'OPEN' and pr['headRefOid'] == it['commit']:
+        if pr and _verified_pr(r, it, pr) and pr['state'] == 'OPEN':
             return pr['url']
         return None
 
@@ -659,9 +670,10 @@ async def _writable(r: dict, it: dict, number: int, *, exact: bool = False) -> d
     pr = (await _graphql(PR_QUERY, owner=owner, name=name, number=number))["repository"]["pullRequest"]
     if r.get('_observe') and _ours(pr, it):
         r['_observe'](pr)
+    _identify([pr], it)
     _target(r, pr)
-    if pr["state"] != "OPEN" or not _ours(pr, it):
-        raise EngineeringGitHubError('ENG_GH_NOT_OURS', f"Pull request changed or closed; refresh it. Expected marker: {marker(it['id'])}")
+    if pr['state'] != 'OPEN':
+        raise EngineeringGitHubError('ENG_GH_CLOSED', 'Pull request changed or closed; refresh it.')
     if _queued(pr):
         raise EngineeringGitHubError("ENG_GH_MERGE_QUEUED", "Queued to merge; refresh for confirmation")
     if exact:
@@ -873,11 +885,11 @@ async def _detail(r: dict[str, Any], number: int) -> dict[str, Any]:
         rollup: dict[str, Any] = {}
 
         def checks(d: dict[str, Any]) -> dict[str, Any] | None:
-            roll = (((d.get("repository") or {}).get("object")) or {}).get("statusCheckRollup")
-            if not roll:
+            roll = d['repository']['object'].get('statusCheckRollup')
+            if roll is None:
                 return None
-            rollup["state"] = roll.get("state")
-            return roll.get("conn") or {"nodes": []}
+            rollup['state'] = roll['state']
+            return roll['conn'] if roll['conn'] is not None else {}
 
         out["checks"] = await _connection(CHECKS_QUERY, checks, owner=owner, name=name, oid=pr["headRefOid"])
         out["rollup"] = rollup.get("state")
@@ -925,7 +937,7 @@ def _same_head(head: str, it: dict[str, Any], number: int) -> None:
 async def ready(repo: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
     """Mark the item's draft PR ready for review (only at the verified commit). Idempotent.
 
-    -> {pr_number, pr_url, pr_base, pr_state}"""
+    Return the verified post-write PR observation."""
     r, it = _repo(repo), _item(item)
     it['require_lease'] = True
     st, pr = await _status(r, it)
@@ -934,10 +946,16 @@ async def ready(repo: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
         raise EngineeringGitHubError(f"ENG_GH_{st['pr_state'].upper()}", f"PR #{pr['number']} is {st['pr_state']}")
     _same_head(st["head_sha"], it, pr["number"])
     if pr.get("isDraft"):
+        it['pr_number'] = pr['number']
         await _writable(r, it, pr["number"], exact=True)
         await _set_draft(r, int(pr["number"]), False, it)
-    return {"pr_number": int(pr["number"]), "pr_url": pr["url"], "pr_base": pr["baseRefName"],
-            "pr_state": "conflict" if st["pr_state"] == "conflict" else "open"}
+        st, pr = await _status(r, it)
+        _same_head(st['head_sha'], it, pr['number'])
+        if not st['verified'] or pr['state'] != 'OPEN' or pr['isDraft']:
+            raise EngineeringGitHubError('ENG_GH_CHANGED', 'GitHub did not confirm ready for review')
+    if _queued(pr):
+        st['merge_queued'] = True
+    return st
 
 
 async def _merge_method(r: dict[str, Any]) -> str:
@@ -959,8 +977,8 @@ async def _merge_checks(r: dict, it: dict, *, final=False) -> dict:
     st, pr = await _status(r, it)
     _target(r, pr)
     n = int(pr["number"])
-    if final and (pr['state'] != 'OPEN' or pr['isDraft'] or not _ours(pr, it)):
-        raise EngineeringGitHubError('ENG_GH_NOT_OURS', f"Pull request changed or closed; refresh it. Expected marker: {marker(it['id'])}")
+    if final and (pr['state'] != 'OPEN' or pr['isDraft']):
+        raise EngineeringGitHubError('ENG_GH_CHANGED', 'Pull request changed or closed; refresh it.')
     if st["pr_state"] == "merged":
         _same_head(st["head_sha"], it, n)
         return pr

@@ -11,7 +11,12 @@ from fastapi import APIRouter, Body, Depends, Request
 from . import engineering_queue as q
 from .deps import AppContext
 from .errors import ApiError
-from .github_hub import require_owner, require_owner_mutating
+from .github_hub import require_owner, require_owner_mutating as owner_write
+
+
+def require_owner_mutating(auth=Depends(owner_write)):
+    q.require_recovery(q.state(auth[0]).get('recovery_failed', False))
+    return auth
 
 router = APIRouter(prefix="/engineering")
 

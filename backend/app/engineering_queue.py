@@ -253,11 +253,12 @@ def item_dict(i: Item, ctx=None) -> dict[str, Any]:
     if i.issue_closed and i.status not in DONE and i.reason_code != 'dispatch_closed':
         detail = (detail + ' · ' if detail else '') + 'Its issue was closed on GitHub'
     busy = bool(ctx and _busy(ctx, i.id))
+    failed = bool(ctx and state(ctx).get('recovery_failed'))
     launching = busy and i.status == 'running' and not i.mission_id
     actions = []
     for action in ACTIONS:
         try:
-            _admit(i, repo, action, busy)
+            _admit(i, repo, action, busy, failed)
         except ApiError:
             continue
         actions.append(action)
@@ -269,6 +270,7 @@ def item_dict(i: Item, ctx=None) -> dict[str, Any]:
             "merge_queued": bool(i.merge_queued), "pr_base": i.pr_base,
             'abandoned_prs': _list(i.abandoned_prs),
             'candidates': intent.get('confirmation', {}).get('candidates', []),
+            'observation_data': intent.get('confirmation', {}), 'revision_instructions': i.revision_instructions,
             'actions': actions, 'observation': _token(i, intent.get('confirmation')),
             'marker': marker(i.id), 'feedback_oversized': i.feedback_oversized, 'attempts_left': _attempts_left(i, repo),
             'launching': launching,
@@ -488,7 +490,7 @@ def _label(i: Item) -> str:
 
 
 def _order(i: Item, wanted: set[str]) -> tuple:
-    revision = 0 if (i.feedback and (i.branch or i.pr_number)) else 1
+    revision = 0 if ((i.revision_instructions or i.feedback) and (i.branch or i.pr_number)) else 1
     match = 0 if wanted and wanted & {x.lower() for x in _list(i.labels)} else 1
     return (PRIORITIES.index(i.priority) if i.priority in PRIORITIES else 1, match, revision,
             i.number if i.number is not None else 1 << 40, _iso(i.created_at), i.id)
@@ -565,7 +567,7 @@ def overview(ctx: Any) -> dict[str, Any]:
     with ctx.db.read() as s:
         repos = s.query(Repo).order_by(Repo.created_at, Repo.slug).all()
         items = [item_dict(i, ctx) for i in s.query(Item).order_by(Item.created_at, Item.id).all()]
-        return {'repos': [repo_dict(r) for r in repos], 'items': items}
+        return {'repos': [repo_dict(r) for r in repos], 'items': items, 'recovery_failed': bool(state(ctx).get('recovery_failed'))}
 
 
 async def teams(app: Any) -> tuple[list[dict[str, Any]], list[str]]:
@@ -827,11 +829,19 @@ def _busy(ctx, iid):
 
 
 def _condition(it):
+    if it.reason_code in ('observation_changed', 'observation_stale') and _intent(it).get('confirmation') == {'absent': True, 'remote_head': None}:
+        return False  # positive absence still permits release of this work
     return isinstance(REASONS.get(it.reason_code), GitHubCondition)
 
 
-def _admit(it: Item, r: Repo, action: str, busy: bool = False) -> None:
+def require_recovery(failed: bool) -> None:
+    if failed:
+        raise ApiError(503, 'ENG_RECOVERY_FAILED', 'Engineering recovery failed. Scheduling and changes are disabled until restart.')
+
+
+def _admit(it: Item, r: Repo, action: str, busy: bool = False, recovery_failed: bool = False) -> None:
     """Pure owner admission, shared by the item projection and transitions. Payload validation comes later."""
+    require_recovery(recovery_failed)
     status = it.status
     if busy:
         raise ApiError(409, 'ITEM_BUSY', 'Launch still in progress' if action == 'release-launch' else 'Another operation is in progress')
@@ -960,7 +970,7 @@ def _fresh(it: Item) -> None:
     _retire(it)
     it.feedback_events = '[]'
     it.feedback_omitted = it.feedback_oversized = 0
-    it.feedback, it.revised_head, it.checked_at = "", "", None
+    it.feedback, it.revision_instructions, it.revised_head, it.checked_at = '', '', '', None
 
 
 def _transition(ctx: Any, iid: str, action: str, fn: Callable[[Any, Item, Repo], None]) -> dict[str, Any]:
@@ -978,18 +988,33 @@ def _transition(ctx: Any, iid: str, action: str, fn: Callable[[Any, Item, Repo],
     return out
 
 
+def _confirmation_request(ctx, iid, token, *, abandon=False):
+    """Validate the displayed evidence before choosing an exit, even after work was retired."""
+    with ctx.db.write() as s:
+        it = _item(s, iid)
+        journal = _intent(it)
+        evidence = journal.get('confirmation')
+        accept = bool(evidence and it.status == 'held' and it.held_from == 'merged')
+        required = accept or (abandon and evidence and (not evidence.get('candidates') or journal.get('detaching')))
+        if (token or required) and token != _token(it, evidence) and not _busy(ctx, iid):
+            if not evidence or it.status != 'held':
+                # A superseded dialog must not replace the current work's diagnostic or admission.
+                return False, dict(item_dict(it), reason_code='observation_stale', detail=REASONS['observation_stale'])
+            _reason(it, 'observation_stale')
+            notify(ctx, item_id=iid)
+            return False, item_dict(it)
+        return accept, None
+
+
 async def queue_item(app: Any, iid: str, observation='') -> dict[str, Any]:
     ctx = app.state.ctx
-    with ctx.db.read() as s:
-        it = _item(s, iid)
-        accept = it.status == 'held' and it.held_from == 'merged' and _intent(it).get('confirmation')
+    accept, stale = _confirmation_request(ctx, iid, observation)
+    if stale:
+        return stale
     if accept:
         return await refresh_item(app, iid, accept=True, observation=observation)
 
     def fn(s, it: Item, r: Repo) -> None:
-        if it.status == 'held' and it.pr_number and observation and observation != _token(it, _intent(it).get('confirmation')):
-            _reason(it, 'observation_stale')
-            return
         if it.status == "queued":
             return
         if it.status == "held" and it.held_from in ("verified", "review"):
@@ -1022,20 +1047,19 @@ def retry_item(ctx: Any, iid: str) -> dict[str, Any]:
 def revise_item(ctx: Any, iid: str, feedback: Any) -> dict[str, Any]:
     def fn(s, it: Item, r: Repo) -> None:
         text = feedback.strip() if isinstance(feedback, str) else ""
-        text = text or it.feedback.strip()
+        text = text or it.revision_instructions or it.feedback.strip()
         if not text:
             raise ApiError(400, "VALIDATION_ERROR", "feedback: what to change", location="feedback")
         if len(text) > 50_000:
             raise ApiError(400, "VALIDATION_ERROR", "feedback: too long", location="feedback")
         _mark_revision(it, text)
-        it.feedback_omitted = 0
         _progress(it, 'Revision queued')
     return _transition(ctx, iid, 'revise', fn)
 
 
 def _mark_revision(it: Item, text: str) -> None:
     _retire(it)
-    it.feedback, it.revised_head = text, it.head_sha
+    it.revision_instructions, it.revised_head = text, it.head_sha
     it.status, it.held_from = "queued", ""
 
 
@@ -1151,13 +1175,14 @@ async def _first_execution(app: Any, iid: str, replay: tuple[dict, dict] | None 
             feedback_revision = origin == 'revise' or bool(selected) or bool(
                 it.pr_number and not replay and it.revised_head == 'reselect')
             item = item_dict(it)
-        observed = None
+        observed = failure = None
         if item['pr_number']:
             try:
                 observed = await _call(adapter('github').check_pr(snapshot, item), READ_TIMEOUT)
                 if observed.get('pr_state') not in PR_STATES:
                     raise ValueError('GitHub did not confirm the pull request state')
             except Exception as exc:
+                failure = exc
                 observed = None
                 reason = 'revision_read_failed', _err(exc)
         if item['source'] == 'github' and not reason:
@@ -1194,7 +1219,9 @@ async def _first_execution(app: Any, iid: str, replay: tuple[dict, dict] | None 
                 it.status, it.queued_by = 'queued', origin if automatic else ''
                 refunded = True
             if item['pr_number']:
-                _invalidate(it)
+                before = _invalidate(it)
+                if _reconcile_candidates(it, failure, before) is not None:
+                    return False
                 if observed:
                     outstanding = apply_pr(it, observed, reselect=feedback_revision)
                     _observation(it, observed)
@@ -1258,14 +1285,14 @@ def _claim(it: Item, r: Repo, snapshot: dict, base: str, origin: str, feedback_r
     prefix = ''
     if it.pr_number and it.published_sha and (base != it.base_sha or it.pr_state == 'conflict'):
         prefix = _base_instruction(base)
-    feedback, handled = _feedback_selection(it) if feedback_revision else (it.feedback, [])
+    feedback, handled = _feedback_selection(it) if feedback_revision else (it.revision_instructions or it.feedback, [])
     it.attempt += 1
     it.queued_by = ''
     it.run_key = f'{it.id}:{it.attempt}'
     it.status, it.mission_id = 'running', ''
     _progress(it, f'Launching (attempt {it.attempt} of {r.max_attempts})')
     entry = dict(project_id=r.project_id, attempt=it.attempt, run_key=it.run_key, mission_id='',
-                 authority=origin, events=handled, kind='revision' if it.feedback and (it.branch or it.pr_number) else 'run',
+                 authority=origin, events=handled, kind='revision' if feedback and (it.branch or it.pr_number) else 'run',
                  status='launching', started_at=_iso(_now()), finished_at='')
     it.missions = _dump([*_list(it.missions), entry])
     repo, item = repo_dict(r), item_dict(it)
@@ -1324,6 +1351,7 @@ async def _send_launch(app: Any, repo: dict[str, Any], item: dict[str, Any], *, 
         it = s.get(Item, item["id"])
         if it is not None and it.status == "running" and it.run_key == key:
             it.mission_id = mid
+            it.revision_instructions = ''
             _progress(it, 'Running')
             _mission_entry(it, mission_id=mid, status="running", detail="")
     notify(ctx, repo["id"], item["id"])
@@ -1375,6 +1403,8 @@ async def relaunch_item(app: Any, iid: str, *, manual: bool = False, release: bo
         with ctx.db.write() as s:
             it = _item(s, iid)
             r = _repo(s, rid)
+            if mid or receipt:
+                it.revision_instructions = ''
             if mid:
                 if release:
                     raise ApiError(409, 'MISSION_EXISTS', 'Studio has this mission; refresh to resume inspection')
@@ -1501,7 +1531,7 @@ def _require_resolved(it: Item) -> None:
         raise ApiError(409, 'PUBLICATION_PENDING', REASONS['publication_pending'])
 
 
-def _begin_remote(ctx: Any, iid: str, op: str, cap: str | None) -> tuple[dict, dict] | None:
+def _begin_remote(ctx: Any, iid: str, op: str, cap: str | None) -> tuple[dict, dict, dict] | None:
     """Record the intent of a remote action, checking the item (and, for automation, the repository's current
     policy) in the same transaction. None: automation is no longer allowed."""
     with ctx.db.write() as s:
@@ -1520,24 +1550,24 @@ def _begin_remote(ctx: Any, iid: str, op: str, cap: str | None) -> tuple[dict, d
             raise ApiError(409, 'NOT_READY', 'not approved with passing checks')
         if cap is not None and cap not in caps(r):
             return None
-        _invalidate(it)
+        before = _invalidate(it)
         _journal(it, **_intent(it), op=op, key=it.run_key, repo=r.slug, base=r.base, branch=it.branch,
                  expected_head=it.published_sha, commit=it.commit, pr_number=it.pr_number, at=_iso(_now()),
                  fingerprint=adapter('github').fingerprint(repo_dict(r), item_dict(it)) if op == 'publish' else '')
         s.flush()
-        return repo_dict(r), item_dict(it)
+        return repo_dict(r), item_dict(it), before
 
 
 def _hold(it: Item, code: str, *args) -> None:
     if it.status != "held":
         it.held_from, it.status = it.status, "held"
     _reason(it, code, *args)
-    it.approved, it.ci, it.checked_at = False, 'unknown', None
 
 
 def _uncertain(it: Item, message: str) -> None:
     op = _intent(it).get("op")
     _hold(it, 'operation_uncertain', op, message)
+    it.approved, it.ci, it.checked_at = False, 'unknown', None
     if op == "merge":
         it.merge_queued = True
 
@@ -1582,7 +1612,7 @@ async def _remote(app: Any, iid: str, op: str, cap: str | None,
                 if cap is None:
                     raise ApiError(409, 'UNVERIFIED_WORK', row['detail'])
             return None
-        repo, item = begun
+        repo, item, before = begun
         notify(ctx, repo["id"], iid)
 
         def guard(step: str) -> None:
@@ -1606,7 +1636,8 @@ async def _remote(app: Any, iid: str, op: str, cap: str | None,
                                     or res.get("published_sha", item["commit"]) != item["commit"]
                                     or (item["pr_number"] and res.get("pr_number") != item["pr_number"])):
                 raise ApiError(502, "GH_UNCERTAIN", "Publication did not confirm the expected pull request and commit")
-            if op == "ready" and (not isinstance(res, dict) or res.get("pr_state") not in ("open", "conflict")):
+            if op == 'ready' and (not isinstance(res, dict) or res.get('pr_state') not in ('open', 'conflict')
+                                  or not res.get('verified') or res.get('pr_number') != item['pr_number']):
                 raise ApiError(502, "GH_UNCERTAIN", "GitHub did not confirm ready for review")
             if op == 'merge' and (not isinstance(res, dict) or not res.get('verified') or res.get('pr_state') != 'merged'
                                   or res.get('pr_number') != item['pr_number']):
@@ -1620,7 +1651,9 @@ async def _remote(app: Any, iid: str, op: str, cap: str | None,
                 if _op(it) != op:
                     raise
                 step = _intent(it).get("step")
-                if queued and op != 'publish':
+                if _reconcile_candidates(it, exc, before) is not None:
+                    pass  # the identity hold takes precedence over operation-specific errors
+                elif queued and op != 'publish':
                     it.intent, it.merge_queued = '', True
                     it.checked_at, it.approved = None, False
                     _reason(it, 'merge_queued')
@@ -1630,7 +1663,7 @@ async def _remote(app: Any, iid: str, op: str, cap: str | None,
                     _preflight_refusal(it, msg, code)
                 else:
                     it.intent = ""
-                    if code in ("ENG_GH_BASE", "ENG_GH_HEAD", "ENG_GH_CLOSED", "ENG_GH_BRANCH_MOVED", 'ENG_GH_MERGED'):
+                    if code in ("ENG_GH_BASE", "ENG_GH_HEAD", "ENG_GH_CLOSED", "ENG_GH_BRANCH_MOVED", 'ENG_GH_MERGED', 'ENG_GH_CHANGED'):
                         _hold(it, 'github_error', msg)
                     elif cap:
                         _hold(it, 'automatic_merge_failed', msg)
@@ -1638,8 +1671,6 @@ async def _remote(app: Any, iid: str, op: str, cap: str | None,
                         _reason(it, 'ready_failed' if op == 'ready' else 'merge_failed', msg)
                 if code == "ENG_GH_BASE":
                     it.pr_base = exc.details.get("pr_base", "")
-                if isinstance(exc, ApiError) and exc.details.get('candidates') and (step or it.pr_number):
-                    _observation(it, exc.details)
                 s.flush()
                 out = item_dict(it)
             notify(ctx, repo["id"], iid)
@@ -1697,9 +1728,9 @@ def apply_pr(it: Item, res: dict[str, Any], *, observe_only=False, reselect=Fals
     it.ci = res.get("ci") if res.get("ci") in CI_STATES else "unknown"
     it.head_sha = _str(res.get("head_sha"), 64).strip()
     feedback_revision = reselect or it.queued_by == 'revise'
-    outstanding = _record_feedback(it, res) if it.status not in ('queued', 'running') or feedback_revision else set()
+    outstanding = _record_feedback(it, res)
     it.merge_queued = bool(res.get("merge_queued")) and it.pr_state not in ("merged", "closed")
-    it.approved = bool(res.get("approved")) and not it.merge_queued
+    it.approved = bool(res.get('approved')) and not it.merge_queued and it.pr_base == it.verified_base and it.head_sha == it.published_sha
     it.checked_at = _now()
     if it.status == "running" or observe_only:
         return outstanding
@@ -1761,6 +1792,10 @@ async def refresh_item(app: Any, iid: str, *, abandon: bool = False, number=None
                        scheduled=False, observation='') -> dict[str, Any] | None:
     ctx = app.state.ctx
     busy = state(ctx)["busy"]
+    if abandon:
+        _, stale = _confirmation_request(ctx, iid, observation, abandon=True)
+        if stale:
+            return stale
     with ctx.db.read() as s:
         it = _item(s, iid)
         if not (finished or scheduled):
@@ -1813,7 +1848,25 @@ def _pr_identity(it: Item) -> dict:
     return dict(pr_number=it.pr_number, pr_url=it.pr_url, pr_state=it.pr_state, head_sha=it.head_sha, pr_base=it.pr_base)
 
 
-def _observation(it: Item, res: dict, *, detaching=False) -> dict:
+def _reconcile_candidates(it, error, before, *, abandon=False, detaching=False) -> dict | None:
+    """I. Reconcile the same discovery regardless of the operation that made it."""
+    if not isinstance(error, ApiError) or not (error.details.get('candidates') or error.code in ('ENG_GH_AMBIGUOUS', 'ENG_GH_NOT_OURS')):
+        return None
+    journal = _intent(it)
+    if journal.get('op') and not journal.get('step'):
+        if not (it.pr_number or journal.get('publication') or it.publication_started):
+            _preflight_refusal(it, error.message, 'ENG_GH_AMBIGUOUS')
+            return {}
+        _journal(it, **({'publication': journal['publication']} if journal.get('publication') else {}))
+    if not it.pr_number:
+        it.publication_started = True
+    if not error.details.get('candidates'):
+        _hold(it, 'identity_unconfirmed', error.message)
+        return {}
+    return _observation(it, error.details, before=before, abandon=abandon, detaching=detaching, diagnostic=error.message)
+
+
+def _observation(it: Item, res: dict, *, before=None, abandon=False, detaching=False, diagnostic='') -> dict:
     """H. One observation, built in one place. An unread branch differs from a missing branch."""
     if res.get('candidates'):
         value = {'candidates': sorted(res['candidates'], key=lambda p: p['pr_number'])}
@@ -1826,13 +1879,23 @@ def _observation(it: Item, res: dict, *, detaching=False) -> dict:
     value.update({k: res[k] for k in ('remote_head', 'payload') if k in res})
     if 'changed_payload' in res:
         value['payload'] = res['changed_payload']
-    if it.status != 'merged' and value.get('pr_state') not in ('open', 'draft', 'conflict'):
-        _journal(it, **{**_intent(it), 'confirmation': value, 'detaching': detaching})
+    changed = bool(before and before != value)
+    if value.get('candidates'):
+        detaching = abandon or (detaching and before == value)
+        _hold(it, 'candidate_confirmation' if detaching else 'identity_unconfirmed', diagnostic)
+        it.checked_at = _now()
+    terminal = value.get('pr_state') not in ('open', 'draft', 'conflict')
+    if it.status != 'merged' and terminal:
+        _journal(it, **{**_intent(it), 'confirmation': value, 'detaching': bool(value.get('candidates') and detaching)})
+    if changed and (terminal or _condition(it)):
+        _reason(it, 'observation_changed', _differences(before, value), it.detail)
     return value
 
 
 def _differences(old: dict, new: dict) -> str:
     changes = [k for k in sorted((old.keys() | new.keys()) - {'candidates'}) if k not in old or k not in new or old[k] != new[k]]
+    if 'remote_head' in changes:
+        changes[changes.index('remote_head')] = 'remote_head ' + ' → '.join(row.get('remote_head', 'unread') or 'absent' for row in (old, new))
     a, b = ({p['pr_number']: p for p in row.get('candidates', [])} for row in (old, new))
     for n in sorted(a.keys() | b.keys()):
         if n not in a or n not in b:
@@ -1844,7 +1907,8 @@ def _differences(old: dict, new: dict) -> str:
 
 def _abandon(it: Item, candidates=()) -> None:
     if candidates or it.pr_number:
-        rows = [{**pr, 'attempt': it.attempt, 'detail': it.detail} for pr in candidates or [_pr_identity(it)]]
+        evidence = _intent(it).get('confirmation', {})
+        rows = [{**pr, 'attempt': it.attempt, 'detail': it.detail} for pr in candidates or [evidence or _pr_identity(it)]]
         it.abandoned_prs = _dump(_list(it.abandoned_prs) + rows)
     _fresh(it)
     it.status, it.held_from = 'held', 'backlog'
@@ -1861,11 +1925,6 @@ async def _refresh(app: Any, iid: str, *, abandon: bool = False, number=None, ac
         detaching = _intent(it).get('detaching', False)
         if it.status == 'merged':
             return item
-        confirming = accept or (abandon and (not item['candidates'] or detaching))
-        if (confirming or (abandon and observation)) and observation != item['observation']:
-            _hold(it, 'observation_stale')
-            notify(ctx, item_id=iid)
-            return item_dict(it)
         before = _invalidate(it)
         journal = _intent(it)
         proof = journal if op == 'publish' else journal.get('publication')
@@ -1882,14 +1941,9 @@ async def _refresh(app: Any, iid: str, *, abandon: bool = False, number=None, ac
             item['_track_branch'] = 'remote_head' in before
             res = await adapter('github').check_pr(repo, item)
         elif not abandon:
-            if item['reason_code'] == 'observation_stale':
-                with ctx.db.write() as s:
-                    it = _item(s, iid)
-                    _reason(it, 'owner_hold')
-                    return item_dict(it)
             return item
     except ApiError as exc:
-        if exc.code not in ('ENG_GH_AMBIGUOUS', 'ENG_GH_NOT_OURS') or not exc.details.get('candidates'):
+        if not exc.details.get('candidates'):
             raise
         res, error = exc.details, exc
     with ctx.db.write() as s:
@@ -1898,11 +1952,7 @@ async def _refresh(app: Any, iid: str, *, abandon: bool = False, number=None, ac
             return item_dict(it)
         candidates = res.get('candidates')
         if candidates:
-            if not it.pr_number:
-                it.publication_started = True
-            pending = abandon or detaching
-            _hold(it, 'candidate_confirmation' if pending else 'identity_unconfirmed', error.message)
-            it.checked_at = _now()
+            current = _reconcile_candidates(it, error, before, abandon=abandon, detaching=detaching)
         elif proof:
             _recover_publication(it, proof, res)
         elif it.pr_number:
@@ -1916,10 +1966,9 @@ async def _refresh(app: Any, iid: str, *, abandon: bool = False, number=None, ac
                         _reason(it, 'operation_unconfirmed', op)
         elif abandon:
             _abandon(it)
-        current = _observation(it, res, detaching=bool(candidates and (abandon or detaching)))
-        if before and current and current != before and (current.get('pr_state') not in ('open', 'draft', 'conflict') or _condition(it)):
-            _reason(it, 'observation_changed', _differences(before, current), it.detail)
-        elif current and current == before and observation == item['observation']:
+        if not candidates:
+            current = _observation(it, res, before=before)
+        if current and current == before and observation == item['observation']:
             if abandon and it.held_from != 'merged' and (not candidates or detaching):
                 _abandon(it, candidates)
             elif accept and it.held_from == 'merged':
@@ -1975,14 +2024,10 @@ async def merge_item(app: Any, iid: str, auto: bool = False) -> dict[str, Any] |
 async def ready_item(app: Any, iid: str) -> dict[str, Any] | None:
     """Mark a draft pull request ready for review."""
     def done(it: Item, res: Any) -> None:
-        res = res if isinstance(res, dict) else {}
-        st_ = res.get("pr_state")
-        it.pr_state = st_ if st_ in PR_STATES else "open"
-        it.pr_url = _str(res.get("pr_url"), 1000) or it.pr_url
-        it.pr_number = _int(res.get("pr_number")) or it.pr_number
-        it.pr_base = res.get("pr_base", it.pr_base)
-        it.checked_at = None  # checked again before any automatic merge
-        _progress(it, 'Pull request marked ready for review')
+        apply_pr(it, res)
+        if it.status == 'review' and not it.merge_queued:
+            it.checked_at = None  # Ready can start new checks; refresh before automatic action.
+            _progress(it, 'Pull request marked ready for review')
 
     return await _remote(app, iid, "ready", None, lambda r, i: adapter("github").ready(r, i), done)
 
@@ -2074,8 +2119,9 @@ async def _tick_repo(app: Any, rid: str) -> None:
         return
     can = caps(r)
     if "refresh" in CAPS.get(r.mode, ()):  # read-only: also while paused
-        for iid in _ids(ctx, rid, 'refresh', lambda i: (i.status == "review" or i.pr_state == "closed" or i.merge_queued or _op(i))
-                        and (i.pr_number is not None or _op(i)) and i.status != "merged" and i.id not in st["busy"]
+        for iid in _ids(ctx, rid, 'refresh', lambda i: (_frozen(i) or _op(i) or (i.pr_number and (
+                        i.status == 'review' or i.pr_state == 'closed' or i.merge_queued or _intent(i).get('confirmation'))))
+                        and i.status != 'merged' and i.id not in st['busy']
                         and _age(i.checked_at) >= REFRESH_SECONDS):
             await refresh_item(app, iid, scheduled=True)
     if r.paused:
@@ -2151,7 +2197,7 @@ def _auto_revise(ctx: Any, iid: str) -> None:
         if not _attempts_left(it, r):
             _reason(it, 'feedback_exhausted', min(MAX_ATTEMPTS, r.max_attempts))
             return
-        _mark_revision(it, it.feedback)
+        _mark_revision(it, '')
         it.queued_by = "revise"
         _progress(it, "Revising for the pull request's feedback (automatic)")
         rid = it.repo_id
@@ -2265,6 +2311,7 @@ async def start(app: Any) -> None:
         n = await asyncio.to_thread(recover, ctx)
         await _prune_pins(ctx)
     except Exception:
+        state(ctx)['recovery_failed'] = True
         log.exception('Engineering startup recovery failed; scheduling disabled until restart')
         return
     if n:

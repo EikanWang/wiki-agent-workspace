@@ -171,6 +171,8 @@ def pr(st, args):
         return fail("GraphQL: Projects (classic) is being deprecated in favor of the new Projects experience")
     if cmd == "create":
         hd, base = opt(rest, "--head"), opt(rest, "--base")
+        if not head_of(st, base):
+            return fail("pull request create failed: GraphQL: Base ref must be a branch")
         if not head_of(st, hd):
             return fail(f"pull request create failed: GraphQL: Head sha can't be blank, No commits between {base} and {hd}")
         if any(p['headRefName'] == hd and p['state'] == 'OPEN' and p['baseRefName'] == base
@@ -213,6 +215,8 @@ def pr(st, args):
         git = ["git", "--git-dir", st["remote"]]
         base = head_of(st, p["baseRefName"])
         if '--rebase' in rest:
+            if subprocess.check_output([*git, 'rev-list', '--merges', base + '..' + p['headRefOid']]):
+                return fail('Cannot rebase nonlinear history')
             merged = base
             commits = subprocess.check_output([*git, 'rev-list', '--reverse', '--no-merges', base + '..' + p['headRefOid']], text=True)
             for sha in commits.splitlines():

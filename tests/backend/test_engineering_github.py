@@ -476,10 +476,21 @@ signal.pause()'''
             await writer.wait_closed()
 
 
-async def test_cancel_during_timeout_cleanup(tmp_path, monkeypatch):
+@pytest.mark.parametrize('shutdown', [False, True])
+def test_cancel_during_timeout_cleanup(tmp_path, monkeypatch, shutdown):
+    processes = []
+    try:
+        asyncio.run(_cancel_cleanup(tmp_path, monkeypatch, processes, shutdown))
+        assert processes[0].returncode == -signal.SIGKILL and processes[0]._transport.is_closing()
+    finally:
+        for proc in processes:
+            if proc.returncode is None:
+                proc.kill()
+
+
+async def _cancel_cleanup(tmp_path, monkeypatch, processes, shutdown):
     path = tmp_path / 'term.sock'
     ack = asyncio.Event()
-    processes = []
     spawn = asyncio.create_subprocess_exec
 
     async def started(*args, **kwargs):
@@ -500,6 +511,9 @@ print('ready', flush=True)
 while True: signal.pause()'''
     async with await asyncio.start_unix_server(connected, path):
         task = asyncio.create_task(eg._process(sys.executable, '-c', program, timeout=0))
+        if shutdown:
+            await asyncio.wait_for(ack.wait(), 10)
+            return  # asyncio.run cancels the adapter and the cleanup task together
         try:
             await asyncio.wait_for(ack.wait(), 10)
             task.cancel()
@@ -769,17 +783,64 @@ async def test_pin_store_and_strict_root(world, running_app, settings, workspace
     assert git(world.path, 'rev-parse', '--verify', live) == world.base
 
 
-async def test_startup_recovery_failure(running_app, monkeypatch):
+async def test_copied_store_reset_contract(world, running_app, settings, workspace):
+    import shlex
+    import sqlite3
+    from contextlib import closing
+    from conftest import make_settings
     from backend.app import engineering_queue as q
-    from test_engineering import as_owner, items
+
+    original = await running_app(settings)
+    repo = q.create_repo(original.ctx, SLUG, str(world.path), 'main')
+    store = q._store_id(original.ctx)
+    other = make_settings(world.tmp / 'copy', workspace)
+    other.state_dir.mkdir(parents=True, exist_ok=True)
+    docs = Path(__file__).resolve().parents[2] / 'docs'
+    command = next(line.strip() for line in (docs / 'ENGINEERING_GITHUB.md').read_text().splitlines()
+                   if line.strip().startswith('sqlite3 workspace.sqlite3 ') and 'engineering:pin_store' in line)
+    assert command in (docs / 'SCHEMA.md').read_text()
+    _, filename, sql = shlex.split(command)
+    with closing(sqlite3.connect(original.ctx.db.path)) as src, closing(sqlite3.connect(other.state_dir / filename)) as dst:
+        src.backup(dst)
+        assert dst.execute(sql).rowcount == 1
+        dst.commit()
+    claim = dict(repo, _claim=store)
+    await eg.fetch_base(claim)
+    copy = await running_app(other)
+    assert q._store_id(copy.ctx) != store and q._store_id(original.ctx) == store
+    assert git(world.path, 'rev-parse', '--verify', claim['base_ref']) == world.base
+
+
+async def test_startup_recovery_failure(running_app, monkeypatch, settings, world):
+    from backend.app import engineering_queue as q
+    from test_engineering import as_owner, task, set_item, db_item
+
+    h = await running_app(settings)
+    as_owner(h)
+    repo = q.create_repo(h.ctx, SLUG, str(world.path), 'main')
+    it = await task(h, repo, 'Interrupted')
+    intent = json.dumps(dict(op='merge', step='merge'))
+    set_item(h, it['id'], status='review', intent=intent, pr_number=101, pr_state='open')
+    await h.stop()
 
     def fail(ctx):
         raise RuntimeError('recovery unavailable')
 
     monkeypatch.setattr(q, 'recover', fail)
-    h = await running_app()
+    h = await running_app(settings)
     as_owner(h)
-    assert await items(h) == {} and q.state(h.ctx)['task'] is None
+    root = '/api/v1/engineering'
+    overview = (await h.api.get(root)).json()
+    assert overview['recovery_failed'] and q.state(h.ctx)['task'] is None
+    assert overview['items'][0]['actions'] == []
+    base = f"/repos/{repo['id']}"
+    paths = ['/teams', '/repos', base] + [base + '/' + a for a in ('sync','tasks','triage','dispatch','replace-checkout')]
+    paths += [f"/items/{it['id']}/{action}" for action in q.ACTIONS]
+    for path in paths:
+        result = await h.api.post(root + path, json={})
+        assert result.status_code == 503 and result.json()['error']['code'] == 'ENG_RECOVERY_FAILED'
+    assert (await h.api.delete(root + base)).status_code == 503
+    assert db_item(h, it['id']).intent == intent
 
 
 async def test_startup_bad_checkout(world, running_app, settings, monkeypatch):
@@ -835,6 +896,9 @@ async def test_fork_head_and_duplicate_scope(world):
     assert detail['isCrossRepository'] and detail['headRefOid'] == world.base
     own = await eg.publish(world.repo, world.item())
     assert own['pr_number'] == 102 and own['head_sha'] == world.commit
+    with pytest.raises(ApiError, match='Base ref'):
+        await eg._create(dict(world.repo, base='release'), world.item(), 'missing target')
+    git(world.path, 'push', 'origin', 'main:release')
     different = await eg._create(dict(world.repo, base='release'), world.item(), 'different target')
     assert different['number'] == 103
     with pytest.raises(ApiError, match='already exists'):
@@ -856,18 +920,142 @@ async def test_fake_closure_and_pull_filters(world):
         assert row['number'] == 101 and row['head']['sha'] == revised
 
 
+async def verified_task(world, running_app, monkeypatch):
+    from backend.app import engineering_queue as q
+    from test_engineering import Fake, as_owner, by_title, task, tick
+
+    fake = Fake()
+    monkeypatch.setitem(sys.modules, 'backend.app.engineering_force', fake.modules()[0])
+    monkeypatch.setattr(q, 'TICK', 3600)
+    monkeypatch.setattr(q, 'INSPECT_SECONDS', 3600)
+    h = await running_app()
+    as_owner(h)
+    monkeypatch.setattr(gh_limits.LIMITER.cfg, 'mutation_gap', 0.0)
+    repo = q.create_repo(h.ctx, SLUG, str(world.path), 'main')
+    q.update_repo(h.ctx, repo['id'], dict(project_id='p1', team_id='t1', mode='manual'))
+    await task(h, repo, 'Widget')
+    await tick(h)
+    fake.finish(await by_title(h, 'Widget'), branch='waw/it-1', base_sha=world.base, commit=world.commit)
+    await tick(h)
+    it = await by_title(h, 'Widget')
+    assert it['status'] == 'verified' and it['attempt'] == 1
+    return h, repo, it, fake
+
+
+@pytest.mark.parametrize('change', ['scheduler', 'refresh', 'absence', 'identify'])
+async def test_retry_discovery_retains_proof(world, running_app, monkeypatch, change):
+    from backend.app import engineering_queue as q
+    from test_engineering import act, by_title, tick
+
+    h, repo, it, _ = await verified_task(world, running_app, monkeypatch)
+
+    async def lost(*args):
+        raise ApiError(504, 'GH_TIMEOUT', 'lost creation')
+
+    with monkeypatch.context() as mp:
+        mp.setattr(eg, '_create', lost)
+        await act(h, it, 'publish', status=504)
+    git(world.path, 'push', 'origin', ':waw/it-1')
+    absent = await act(h, it, 'refresh')
+    assert absent['reason_code'] == 'publication_absent'
+    assert (await act(h, it, 'queue'))['status'] == 'verified'
+    await eg.publish(repo, it)
+    world.update(lambda st: st['prs'].append(dict(st['prs'][0], number=102, url='other', body='other')))
+    await act(h, it, 'publish', status=409)
+    row = await by_title(h, 'Widget')
+    assert row['publication_pending'] and row['status'] == 'held' and len(row['candidates']) == 2
+    assert set(row['actions']) == {'refresh', 'abandon'}
+    await act(h, it, 'revise', {'feedback': 'discard'}, status=409)
+    if change == 'identify':
+        assert (await act(h, it, 'refresh', {'pr_number': 101}))['reason_code'] == 'publication_found'
+        assert (await act(h, it, 'queue'))['status'] == 'review'
+    elif change == 'absence':
+        world.update(lambda st: st.update(prs=[]))
+        git(world.path, 'push', 'origin', ':waw/it-1')
+        assert (await act(h, it, 'refresh'))['observation_data']['absent']
+        assert (await act(h, it, 'queue'))['status'] == 'verified'
+    else:
+        assert (await act(h, it, 'abandon'))['reason_code'] == 'candidate_confirmation'
+        world.update(lambda st: st['prs'].append(dict(st['prs'][0], number=103, url='third')))
+        if change == 'scheduler':
+            q.update_repo(h.ctx, repo['id'], dict(mode='assisted', paused=True))
+            monkeypatch.setattr(q, 'REFRESH_SECONDS', 0)
+            await tick(h)
+        else:
+            await act(h, it, 'refresh')
+        changed = await by_title(h, 'Widget')
+        assert changed['reason_code'] == 'observation_changed' and len(changed['candidates']) == 3
+        assert (await act(h, it, 'abandon'))['reason_code'] == 'candidate_confirmation'
+        assert len((await act(h, it, 'abandon'))['abandoned_prs']) == 3
+
+
+@pytest.mark.parametrize('op', ['ready', 'merge', 'lost-ready', 'missing-checkout', 'branch-taken', 'stale-merge'])
+async def test_mutation_identity_and_checkout_exits(world, running_app, monkeypatch, op):
+    from test_engineering import act, by_title, tick, db_item
+
+    h, repo, it, fake = await verified_task(world, running_app, monkeypatch)
+    if op == 'branch-taken':
+        await eg.publish(repo, world.item())
+        await act(h, it, 'publish', status=409)
+        collision = await by_title(h, 'Widget')
+        assert collision['reason_code'] == 'branch_taken' and json.loads(db_item(h, it['id']).intent)['new_branch']
+        await act(h, it, 'queue')
+        await tick(h)
+        assert fake.launches[-1]['attempt'] == 2 and not fake.launches[-1]['branch']
+        fake.finish(await by_title(h, 'Widget'), branch='waw/replacement', base_sha=world.base, commit=world.commit)
+        await tick(h)
+        assert (await act(h, it, 'publish'))['pr_number'] == 102
+        return
+    await act(h, it, 'publish')
+    if op == 'stale-merge':
+        await act(h, it, 'hold')
+        world.pr(state='MERGED')
+        shown = await act(h, it, 'refresh')
+        assert shown['held_from'] == 'merged' and shown['observation']
+        stale = await act(h, it, 'queue', {})
+        assert stale['reason_code'] == 'observation_stale' and stale['held_from'] == 'merged'
+        assert (await act(h, it, 'queue', {'observation': shown['observation']}))['status'] == 'merged'
+        return
+    if op == 'missing-checkout':
+        world.path.rename(world.tmp / 'moved')
+        world.pr(state='MERGED')
+        assert (await act(h, it, 'refresh'))['status'] == 'merged'
+        return
+    if op == 'merge':
+        await act(h, it, 'ready')
+        _green(world)
+    if op == 'lost-ready':
+        world.update(lambda st: st.update(lose_ready=True))
+        real = eg._rest_view
+        moved = world.revise('moved')
+
+        async def view(*args):
+            if world.calls('pr', 'ready'):
+                git(world.path, 'push', 'origin', 'work:waw/it-1')
+                world.pr(body='removed')
+            return await real(*args)
+
+        monkeypatch.setattr(eg, '_rest_view', view)
+    else:
+        world.pr(body='removed')
+    await act(h, it, 'merge' if op == 'merge' else 'ready', status=409)
+    held = await by_title(h, 'Widget')
+    assert held['status'] == 'held' and held['reason_code'] == 'identity_unconfirmed'
+    assert 'abandon' in held['actions'] and 'revise' not in held['actions']
+    if op == 'lost-ready':
+        assert held['intent'] == 'ready' and held['candidates'][0]['head_sha'] == moved
+    await act(h, it, 'refresh', status=409)
+    again = await by_title(h, 'Widget')
+    assert (again['observation'], again['actions']) == (held['observation'], held['actions'])
+    await act(h, it, 'abandon')
+    assert (await act(h, it, 'abandon'))['reason_code'] == 'abandoned'
+
+
 @pytest.mark.parametrize('case', ['direct', 'lost', 'edited', 'restored-open'])
 async def test_merge_ownership_and_payload_lifetime(world, running_app, monkeypatch, case):
-    from backend.app import engineering_queue as q
-    from test_engineering import act, as_owner, by_title, set_item, task, db_item
+    from test_engineering import act, by_title, db_item
 
-    h = await running_app()
-    monkeypatch.setattr(gh_limits.LIMITER.cfg, 'mutation_gap', 0.0)
-    as_owner(h)
-    repo = q.create_repo(h.ctx, SLUG, str(world.path), 'main')
-    it = await task(h, repo, 'Widget')
-    set_item(h, it['id'], status='verified', branch='waw/it-1', verified_base='main', base_sha=world.base,
-             commit=world.commit, evidence='tests passed')
+    h, repo, it, _ = await verified_task(world, running_app, monkeypatch)
     if case == 'restored-open':
         create = eg._create
 
@@ -1060,6 +1248,21 @@ async def test_fake_merge_preserves_new_base_files(world, method):
     assert git(world.remote, 'show', '-s', '--format=%P', 'main').split() == ([base, world.commit] if method == 'merge' else [base])
 
 
+async def test_fake_rebase_refuses_merge_only_changes(world):
+    base = commit(world.path, 'base', 'current', 'advance base')
+    git(world.path, 'push', 'origin', 'main')
+    git(world.path, 'checkout', 'work')
+    git(world.path, 'merge', '--no-commit', 'main')
+    sha = commit(world.path, 'resolution', 'keep me', 'merge pinned base')
+    git(world.path, 'checkout', 'main')
+    item = world.item(commit=sha, base_sha=base)
+    await eg.publish(world.repo, item)
+    _green(world)
+    with pytest.raises(ApiError, match='nonlinear'):
+        await eg.merge(dict(world.repo, merge_method='rebase'), dict(item, published_sha=sha))
+    assert world.remote_head('main') == base and world.read()['prs'][0]['state'] == 'OPEN'
+
+
 async def test_unpublished_head_cannot_be_readied_or_merged(world):
     await eg.publish(world.repo, world.item())
     _green(world)
@@ -1216,6 +1419,80 @@ async def test_check_pr_reports_state_ci_feedback_and_approval(world):
     assert (await eg.check_pr(world.repo, world.item()))["pr_state"] == "merged"
 
 
+@pytest.mark.parametrize('connection', ['checks', 'reviews', 'threads', 'comments'])
+@pytest.mark.parametrize('missing', ['connection', 'nodes', 'pageInfo', 'hasNextPage'])
+async def test_partial_page_is_not_evidence(world, monkeypatch, connection, missing):
+    await eg.publish(world.repo, world.item())
+    world.pr(isDraft=False, checks=[_run('ok')] * 101)
+    graphql = eg._graphql
+    query = getattr(eg, connection.upper() + '_QUERY')
+    pages = 0
+
+    async def broken(q, **kw):
+        nonlocal pages
+        data = await graphql(q, **kw)
+        if q == query:
+            pages += 1
+            if connection == 'checks' and pages <= 2:
+                return data  # the first merge check succeeds; break the final validation
+            parent = data['repository']['object']['statusCheckRollup'] if connection == 'checks' else data['repository']['pullRequest']
+            if not kw['after']:
+                parent['conn']['pageInfo'].update(hasNextPage=True, endCursor='100')
+            elif missing == 'connection':
+                if connection == 'checks':
+                    data['repository']['object']['statusCheckRollup'] = None
+                else:
+                    del parent['conn']
+            elif missing == 'hasNextPage':
+                del parent['conn']['pageInfo'][missing]
+            else:
+                del parent['conn'][missing]
+        return data
+
+    monkeypatch.setattr(eg, '_graphql', broken)
+    with pytest.raises(ApiError) as error:
+        await eg.merge(world.repo, world.item(published_sha=world.commit))
+    assert error.value.code == 'ENG_GH_ANSWER' and not world.calls('pr', 'merge')
+
+
+async def test_partial_replay_preserves_feedback(world, running_app, monkeypatch):
+    from backend.app import engineering_queue as q
+    from test_engineering import act, by_title, tick
+
+    h, repo, it, fake = await verified_task(world, running_app, monkeypatch)
+    await act(h, it, 'publish')
+    world.pr(checks=[_run('ok')] * 100 + [_run('failed', 'FAILURE'), _run('x' * 4000, 'FAILURE')])
+    assert (await act(h, it, 'refresh'))['feedback_oversized'] == 1
+    q.update_repo(h.ctx, repo['id'], {'mode': 'maintenance'})
+
+    async def lost(*args):
+        raise TimeoutError
+
+    with monkeypatch.context() as mp:
+        mp.setattr(q.adapter('force'), 'launch', lost)
+        await tick(h)
+    running = await by_title(h, 'Widget')
+    assert running['status'] == 'running' and not running['mission_id'] and running['missions'][-1]['events']
+    graphql = eg._graphql
+
+    async def partial(query, **kw):
+        if query == eg.CHECKS_QUERY and kw.get('after'):
+            return {'repository': {'object': {'statusCheckRollup': None}}}
+        return await graphql(query, **kw)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(eg, '_graphql', partial)
+        row = await act(h, it, 'refresh')
+    assert row['reason_code'] == 'revision_read_failed' and row['feedback_oversized'] == 1
+    assert row['attempt'] == 1 and len(row['missions']) == 1
+    from test_engineering import db_item
+    assert db_item(h, it['id']).revised_head == 'reselect'
+    await act(h, it, 'refresh')
+    await act(h, it, 'queue')
+    await tick(h)
+    assert len(fake.launches) == 2 and fake.launches[-1]['feedback'] == 'Check failed failure'
+
+
 async def test_check_pr_pages_through_every_check_thread_and_review(world, monkeypatch):
     monkeypatch.setattr(eg, "GQL_PAGE", 2)
     await eg.publish(world.repo, world.item())
@@ -1282,10 +1559,12 @@ def _green(world: World) -> None:
 async def test_ready_marks_the_verified_draft_ready_once_and_reconciles_a_lost_answer(world):
     out = await eg.publish(world.repo, world.item())
     world.update(lambda st: st.update(lose_ready=True))
-    expect = {"pr_number": out["pr_number"], "pr_url": out["pr_url"], "pr_base": "main", "pr_state": "open"}
-    assert await eg.ready(world.repo, world.item(published_sha=world.commit)) == expect
+    expect = {"pr_number": out["pr_number"], "pr_url": out["pr_url"], "pr_base": "main", "pr_state": "open",
+              'head_sha': world.commit, 'verified': True}
+    observed = await eg.ready(world.repo, world.item(published_sha=world.commit))
+    assert expect.items() <= observed.items()
     assert world.read()["prs"][0]["isDraft"] is False
-    assert await eg.ready(world.repo, world.item(published_sha=world.commit)) == expect
+    assert await eg.ready(world.repo, world.item(published_sha=world.commit)) == observed
     assert len(world.calls("pr", "ready")) == 1
 
     with pytest.raises(ApiError) as e:

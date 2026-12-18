@@ -38,7 +38,7 @@ Errors are `ApiError`s: the `ENG_GH_*` / `ENG_GIT_*` codes below, or the usual `
 | `eligible(repo, item)` | reads the issue again (REST `issues/{number}`) right before an autonomous run: it must still exist in this repository (not transferred — the answer's `repository_url` is checked — or deleted), match `item["url"]` when given, be open, be an issue, not be locked, and pass `repo["labels"]` and any additional `filters` | `bool` (`False` for an item without an issue number) |
 | `publish(repo, item)` | pushes the commit to the item branch, then creates the draft PR (`Fixes #number`, evidence, commit, hidden marker `<!-- waw-engineering-item: id -->`) or updates title and body through REST. Shortens the description first and neutralizes closing keywords in copied text. | `{pr_number, pr_url, pr_base, published_sha}` |
 | `check_pr(repo, item)` | reads the PR, reviews, threads, comments and head checks | `{pr_number, pr_url, pr_state, pr_base, ci, feedback, feedback_events, head_sha, verified, approved, merge_queued?, remote_head?}` |
-| `ready(repo, item)` | marks the draft ready for review, only when it is at the verified commit | `{pr_number, pr_url, pr_base, pr_state}` |
+| `ready(repo, item)` | marks the draft ready for review, only when it is at the verified commit | verified post-write `check_pr` observation |
 | `merge(repo, item)` | confirms the merged PR, including after a lost response | `{pr_number, pr_url, pr_state: "merged", pr_base, head_sha, verified: true}` |
 | `fetch_base(repo)` | fetches the scoped remote base into a fresh private ref under `refs/waw-engineering/bases/`, with no configured ref mapping | commit SHA |
 | `validate_checkout(repo, commits)` | validates configured and effective remote URLs, required objects and `merge-base --is-ancestor` for verified base/commit pairs, as at publication | `None` |
@@ -104,6 +104,13 @@ next `publish`: it is the lease for the push (see Safety), and a commit other th
 - **Targeted API calls.** Lookups, edits and status are REST / GraphQL `gh api` calls. `gh pr edit` is not used:
   gh 2.46 queries the retired Projects (classic) fields in it and fails. Only `gh pr create`, `gh pr ready` and
   `gh pr merge` are porcelain. A GraphQL answer with errors is not used to decide (`ENG_GH_ANSWER`).
+  **J:** An initial null check rollup means unknown CI. Once pagination starts, every page must include
+  the connection, node list, page information, Boolean continuation flag and next cursor when needed.
+  Missing data, including a later null rollup, raises `ENG_GH_ANSWER` for the whole read. This applies
+  to reviews, threads, comments and checks. Neither merge validation nor replay uses a partial list.
+  Ready rechecks ownership, target, verified PR head and publication lease on a lost response and returns
+  the post-write state. Contradictions leave the operation unresolved. Draft restoration and lost creation
+  also verify ownership, target and commit before accepting the result.
 - **Stale branches.** Revision missions start at the PR head, merge the pinned remote base when needed and
   repeat independent verification before publication under the old lease. A different target branch blocks
   publish, ready and merge (`ENG_GH_BASE`); the adapter never retargets a PR. Merge queue entries block writes.
@@ -111,8 +118,8 @@ next `publish`: it is the lease for the push (see Safety), and a commit other th
   waits. Once the guard records the write step, a failed confirmation read of any HTTP status leaves the outcome
   unresolved. On timeout or cancellation send SIGTERM to the process group, allow two seconds for cleanup, then
   use SIGKILL on surviving group members even after the leader and its pipes exit. Never unlink another process's lock.
-  Bound the last pipe drain to 250 ms, close the transport and reap the leader even when a child left the group.
-  Shield termination, escalation and reaping from cancellation, including cancellation during timeout cleanup.
+  Shield cleanup from caller cancellation. If loop shutdown cancels cleanup itself during the grace period,
+  immediately kill the group, close the transport and allow up to two seconds to reap the leader before propagating cancellation.
 - **Real history.** Every Git command in this adapter uses `GIT_NO_REPLACE_OBJECTS=1`. Refuse legacy
   `info/grafts` in scoped checkouts, including during replacement validation and publication.
 - **Base refs.** Remove private fetch refs on unclaimed paths. Carry a claimed pin in the frozen launch input
@@ -121,6 +128,14 @@ next `publish`: it is the lease for the push (see Safety), and a commit other th
   under `engineering:pin_store`. Before scheduling fetches prune only this store's orphan UUIDs at actual
   checkout roots. Protect running snapshots across linked worktrees. Leave other stores and legacy unscoped
   refs alone. Log per-path failures and retry next startup. Never prune a parent discovered above a lost checkout.
+  When restoring the same installation, keep `engineering:pin_store`. For a separate installation sharing
+  a checkout, remove the key from the **stopped copy** before its first start. Run this in the copied state directory:
+
+  ```sh
+  sqlite3 workspace.sqlite3 "DELETE FROM kv_settings WHERE key='engineering:pin_store';"
+  ```
+
+  The copy will generate its own namespace. Otherwise either installation can prune the other's live base pins.
 - **Publication recovery.** Read the marked PR and branch ref from GitHub even if the checkout disappeared.
   Publish returns the same observation as recovery plus `published_sha`. Check REST against GraphQL identity,
   state, draft flag, payload and refs. Contradictions raise `ENG_GH_CHANGED`. Compare the GraphQL title and body

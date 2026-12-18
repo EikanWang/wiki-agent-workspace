@@ -8,7 +8,7 @@ imported only when used:
 | Adapter | Functions (all `async`) |
 | --- | --- |
 | `backend/app/engineering_force.py` | `teams(app) -> [{project_id, project_name, team_id, name, description, provider, rehearsal}]`; `launch(app, repo, item) -> mission id`; `inspect_mission(app, repo, item) -> {status: running / failed / verified, detail, commit, branch, base_sha, evidence}` |
-| `backend/app/engineering_github.py` | `sync_issues(repo) -> [{number, title, body, labels, url}]` (every open issue); `eligible(repo, item) -> bool`; `publish(repo, item) -> {pr_number, pr_url, pr_base, published_sha}`; `check_pr` and `merge` return [PR observations](ENGINEERING_GITHUB.md); `ready(repo, item) -> {pr_state, pr_url, pr_base, pr_number}` |
+| `backend/app/engineering_github.py` | `sync_issues(repo) -> [{number, title, body, labels, url}]` (every open issue); `eligible(repo, item) -> bool`; `publish(repo, item) -> {pr_number, pr_url, pr_base, published_sha}`; `check_pr`, `ready` and `merge` return [PR observations](ENGINEERING_GITHUB.md) |
 
 `repo` and `item` are the full public dictionaries below. A missing adapter is reported, never fatal: `GET` lists
 it in `errors`, a sync answers 502, dispatch holds the item before claiming an attempt.
@@ -17,10 +17,14 @@ it in `errors`, a sync answers 502, dispatch holds the item before claiming an a
 
 All under `/api/v1/engineering`, for the server's owner signed in with GitHub only (`require_owner`; anyone else
 gets 403, a server without `gh` 503). Mutations need the CSRF token like every other route.
+If startup recovery fails, `recovery_failed: true` means scheduling is off and Engineering is read-only.
+GETs still work. Every item has `actions: []`. All Engineering POSTs and DELETEs return HTTP 503
+`ENG_RECOVERY_FAILED`: `Engineering recovery failed. Scheduling and changes are disabled until restart.`
+Inspect the startup log, correct the failure and restart. No interrupted operation can be accepted in this state.
 
 | Route | Does |
 | --- | --- |
-| `GET ""` | `{repos, items, teams, errors?}` |
+| `GET ""` | `{repos, items, teams, errors?, recovery_failed: boolean}` |
 | `GET /projects` | `{projects: [{project_id, name}], live_enabled, providers}` for editable Studio projects and live agent CLIs. |
 | `POST /teams` `{project_id, name?, provider?, model?}` | `{project_id, project_name, team_id, name, description, provider, rehearsal}`. Without a provider, a rehearsal team with simulated replies. |
 | `POST /repos` `{slug, path, base}` | Adds a repository (`owner/name`; an absolute Git checkout; a branch name). 409 if the slug is added already. |
@@ -38,16 +42,24 @@ gets 403, a server without `gh` 503). Mutations need the CSRF token like every o
 auto_sync, error, synced_at`.
 **Item**: `id, repo_id, source, title, body, number, url, labels, priority, depends_on, conflicts, status, held_from,
 detail, mission_id, missions, attempt, run_key, commit, branch, base_sha, evidence, pr_number, pr_url, pr_state, ci,
-feedback, feedback_omitted, feedback_oversized, attempts_left, reason_code, issue_closed, head_sha, published_sha, approved, pr_base, merge_queued, intent, launching, publication_pending, marker, candidates, observation, actions, abandoned_prs, created_at, updated_at`.
+feedback, revision_instructions, feedback_omitted, feedback_oversized, attempts_left, reason_code, issue_closed, head_sha, published_sha, approved, pr_base, merge_queued, intent, launching, publication_pending, marker, candidates, observation, observation_data, actions, abandoned_prs, created_at, updated_at`.
+`observation_data` is the exact stored confirmation object, `{}` when empty. The token covers `id`,
+`[attempt, branch, commit]` and this object. It contains `candidates`, `absent: true`, or the PR fields
+`pr_number, pr_url, pr_state, head_sha, pr_base, marked`, plus optional `payload` (incomplete description
+digest) and `remote_head`. Show `remote_head` separately from the PR head: omitted means unread, null
+means the branch is absent, a string is its live SHA. `abandoned_prs` retains observed live heads.
 `actions: string[]` lists admitted item routes at read time. The names are `queue`, `hold`, `retry`, `publish`,
 `refresh`, `merge`, `revise`, `edit`, `ready`, `abandon`, `release-launch`. Render controls from this field.
 Admission assumes valid input; GitHub, Studio and execution checks can still fail. Busy items list no actions.
 `observation: string` is an opaque digest of this item's work and confirmation, empty without evidence. Freeze
 the token displayed when opening a dialog. Send `{observation: token}` on Queue (including Release) or Abandon,
 and a map keyed by item ID on dispatch. Do not substitute a later token. A missing or superseded token cannot
-confirm a merge or discard observed work. HTTP 200 returns the hold and `observation_stale`; inspect the latest
+confirm a merge or discard observed work. HTTP 200 returns the current status and `observation_stale`; inspect the latest
 item before resubmitting. The matching token still requires a matching fresh read. First discovery and local
 abandonment without a remote observation require no token. Candidate detachment still needs two Abandon reads.
+Every nonempty Queue token is checked, including on bulk dispatch, even after work was abandoned. A stale
+request does no GitHub read and preserves approval, CI and check time. Outside a current confirmation hold
+the stale diagnostic is response-only, so the new work retains its own admission and diagnostic.
 `marker` is the exact sanitized PR marker string, also returned as `details.marker` on discovery errors.
 `feedback_oversized` counts distinct outstanding events too large for a revision, including those outside the
 stored window, even when other events fit. `attempts_left` is the nonnegative remaining count under both
@@ -107,7 +119,10 @@ any idle status ─hold→ held ─queue→ (back where it was, or queued)      
   release. A changed head or target holds work for inspection. Refresh also reconciles unresolved writes.
 - **merge**: a `review` item whose pull request is `open`. GitHub may queue the merge; the item stays in review until GitHub confirms it merged.
 - **revise**: finished work (a branch or pull request) with your feedback (or the pull request's): queued as a
-  revision; the agent gets `item.feedback`, the branch and pull request.
+  revision. `revision_instructions: string` holds the pending owner text, empty when none. The worker gets
+  it as `feedback` with any base instruction. The public `feedback` remains the observed GitHub summary.
+  **K:** Refresh updates feedback, events and counts even while queued. Instructions survive Hold, missing
+  receipt, read failure and release until delivery, replacement or abandonment.
 - **edit**: priority, dependencies (same repository, never a cycle: 409), conflict keys. Sets `pinned`: syncs no
   longer change those three. Reject publication freeze (`PUBLICATION_PENDING`), busy or interrupted actions
   (`ITEM_BUSY`) and pending merge (`ENG_GH_MERGE_QUEUED`), all 409. Idle metadata edits do not release holds.
@@ -127,7 +142,7 @@ token-checked read through `queue`. `refresh` and eligible `abandon` remain avai
 | GitHub merge queue (`merge_queued`) | Queue, Retry, Revise, Publish, Ready, Merge and Edit. |
 | `head_changed`, `head_unverified`, `target_changed`, `pr_closed`, `closed_head_changed`, `merge_disputed` | Queue, Retry, Revise, Publish, Ready, Merge. |
 | `identity_unconfirmed`, `candidate_confirmation`, `confirmation_pending`, `github_error`, `revision_read_failed`, `finished_read_failed` | Same six actions. Recover ownership, access or consistency, then Refresh. |
-| `observation_changed`, `observation_stale` | Same six except Queue to confirm a currently verified merge with the displayed token. |
+| `observation_changed`, `observation_stale` | Same six except Queue to confirm a currently verified merge with the displayed token. Positive absence still allows normal release and revision. |
 | Closed issue or zero `attempts_left` | Queue for new work, Retry and Revise. Existing verified work can still land. |
 
 A successful read of a restored open PR changes an ordinary condition hold to `pr_restored`. Reopening a
@@ -148,12 +163,12 @@ Apply the first matching protection before the ordinary status. `refresh` is rea
 | Current unresolved publication | Refresh or Abandon to discover the PR and branch. No replacement until identification or positive absence. |
 | Branch only | Inspect and repeat Abandon against a stable branch or restore the PR and refresh. |
 | Both absent | Release to publish, revise to replace, or abandon after another read. |
-| Ambiguous publication candidates | Inspect all candidates; Abandon twice with the same set, or restore the marker only on your own PR and Refresh with its number. |
+| Ambiguous publication candidates | Also applies on retry with retained proof. Inspect all candidates; Abandon twice with the same set, restore ownership and Refresh by number, or Refresh after renewed positive absence. |
 | Recorded PR lost ownership, including interrupted Ready or Merge | Refresh after restoring ownership or Abandon twice by number. Detachment clears the operation without satisfying dependants. |
-| Pending candidate confirmation | Equal scheduled reads preserve it even when paused. Repeat Abandon to detach. |
-| Changed observation | Inspect the changed fields and new observation before confirming again. |
-| Stale dialog | Inspect the current evidence. Use its token for Queue on a verified merge or Abandon on detachable work. |
-| Failed or contradictory read | Restore consistent access and refresh for new evidence. |
+| Pending candidate confirmation | Equal scheduled and explicit reads preserve it even when paused. Repeat Abandon to detach. |
+| Changed observation | Inspect the new evidence. Changed candidates found by Refresh or scheduler need two Abandons; Abandon itself counts as the first read of a changed set. |
+| Stale dialog | Inspect current evidence. Use its token for Queue on a verified merge or Abandon on detachable work. A retired assignment cannot be queued from the old dialog. |
+| Failed or contradictory read | Restore consistent access and refresh for new evidence. Release a queued manual revision to deliver the original instructions. |
 | Identified incomplete open publication | Repair and refresh, release to verified to republish, or close and refresh before Abandon. |
 | Recovered complete open publication | Release to review. |
 | Interrupted Ready or Merge, owned open PR | Refresh, inspect the result and release. Close on GitHub before abandonment. |
@@ -285,6 +300,11 @@ Whatever the mode, queued items run and the owner can do every action. What the 
 
 ## Remote actions and restarts
 
+**I:** Publish, Ready, Merge, launch checks, Refresh, Abandon and the scheduler reconcile candidate evidence
+identically. Lost ownership holds a recorded PR for inspection. A publication with retained proof freezes
+again, including during preflight. Only a first collision without any possible write allows a new branch.
+Only owner Abandon starts detachment; the decision stage is outside the token.
+
 Publish, ready and merge persist intent (operation, attempt key, repository, target, branch, previous head,
 verified SHA, PR number, publication title/body fingerprint and timestamp). Each write records its step and rechecks policy, including after quota
 waits. A policy change can stop the operation with 409 `POLICY_CHANGED`. Refresh and writes are serialized.
@@ -326,7 +346,7 @@ item with its work intact. Inspect the returned state before reporting abandonme
 | Confirmed missing launch, with or without key | `Launch released after Studio confirmed no mission` |
 | Replay refused | `Automatic launch no longer authorized` or `Assignment settings changed` |
 | 409 `ATTEMPTS_EXHAUSTED` | `all {limit} attempts are used ({attempt} made)` |
-| Changed confirmation | `GitHub observation changed: {fields}. {current diagnostic}` (candidate differences: `candidate #{number} added`, `candidate #{number} removed`, or `candidate #{number} {field}`) |
+| Changed confirmation | `GitHub observation changed: {fields}. {current diagnostic}` (live branch: `remote_head {old} → {new}` with SHA, `unread` or `absent`; candidates: `candidate #{number} added`, `candidate #{number} removed`, or `candidate #{number} {field}`) |
 | No evidence | `Publication unresolved; GitHub did not confirm the absence of pull requests` |
 | Branch alone | `No PR found for {branch} (branch {sha}); refresh or abandon after checking GitHub` |
 | Both absent | `No PR found for {branch} (branch missing); release to publish or abandon` |

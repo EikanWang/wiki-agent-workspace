@@ -181,7 +181,7 @@ JSON values by key (`backend/app/kv.py`). `<repo>` is `owner/name` in lower case
 
 | Key | Value |
 | --- | --- |
-| `engineering:pin_store` | Stable UUID (32 hex digits) identifying this database's private Git base refs. |
+| `engineering:pin_store` | Stable UUID (32 hex digits) identifying this database's private Git base refs. Keep it when restoring the same installation. For a separate installation sharing a checkout, run `sqlite3 workspace.sqlite3 "DELETE FROM kv_settings WHERE key='engineering:pin_store';"` in the stopped copy's state directory before first start. Otherwise either installation can prune the other's live pins. |
 | `agent_defaults` | Default agent for new sessions: `{provider, model, variant}`. Also the provider / model / variant of the global layer of agent preferences. |
 | `agent_prefs` | Agent preferences (`agent_prefs.py`): `{global: {system_id?, instructions?}, features: {<feature>: config}}`. A config is a partial `{provider, model, variant, system_id, instructions}` (strings; a missing field is inherited, `""` clears it; a model / variant is only stored with its provider). `<feature>` is one of `discussion`, `chat`, `local`, `machine`, `review`, `development`, `root_cause`, `diff`, `commit`, `preview`, `rendering`, `learning`, `analysis`, `background`, `studio`. |
 | `agent_prefs:project:<project>` | Per-project agent preferences `{<feature>: config}`; `<project>` defaults to a `workspaces.id`. |
@@ -337,8 +337,9 @@ its runs to a merged pull request.
 | `pr_url` | TEXT | Its link. |
 | `pr_state` | VARCHAR(10) | `draft`, `open`, `merged`, `closed`, `conflict` (empty: none). |
 | `ci` | VARCHAR(10) | `pending`, `passed`, `failed`, `unknown`. |
-| `feedback` | TEXT | The pull request's actionable feedback, or what a queued revision addresses. |
-| `abandoned_prs` | TEXT (JSON) | Confirmed abandonment history: `{attempt, pr_number, pr_url, pr_state, head_sha, pr_base, detail, marked?}`. One row per candidate, `marked` reports a branch, repository and marker match. Preserved when starting over. |
+| `feedback` | TEXT | Latest observed pull request feedback summary, including while a manual revision is queued. |
+| `revision_instructions` | TEXT | Pending owner revision text. Empty by default; cleared on delivery, replacement or abandonment. |
+| `abandoned_prs` | TEXT (JSON) | Confirmed abandonment history: `{attempt, pr_number, pr_url, pr_state, head_sha, pr_base, detail, marked?, remote_head?, payload?}`. One row per candidate. `marked` reports a branch, repository and marker match. Live branch SHA is null for absent, omitted for unread. Preserved when starting over. |
 | `revised_head` | VARCHAR(64) | PR head when the last revision was queued, or `reselect` after confirmed non-delivery of feedback, including a refunded attempt. Explicit Revise replaces this flag. |
 | `head_sha` | VARCHAR(64) | The pull request's head commit at the last check. |
 | `published_sha` | VARCHAR(64) | The commit last published successfully (the run's `commit`); kept across revisions, apart from `head_sha`. |
