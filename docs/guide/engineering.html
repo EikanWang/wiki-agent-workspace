@@ -8,7 +8,7 @@
 <header><a href="index.html">Wiki Agent Workspace / User guide</a></header>
 <main>
 <h1 id="engineering">Engineering</h1>
-<details><summary>On this page</summary><ul><li><a href="#topic-6">Before you start</a></li><li><a href="#topic-14">Connect and plan</a></li><li><a href="#topic-17">Suggest triage</a></li><li><a href="#topic-20">Choose a team</a></li><li><a href="#topic-23">Run work</a></li><li><a href="#topic-26">Follow a mission</a></li><li><a href="#topic-29">Publish and merge</a></li><li><a href="#topic-37">When something stops</a></li><li><a href="#topic-161">Automation</a></li><li><a href="#topic-218">Eligible labels</a></li><li><a href="#topic-221">Analytics</a></li></ul></details>
+<details><summary>On this page</summary><ul><li><a href="#topic-6">Before you start</a></li><li><a href="#topic-14">Connect and plan</a></li><li><a href="#topic-17">Suggest triage</a></li><li><a href="#topic-20">Choose a team</a></li><li><a href="#topic-23">Run work</a></li><li><a href="#topic-26">Follow a mission</a></li><li><a href="#topic-29">Publish and merge</a></li><li><a href="#topic-37">When something stops</a></li><li><a href="#topic-185">Automation</a></li><li><a href="#topic-242">Eligible labels</a></li><li><a href="#topic-245">Analytics</a></li></ul></details>
 <p>Open <strong>Engineering</strong> as the local owner. Start with a trusted checkout and a single issue. The
 <a href="../ENGINEERING.md">Engineering design</a> describes the full lifecycle and automation policies.</p>
 <p id="topic-6"><strong>Before you start.</strong> Engineering opens only when you are <a href="signing-in.html#signing-in">signed in with GitHub</a> as the
@@ -75,7 +75,8 @@ whether GitHub has merged it.</p>
 edit the feedback and <strong>Send revision</strong>. When the item is verified again, <strong>Publish</strong> updates the pull
 request. The earlier approval no longer counts, because the commit changed.</p>
 </blockquote>
-<p id="topic-37"><strong>When something stops.</strong> Engineering holds an item instead of guessing, and the item says why.</p>
+<p id="topic-37"><strong>When something stops.</strong> Engineering holds an item instead of guessing, and the item says why. A hold is
+lifted only by you: whatever a <strong>Refresh</strong> or <strong>Abandon</strong> finds, the item stays held until you release it.</p>
 <table>
 <thead>
 <tr>
@@ -87,6 +88,14 @@ request. The earlier approval no longer counts, because the commit changed.</p>
 <tr>
 <td>A publish, mark-ready or merge whose outcome is unknown (a timeout, a restart)</td>
 <td>Look at the pull request on GitHub, then <strong>Refresh</strong>. Engineering reads what GitHub has and continues from there; it sends nothing again until then.</td>
+</tr>
+<tr>
+<td>A first publication may have reached GitHub and its pull request is not identified</td>
+<td>The item accepts only <strong>Refresh</strong> and <strong>Abandon</strong> until the pull request is found or known to be absent. If several pull requests match the branch, inspect them on GitHub and enter the intended one in <strong>PR number for Refresh (optional)</strong>.</td>
+</tr>
+<tr>
+<td>A verified merge was found while the item was on hold</td>
+<td><strong>Release</strong> accepts the merge. Items that depend on it wait until you do.</td>
 </tr>
 <tr>
 <td>The pull request's head is not the published commit</td>
@@ -102,7 +111,7 @@ request. The earlier approval no longer counts, because the commit changed.</p>
 </tr>
 <tr>
 <td>The pull request was closed without merging</td>
-<td>Reopen it on GitHub and <strong>Refresh</strong>, or choose <strong>Abandon</strong>. Abandoning checks GitHub once more, then forgets the branch and pull request here and keeps the attempt history; the next <strong>Queue</strong> starts over with a new branch. Until then the item keeps its conflict keys, and it does not satisfy items that depend on it.</td>
+<td>Reopen it on GitHub and <strong>Refresh</strong>, or choose <strong>Abandon</strong>. Abandoning checks GitHub once more, then forgets the branch and pull request here and keeps the attempt history, including the abandoned pull request; the next <strong>Queue</strong> starts over with a new branch. If the check finds something new, such as a changed head or a merge, nothing is abandoned: the item shows what was found, and a second <strong>Abandon</strong> confirms. Until then the item keeps its conflict keys, and it does not satisfy items that depend on it.</td>
 </tr>
 <tr>
 <td>The pull request was merged at a commit that is not the verified one</td>
@@ -125,8 +134,12 @@ request. The earlier approval no longer counts, because the commit changed.</p>
 <td>The item stays running and keeps its slot. Inspect the mission in Studio, then <strong>Refresh</strong> to recover the same attempt. If Studio has no mission for it, <strong>Release launch</strong> gives up that launch: the item is held, the attempt stays counted and <strong>Retry</strong> starts the next one.</td>
 </tr>
 <tr>
-<td>The issue was closed on GitHub</td>
-<td>Reopen it on GitHub, then <strong>Sync issues</strong> in <strong>Repositories</strong>.</td>
+<td>Review feedback is too long to send to the team</td>
+<td>Open <strong>Request revision</strong> and send your own shorter instructions, or have the feedback shortened on GitHub, then <strong>Refresh</strong> and <strong>Release</strong>. When some feedback was left out, the item says how many observations and links to the pull request.</td>
+</tr>
+<tr>
+<td>The issue was closed, locked or moved on GitHub</td>
+<td>Reopen, unlock or restore it on GitHub, then <strong>Sync issues</strong> in <strong>Repositories</strong>. Queueing it yourself does not override this.</td>
 </tr>
 <tr>
 <td>The issue lost its eligible label</td>
@@ -134,14 +147,14 @@ request. The earlier approval no longer counts, because the commit changed.</p>
 </tr>
 <tr>
 <td>The checkout was moved or deleted while work is outstanding</td>
-<td>In <strong>Repositories</strong>, choose <strong>Replace checkout</strong> and enter the path of another checkout of the same GitHub repository. Engineering switches only if that checkout contains every commit the outstanding work needs.</td>
+<td>In <strong>Repositories</strong>, choose <strong>Replace checkout</strong> and enter the path of another checkout of the same GitHub repository. Engineering switches only if that checkout contains every commit the outstanding work needs, with their history; deepen a shallow clone first.</td>
 </tr>
 </tbody>
 </table>
 <p>While a repository has running or unlanded work, its checkout and base branch are locked: land or
 abandon that work first, or use <strong>Replace checkout</strong> to point at another checkout of the same
 repository. The setup command can always be changed and applies to later missions.</p>
-<p id="topic-161"><strong>Automation.</strong> Each repository has a <strong>Policy</strong>. Every policy includes the previous ones:</p>
+<p id="topic-185"><strong>Automation.</strong> Each repository has a <strong>Policy</strong>. Every policy includes the previous ones:</p>
 <table>
 <thead>
 <tr>
@@ -172,7 +185,7 @@ repository. The setup command can always be changed and applies to later mission
 </tr>
 </tbody>
 </table>
-<p id="topic-218"><strong>Eligible labels</strong> limits which issues the last two policies take from the backlog (empty: every open
+<p id="topic-242"><strong>Eligible labels</strong> limits which issues the last two policies take from the backlog (empty: every open
 issue). A local task is never started from the backlog automatically, but once you have queued it, those
 policies retry and revise it like an issue. <strong>Token limit per issue</strong> stops new attempts once an issue
 has used that many tokens across all attempts (0: no limit). With a limit, an issue whose usage cannot
@@ -182,7 +195,7 @@ costs are not recorded yet: cost shows as unknown once work has run, and it cann
 issues. Engineering asks you to confirm any change that lets more run or be spent without you: a wider
 policy, more or no labels, more attempts, a higher or removed token limit. Start with <strong>Manual</strong> or
 <strong>Assisted</strong>, one repository and one item, and widen the policy after you have reviewed a result.</p>
-<p id="topic-221"><strong>Analytics</strong> counts items by status and repository, how many reach merge, attempts per merge, and the
+<p id="topic-245"><strong>Analytics</strong> counts items by status and repository, how many reach merge, attempts per merge, and the
 measured tokens and cost.</p>
 <nav><span>← <a href="monitors-saved-github-searches.html">Monitors (saved GitHub searches)</a></span><span><a href="pr-development.html">PR Development</a> →</span></nav>
 </main>

@@ -951,23 +951,27 @@ whether GitHub has merged it.
 > edit the feedback and **Send revision**. When the item is verified again, **Publish** updates the pull
 > request. The earlier approval no longer counts, because the commit changed.
 
-**When something stops.** Engineering holds an item instead of guessing, and the item says why.
+**When something stops.** Engineering holds an item instead of guessing, and the item says why. A hold is
+lifted only by you: whatever a **Refresh** or **Abandon** finds, the item stays held until you release it.
 
 | What you see | What to do |
 | --- | --- |
 | A publish, mark-ready or merge whose outcome is unknown (a timeout, a restart) | Look at the pull request on GitHub, then **Refresh**. Engineering reads what GitHub has and continues from there; it sends nothing again until then. |
+| A first publication may have reached GitHub and its pull request is not identified | The item accepts only **Refresh** and **Abandon** until the pull request is found or known to be absent. If several pull requests match the branch, inspect them on GitHub and enter the intended one in **PR number for Refresh (optional)**. |
+| A verified merge was found while the item was on hold | **Release** accepts the merge. Items that depend on it wait until you do. |
 | The pull request's head is not the published commit | Someone else pushed to the branch. Inspect it on GitHub before continuing. |
 | The pull request targets another branch than the work was verified for | Restore its base on GitHub, then **Refresh**. |
 | The verified commit, the published commit and the pull request's head do not match | **Refresh**. **Mark ready for review** and **Merge** are refused until all three are the same commit. |
-| The pull request was closed without merging | Reopen it on GitHub and **Refresh**, or choose **Abandon**. Abandoning checks GitHub once more, then forgets the branch and pull request here and keeps the attempt history; the next **Queue** starts over with a new branch. Until then the item keeps its conflict keys, and it does not satisfy items that depend on it. |
+| The pull request was closed without merging | Reopen it on GitHub and **Refresh**, or choose **Abandon**. Abandoning checks GitHub once more, then forgets the branch and pull request here and keeps the attempt history, including the abandoned pull request; the next **Queue** starts over with a new branch. If the check finds something new, such as a changed head or a merge, nothing is abandoned: the item shows what was found, and a second **Abandon** confirms. Until then the item keeps its conflict keys, and it does not satisfy items that depend on it. |
 | The pull request was merged at a commit that is not the verified one | Inspect the merge on GitHub. The item is held and does not satisfy items that depend on it. **Abandon** releases its conflict keys; it does not undo the merge. |
 | Verified or failed work that was never published and that you no longer want, including an item that has used all its attempts | **Abandon**. Engineering forgets the result and its branch and releases the conflict keys; nothing is deleted from the checkout or GitHub. If a publication may have started, it checks GitHub first and keeps any pull request it finds. The attempts stay counted. |
 | The verified base is unknown | **Queue** the item for a fresh verification. |
 | The remote base branch cannot be fetched, or the team is unavailable | Fix the cause and queue the item again. No attempt was used. |
 | A launch could not be confirmed in Agent Studio | The item stays running and keeps its slot. Inspect the mission in Studio, then **Refresh** to recover the same attempt. If Studio has no mission for it, **Release launch** gives up that launch: the item is held, the attempt stays counted and **Retry** starts the next one. |
-| The issue was closed on GitHub | Reopen it on GitHub, then **Sync issues** in **Repositories**. |
+| Review feedback is too long to send to the team | Open **Request revision** and send your own shorter instructions, or have the feedback shortened on GitHub, then **Refresh** and **Release**. When some feedback was left out, the item says how many observations and links to the pull request. |
+| The issue was closed, locked or moved on GitHub | Reopen, unlock or restore it on GitHub, then **Sync issues** in **Repositories**. Queueing it yourself does not override this. |
 | The issue lost its eligible label | Automatic work on it stops. Queue it yourself if it should still run. |
-| The checkout was moved or deleted while work is outstanding | In **Repositories**, choose **Replace checkout** and enter the path of another checkout of the same GitHub repository. Engineering switches only if that checkout contains every commit the outstanding work needs. |
+| The checkout was moved or deleted while work is outstanding | In **Repositories**, choose **Replace checkout** and enter the path of another checkout of the same GitHub repository. Engineering switches only if that checkout contains every commit the outstanding work needs, with their history; deepen a shallow clone first. |
 
 While a repository has running or unlanded work, its checkout and base branch are locked: land or
 abandon that work first, or use **Replace checkout** to point at another checkout of the same
