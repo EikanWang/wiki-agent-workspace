@@ -6,7 +6,7 @@ import { api } from "../api";
 export type Mode = "manual" | "assisted" | "development" | "maintenance" | "automatic";
 export type Priority = "high" | "medium" | "low";
 export type Status = "backlog" | "queued" | "running" | "failed" | "verified" | "review" | "merged" | "closed" | "held";
-export type Action = "queue" | "hold" | "retry" | "publish" | "ready" | "refresh" | "merge" | "revise" | "edit" | "abandon";
+export type Action = "queue" | "hold" | "retry" | "publish" | "ready" | "refresh" | "merge" | "revise" | "edit" | "abandon" | "release-launch";
 
 export interface Repo {
   synced_at: string; token_limit: number;
@@ -18,7 +18,7 @@ export interface Item {
   source: "github" | "manual"; held_from: Status | ""; intent: "publish" | "ready" | "merge" | "";
   published_sha: string; created_at: string; updated_at: string;
   missions: { attempt: number; run_key: string; project_id?: string; mission_id: string; kind: "run" | "revision"; status: string;
-    started_at: string; finished_at: string; detail?: string }[];
+    authority?: "owner" | "queue" | "retry" | "revise"; candidate?: string; started_at: string; finished_at: string; detail?: string }[];
   id: string; repo_id: string; title: string; body: string; number: number | null; url: string; labels: string[];
   priority: Priority; depends_on: string[]; conflicts: string[]; status: Status; detail: string; mission_id: string;
   attempt: number; commit: string; branch: string; base_sha: string; evidence: string; pr_number: number | null;
@@ -55,7 +55,7 @@ export const byPriority = (a: Item, b: Item) =>
   (PRIORITY_RANK[a.priority] ?? 1) - (PRIORITY_RANK[b.priority] ?? 1) || (a.number ?? Infinity) - (b.number ?? Infinity) || a.title.localeCompare(b.title);
 
 export const ACTION_LABEL: Record<Action, string> = {
-  ready: "Mark ready for review", abandon: "Abandon",
+  ready: "Mark ready for review", abandon: "Abandon", "release-launch": "Release launch",
   queue: "Queue", hold: "Hold", retry: "Retry", publish: "Publish", refresh: "Refresh", merge: "Merge", revise: "Request revision", edit: "Save triage",
 };
 
@@ -66,16 +66,19 @@ export const baseMismatch = (i: Item, r?: Repo) => !!(i.pr_number && !done(i.sta
 export const unlanded = (i: Item) => !done(i.status) && !!(["running", "verified", "review"].includes(i.status)
   || i.branch || i.pr_number || i.commit || i.intent);
 export const missingLaunch = (i: Item) => i.status === "running" && !i.mission_id;
+export const verifiedHead = (i: Item) => !!i.commit && i.commit === i.published_sha && i.commit === i.head_sha;
 export function can(item: Item, action: Action, repo?: Repo): boolean {
-  if (action === "refresh") return missingLaunch(item) ? !!item.run_key && !repo?.paused && !item.detail.includes("frozen input unavailable")
-    : item.status !== "merged" && (item.pr_number != null || item.intent === "publish" || item.status === "running");
-  if (item.intent || item.merge_queued) return false;
-  if (action === "abandon") return item.status === "held" && item.pr_state === "closed" && !!item.pr_number;
+  if (action === "refresh") return missingLaunch(item) ? !!item.run_key : item.status !== "merged" && (item.pr_number != null
+    || item.intent === "publish" || item.status === "running" || item.detail.startsWith("Publication incomplete:"));
+  if (item.intent) return false;
+  if (action === "release-launch") return missingLaunch(item) && !!item.run_key;
+  if (action === "abandon") return item.status !== "running" && unlanded(item)
+    && (!item.pr_number || (item.status === "held" && ["closed", "merged"].includes(item.pr_state)));
+  if (item.merge_queued) return false;
   if (action === "edit") return true;
-  if (item.pr_state === "closed" || baseMismatch(item, repo)) return false;
+  if (["closed", "merged"].includes(item.pr_state) || baseMismatch(item, repo)) return false;
   const budget = !repo || item.attempt < repo.max_attempts;
-  const review = item.status === "review" && item.pr_number != null && !stale(item)
-    && (!item.commit || !item.head_sha || item.commit === item.head_sha);
+  const review = item.status === "review" && item.pr_number != null && verifiedHead(item);
   switch (action) {
     case "queue": return releases(item) || (budget && ["backlog", "held", "failed", "closed"].includes(item.status));
     case "hold": return !done(item.status) && item.status !== "running" && item.status !== "held";
@@ -145,6 +148,7 @@ export const BASE_RE = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*@\{)[A-Za-z0-9._/-]{1,200
 export const load = () => api<State>("GET", "/engineering");
 export const connect = (b: { slug: string; path: string; base: string }) => api<unknown>("POST", "/engineering/repos", b);
 export const saveRepo = (id: string, b: RepoSettings) => api<unknown>("POST", `/engineering/repos/${encodeURIComponent(id)}`, b);
+export const replaceCheckout = (id: string, path: string) => api<Repo>("POST", `/engineering/repos/${encodeURIComponent(id)}/replace-checkout`, { path });
 export const syncRepo = (id: string) => api<unknown>("POST", `/engineering/repos/${encodeURIComponent(id)}/sync`, {});
 export const addTask = (id: string, b: { title: string; body: string }) => api<unknown>("POST", `/engineering/repos/${encodeURIComponent(id)}/tasks`, { ...b, queue: false });
 export const removeRepo = (id: string) => api<unknown>("DELETE", `/engineering/repos/${encodeURIComponent(id)}`);
@@ -154,7 +158,7 @@ export const usage = (id: string) => api<{ items: Record<string, Usage> }>("GET"
 export const projects = () => api<Projects>("GET", "/engineering/projects");
 export const createTeam = (body: { project_id: string; name?: string; provider?: string; model?: string }) => api<Team>("POST", "/engineering/teams", body);
 export const act = (id: string, action: Action, body: Record<string, unknown> = {}) =>
-  api<unknown>("POST", `/engineering/items/${encodeURIComponent(id)}/${action}`, body);
+  api<Item>("POST", `/engineering/items/${encodeURIComponent(id)}/${action}`, action === "release-launch" ? undefined : body);
 
 /** Item counts and rates, independent of usage metering. */
 export function stats(items: Item[]) {

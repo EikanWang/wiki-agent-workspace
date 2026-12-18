@@ -28,11 +28,11 @@ const item = (over: Json = {}): Json => ({
   base_sha: "", evidence: "", pr_number: null, pr_url: "", pr_state: "", ci: "", feedback: "", head_sha: "", approved: false, ...over,
 });
 
-interface Fake { state: Json; reads: string[]; calls: { method: string; path: string; body: any }[]; fail: Map<string, { status: number; message: string; code?: string }> }
+interface Fake { state: Json; reads: string[]; calls: { method: string; path: string; body: any }[]; fail: Map<string, { status: number; message: string; code?: string; afterWrite?: boolean }> }
 
 function fresh(it: Json) {
   Object.assign(it, {
-    mission_id: "", commit: "", branch: "", base_sha: "", evidence: "", pr_number: null, pr_url: "", pr_state: "", ci: "",
+    run_key: "", mission_id: "", commit: "", branch: "", base_sha: "", evidence: "", pr_number: null, pr_url: "", pr_state: "", ci: "",
     head_sha: "", approved: false, published_sha: "", feedback: "", merge_queued: false, pr_base: "",
   });
 }
@@ -52,41 +52,40 @@ function hold(it: Json, detail: string) {
 }
 
 // The test supplies GitHub's next observation separately from the saved overview.
-function reconcile(it: Json, observation: Json, base: string, abandon: boolean) {
+function reconcile(it: Json, observation: Json, base: string) {
   const previous = it.pr_state, op = it.intent;
   it.intent = "";
-  if (op === "publish") {
-    if (observation.complete && observation.head_sha === it.commit) Object.assign(it, { status: "review", held_from: "", published_sha: it.commit });
-    else {
-      hold(it, "Publication incomplete on GitHub; check the branch and PR, then release and publish");
-      it.held_from = "verified";
-    }
-  }
-  if (!observation.pr_number && !it.pr_number) return;
-  const pr = { ...observation };
-  delete pr.complete;
-  Object.assign(it, { approved: false, merge_queued: false, ci: "unknown", feedback: "", ...pr });
+  const discover = !it.pr_number && (observation.pr_number || it.detail.startsWith("Publication incomplete:"));
+  const { complete, remote_head, ...pr } = observation;
+  if (it.pr_number || pr.pr_number) Object.assign(it, { approved: false, merge_queued: false, ci: "unknown", feedback: "", ...pr });
   if (["closed", "merged"].includes(it.pr_state)) it.merge_queued = false;
   if (it.merge_queued) it.approved = false;
-  if (it.pr_base !== base) hold(it, `PR targets ${it.pr_base || "an unknown base"}; verified for ${base}. Restore the base and refresh`);
-  else if (it.pr_state === "closed") {
+  if (op === "publish" || discover) {
+    if (complete && it.commit && it.head_sha === it.commit && it.pr_base === base && (remote_head === it.commit || (!remote_head && ["closed", "merged"].includes(it.pr_state)))) {
+      Object.assign(it, { status: "review", held_from: "", published_sha: it.commit });
+    } else {
+      hold(it, `Publication incomplete: expected ${it.commit}, branch ${remote_head || "missing"}, PR head ${it.head_sha || "missing"}; inspect GitHub before release`);
+      it.held_from = "verified";
+      return;
+    }
+  }
+  if (!it.pr_number) return;
+  if (it.pr_state === "closed") {
     hold(it, "The pull request was closed without merging; reopen and refresh or abandon it");
-    if (it.commit === it.published_sha || it.held_from !== "verified") it.held_from = "review";
-  } else if (it.published_sha && it.published_sha !== it.head_sha) hold(it, "GitHub does not confirm the published commit as the pull request head; check the branch");
+    if (it.held_from === "queued" && it.commit === it.published_sha) it.held_from = ["failed", "released"].includes(it.missions.at(-1)?.status) ? "failed" : "review";
+  } else if (it.pr_base !== base) hold(it, `PR targets ${it.pr_base || "an unknown base"}; verified for ${base}. Restore the base and refresh`);
+  else if (it.pr_state === "merged" && it.commit !== it.published_sha) hold(it, `Publication unresolved at merge: expected ${it.commit}, PR head ${it.head_sha}; inspect GitHub before abandoning`);
+  else if (!it.published_sha || it.published_sha !== it.head_sha) hold(it, "GitHub does not confirm the published commit as the pull request head; check the branch");
   else if (it.pr_state === "merged") Object.assign(it, { status: "merged", held_from: "", detail: "Merged" });
   else if (it.merge_queued) {
-    if (it.status === "queued") it.status = "review";
+    if (it.status === "queued") hold(it, "Queued to merge on GitHub; awaiting confirmation");
     it.detail = "Queued to merge on GitHub; awaiting confirmation";
   }
   else if (previous === "closed" && it.status === "held") it.detail = "Pull request reopened; release to resume";
   else if (it.status === "review") it.detail = `Pull request: CI ${it.ci}${it.approved ? ", approved" : ""}`;
-  if (["merge", "ready"].includes(op) && it.status === "held" && ["open", "draft", "conflict"].includes(it.pr_state) && it.pr_base === base && it.published_sha === it.head_sha) {
+  if (["merge", "ready"].includes(op) && it.status === "held" && ["open", "draft", "conflict"].includes(it.pr_state) && it.pr_base === base && it.commit === it.published_sha && it.published_sha === it.head_sha) {
     if (it.merge_queued || (op === "ready" && it.pr_state === "open")) Object.assign(it, { status: "review", held_from: "", detail: it.merge_queued ? "Queued to merge on GitHub" : "Ready for review" });
     else hold(it, `GitHub has not confirmed ${op}; inspect it before releasing`);
-  }
-  if (abandon && it.pr_state === "closed") {
-    fresh(it);
-    Object.assign(it, { status: "held", held_from: "backlog", detail: "Abandoned; queue to start over" });
   }
 }
 
@@ -104,16 +103,20 @@ async function fake(page: Page, state: Json): Promise<Fake> {
       const write = path.match(/^\/engineering\/items\/([^/]+)\/(publish|ready|merge)$/);
       if (write) {
         const it = f.state.items.find((i: Json) => i.id === write[1]);
-        if (failure.status === 504 || failure.code === "GH_UNCERTAIN") {
+        if (failure.afterWrite || (write[2] === "publish" && failure.code === "ENG_GH_MERGE_QUEUED")) {
           it.intent = write[2];
           hold(it, `${it.intent} outcome unknown (${failure.message}); refresh to reconcile with GitHub`);
           if (it.intent === "merge") it.merge_queued = true;
         } else if (failure.code === "ENG_GH_MERGE_QUEUED") {
           Object.assign(it, { merge_queued: true, approved: false, detail: failure.message });
           if (write[2] === "merge") return route.fulfill({ json: it });
-        } else if (["ENG_GH_BASE", "ENG_GH_HEAD", "ENG_GH_CLOSED", "ENG_GH_BRANCH_MOVED"].includes(failure.code ?? "")) hold(it, failure.message);
-        else it.detail = `${({ publish: "Publishing", ready: "Marking ready", merge: "Merging" } as Json)[write[2]]} failed: ${failure.message}`;
+        } else if (failure.code === "UNVERIFIED_WORK") {
+          hold(it, failure.message);
+          if (failure.message.startsWith("Verified base unknown")) it.held_from = "queued";
+        } else if (["ENG_GH_BASE", "ENG_GH_HEAD", "ENG_GH_CLOSED", "ENG_GH_BRANCH_MOVED", "ENG_GH_MERGED"].includes(failure.code ?? "")) hold(it, failure.message);
+        else if (failure.code !== "ITEM_BUSY") it.detail = `${({ publish: "Publishing", ready: "Marking ready", merge: "Merging" } as Json)[write[2]]} failed: ${failure.message}`;
       }
+      if (failure.code === "LAUNCH_UNKNOWN") f.state.items.find((i: Json) => i.id === path.split("/")[3]).detail = failure.message;
       await route.fulfill({ status: failure.status, json: { error: { code: failure.code ?? "FAKE", message: failure.message, details: {} } } });
       return;
     }
@@ -151,7 +154,7 @@ async function fake(page: Page, state: Json): Promise<Fake> {
       const created = repo({ id: `r${f.state.repos.length + 1}`, ...body });
       f.state.repos.push(created);
       return route.fulfill({ json: created });
-    } else if ((m = path.match(/^\/engineering\/repos\/([^/]+)$/))) {
+    } else if ((m = path.match(/^\/engineering\/repos\/([^/]+)(?:\/replace-checkout)?$/))) {
       const updated = Object.assign(f.state.repos.find((r: Json) => r.id === m![1]), body);
       return route.fulfill({ json: updated });
     } else if ((m = path.match(/^\/engineering\/repos\/([^/]+)\/tasks$/))) {
@@ -159,21 +162,37 @@ async function fake(page: Page, state: Json): Promise<Fake> {
       f.state.items.push(created);
       return route.fulfill({ json: created });
     }
-    else if ((m = path.match(/^\/engineering\/items\/([^/]+)\/(\w+)$/))) {
+    else if ((m = path.match(/^\/engineering\/items\/([^/]+)\/([\w-]+)$/))) {
       const it = f.state.items.find((i: Json) => i.id === m![1]);
       const repository = f.state.repos.find((r: Json) => r.id === it.repo_id);
       const refuse = (code: string, message: string) => route.fulfill({ status: 409, json: { error: { code, message, details: {} } } });
-      if (m[2] === "abandon" && (it.status !== "held" || it.pr_state !== "closed" || it.intent)) return refuse("BAD_STATUS", "Only a confirmed closed pull request can be abandoned");
-      if (m[2] === "refresh" || m[2] === "abandon") {
-        if (it.status === "running" && !it.mission_id && it.run_key && !repository.paused && state.recoveredMission) {
+      const work = it.branch || it.commit || it.pr_number || ["verified", "review"].includes(it.status);
+      if (m[2] === "abandon" && (!work || it.intent || ["running", "merged", "closed"].includes(it.status) || (it.pr_number && (it.status !== "held" || !["closed", "merged"].includes(it.pr_state)))))
+        return refuse("BAD_STATUS", "Abandon requires idle unpublished work or a held closed pull request");
+      if (m[2] === "release-launch") {
+        if (it.status !== "running" || it.mission_id || !it.run_key) return refuse("BAD_STATUS", "Only a launch without a mission id can be released");
+        if (state.recoveredMission) return refuse("MISSION_EXISTS", "Studio has this mission; refresh to resume inspection");
+        Object.assign(it.missions.at(-1), { status: "released", detail: it.detail, finished_at: new Date().toISOString() });
+        Object.assign(it, { status: "held", held_from: "failed", detail: "Launch released after Studio confirmed no mission; retry to continue" });
+      } else if (m[2] === "refresh" || m[2] === "abandon") {
+        const hadPr = !!it.pr_number;
+        if (it.status === "running" && !it.mission_id && it.run_key && state.recoveredMission) {
           Object.assign(it, { mission_id: state.recoveredMission, detail: "Running" });
           Object.assign(it.missions.at(-1), { mission_id: it.mission_id, status: "running", detail: "" });
-        } else if (state.remote?.[it.id]) reconcile(it, state.remote[it.id], repository.base, m[2] === "abandon");
+        } else if (state.remote?.[it.id]) reconcile(it, state.remote[it.id], repository.base);
+        if (m[2] === "abandon" && (!it.pr_number || (hadPr && it.status === "held" && ["closed", "merged"].includes(it.pr_state)))) {
+          fresh(it);
+          Object.assign(it, { status: "held", held_from: "backlog", detail: "Abandoned; queue to start over" });
+        }
       }
       else if (m[2] === "edit") Object.assign(it, body);
       else if (it.intent) return refuse("ITEM_BUSY", `a ${it.intent} of this item is in progress or was interrupted`);
       else if (it.merge_queued && ["publish", "merge", "ready", "revise"].includes(m[2])) return refuse("ENG_GH_MERGE_QUEUED", "Awaiting merge confirmation; refresh first");
       else if (it.pr_state === "closed" && m[2] === "queue") return refuse("ENG_GH_CLOSED", "Reopen and refresh this pull request or explicitly abandon it");
+      else if (["ready", "merge"].includes(m[2]) && (!it.commit || it.commit !== it.published_sha || it.commit !== it.head_sha)) {
+        hold(it, "Verified commit, published commit and PR head must match; refresh before continuing");
+        return refuse("UNVERIFIED_WORK", it.detail);
+      }
       else if (m[2] === "revise") Object.assign(it, { status: "queued", held_from: "", detail: "Revision queued", feedback: body.feedback });
       else if (m[2] === "publish") Object.assign(it, { status: "review", pr_number: it.pr_number ?? 77, pr_base: repository.base, pr_state: "draft", ci: "unknown", approved: false,
         pr_url: `https://github.com/${repository.slug}/pull/${it.pr_number ?? 77}`,
@@ -196,6 +215,176 @@ async function open(page: Page, section?: string) {
   if (section) await page.getByTestId(`eng-nav-${section}`).click();
 }
 const posted = (f: Fake, path: string) => f.calls.filter((c) => c.path === path);
+
+test("Engineering releases a missing launch only after Studio confirms absence and retains diagnostics", async ({ page }) => {
+  const f = await fake(page, { repos: [repo({ paused: true })], items: [
+    item({ status: "running", attempt: 2, run_key: "i1:2", branch: "keep", conflicts: ["api"], detail: "Launch recovery blocked: frozen input unavailable; inspect Studio",
+      missions: [{ attempt: 2, kind: "revision", status: "recovery_blocked", authority: "retry", run_key: "i1:2", mission_id: "" }] }),
+    item({ id: "other", number: 2, status: "queued", conflicts: ["api"] }),
+  ] });
+  await login(page);
+  await open(page, "missions");
+  const card = page.getByTestId("eng-mission-i1"), release = page.getByTestId("eng-release-launch-i1");
+  await expect(card).toContainText("Release launch if there is none");
+  await expect(page.getByTestId("eng-abandon-i1")).toHaveCount(0);
+  await release.click();
+  for (const text of ["Studio confirms there is no mission", "attempt stays counted", "History and diagnostics are kept", "Retry starts the next attempt"]) await expect(page.getByTestId("confirm-dialog")).toContainText(text);
+  await page.getByTestId("confirm-cancel").click();
+  expect(f.calls).toHaveLength(0);
+  const path = "/engineering/items/i1/release-launch";
+  for (const [status, code, message] of [[409, "ITEM_BUSY", "Launch still in progress"], [503, "LAUNCH_UNKNOWN", "Cannot confirm launch in Studio: unavailable"]] as const) {
+    f.fail.set(`POST ${path}`, { status, code, message });
+    await release.click();
+    await page.getByTestId("confirm-ok").click();
+    await expect(page.getByTestId("eng-notice")).toContainText(message);
+    await expect(card).toContainText("Running");
+  }
+  f.fail.clear();
+  await release.click();
+  await page.getByTestId("confirm-ok").click();
+  await expect(card).toContainText("Choose Retry to start the next attempt");
+  expect(posted(f, path).map(c => c.body)).toEqual([null, null, null]);
+  await expect(release).toHaveCount(0);
+  await card.locator("summary").click();
+  for (const text of ["Attempt 2 · revision · released", "Authorized by: automatic retry", "Cannot confirm launch in Studio: unavailable", "keep"]) await expect(card).toContainText(text);
+  await expect(page.getByTestId("eng-mission-other")).toContainText("shares “api”");
+  await page.getByTestId("eng-retry-i1").click();
+  await expect(page.getByTestId("confirm-dialog")).toContainText("attempt 3 of 3");
+  await page.getByTestId("confirm-ok").click();
+  await expect(card).toContainText("Retry queued (attempt 3 of 3)");
+});
+
+test("Engineering abandons unpublished results at the hard limit without losing history or promising another Queue", async ({ page }) => {
+  const f = await fake(page, { repos: [repo({ max_attempts: 20 })], items: [
+    item({ status: "failed", attempt: 20, branch: "feature", commit: "verified123", conflicts: ["db"], missions: [
+      { attempt: 20, status: "failed", run_key: "i1:20", kind: "revision", candidate: "rejected456", authority: "owner" }] }),
+    item({ id: "q", number: 2, status: "queued", branch: "existing", conflicts: ["db"] }),
+    item({ id: "v", number: 3, status: "verified", branch: "ready", commit: "ready123" }),
+    item({ id: "h", number: 4, status: "held", held_from: "failed", attempt: 20, commit: "kept" }),
+    item({ id: "no", number: 5, status: "failed", attempt: 20 }),
+    item({ id: "done", number: 6, status: "merged", branch: "old" }),
+    item({ id: "busy", number: 7, status: "held", branch: "busy", intent: "publish" }),
+  ] });
+  await login(page);
+  await open(page, "backlog");
+  await page.getByTestId("eng-filter-status").selectOption("all");
+  for (const id of ["q", "v", "h", "i1"]) await expect(page.getByTestId(`eng-abandon-${id}`)).toBeVisible();
+  for (const id of ["no", "done", "busy"]) await expect(page.getByTestId(`eng-abandon-${id}`)).toHaveCount(0);
+  await page.getByTestId("eng-nav-missions").click();
+  const card = page.getByTestId("eng-mission-i1");
+  await card.locator("summary").click();
+  await expect(card).toContainText("Unverified candidate: rejected456");
+  await expect(card.locator("dl")).toContainText("verified");
+  await expect(card.locator("dl")).not.toContainText("rejected");
+  await page.getByTestId("eng-abandon-i1").click();
+  const dialog = page.getByTestId("confirm-dialog");
+  for (const text of ["Abandon unpublished work on #1?", "forgets the verified or failed result", "Nothing is deleted", "All 20 attempts used", "No further attempts are possible"]) await expect(dialog).toContainText(text);
+  await expect(dialog).not.toContainText("next Queue");
+  await page.getByTestId("confirm-ok").click();
+  await expect(card).toContainText("Abandoned");
+  await expect(card).not.toContainText("queue to start over");
+  await expect(card).toContainText("Unverified candidate: rejected456");
+  await expect(page.getByTestId("eng-queue-i1")).toHaveCount(0);
+  await expect(page.getByTestId("eng-mission-q")).not.toContainText("shares “db”");
+  expect(f.state.items[0]).toMatchObject({ status: "held", attempt: 20, commit: "", branch: "" });
+});
+
+test("Engineering preserves a closed PR discovered during abandonment and separates a disputed merge from landing", async ({ page }) => {
+  const f = await fake(page, { repos: [repo()], items: [
+    item({ status: "held", held_from: "verified", commit: "abc", branch: "work", detail: "Publication incomplete: expected abc, branch missing, PR head missing; inspect GitHub before release" }),
+    item({ id: "merged", number: 2, status: "verified", commit: "new", published_sha: "old", pr_number: 22, pr_state: "open", pr_base: "main", branch: "other" }),
+    item({ id: "wait", number: 3, status: "queued", depends_on: ["merged"] }),
+  ], remote: { i1: { pr_number: 21, pr_state: "closed", pr_url: "https://github.com/acme/widgets/pull/21", pr_base: "main", head_sha: "abc" },
+    merged: { pr_state: "merged", head_sha: "old" } } });
+  await login(page);
+  await open(page, "prs");
+  await page.getByTestId("eng-abandon-i1").click();
+  await expect(page.getByTestId("confirm-dialog")).toContainText("keeps any PR it finds");
+  await page.getByTestId("confirm-ok").click();
+  await expect(page.getByTestId("eng-notice")).toContainText("Kept PR #21");
+  await expect(page.getByTestId("eng-pr-i1")).toContainText("Reopen it on GitHub");
+  await expect(page.getByTestId("eng-queue-i1")).toHaveCount(0);
+  await page.getByTestId("eng-refresh-merged").click();
+  await expect(page.getByTestId("eng-pr-merged")).toContainText("Inspect the disputed merge on GitHub");
+  await expect(page.getByTestId("eng-queue-merged")).toHaveCount(0);
+  await page.getByTestId("eng-abandon-merged").click();
+  await expect(page.getByTestId("confirm-dialog")).toContainText("does not undo the merge on GitHub or satisfy dependent items");
+  await page.getByTestId("confirm-ok").click();
+  await expect(page.getByTestId("eng-notice")).toContainText("Abandoned work on #2");
+  await page.getByTestId("eng-nav-missions").click();
+  await expect(page.getByTestId("eng-mission-wait")).toContainText("waits for #2 to merge");
+  expect(f.state.items[1]).toMatchObject({ status: "held", pr_number: null });
+});
+
+test("Engineering validates a replacement beside locked settings and keeps server refusals next to the path", async ({ page }) => {
+  const f = await fake(page, { repos: [repo({ error: "Checkout missing" })], items: [item({ status: "held", commit: "abc" })] });
+  await login(page);
+  await open(page, "repos");
+  await page.getByTestId("eng-repo-edit-r1").click();
+  await expect(page.getByTestId("eng-repo-r1")).toContainText("choose Replace checkout");
+  await page.getByTestId("eng-replace-r1").click();
+  await page.getByTestId("eng-replace-path-r1").fill("/srv/second");
+  const path = "/engineering/repos/r1/replace-checkout";
+  for (const [code, message] of [["ENG_GH_COMMIT", "Replacement checkout lacks commit abc"], ["REPO_BUSY", "Outstanding work changed; validate the replacement again"]]) {
+    f.fail.set(`POST ${path}`, { status: 409, code, message });
+    await page.getByTestId("eng-replace-save-r1").click();
+    await expect(page.getByTestId("eng-replace-error-r1")).toHaveText(message);
+    await expect(page.getByTestId("eng-replace-path-r1")).toHaveValue("/srv/second");
+  }
+  f.fail.clear();
+  await page.getByTestId("eng-replace-save-r1").click();
+  await expect(page.getByTestId("eng-settings-path")).toHaveValue("/srv/second");
+  await expect(page.getByTestId("eng-settings-base")).toBeDisabled();
+  expect(posted(f, path).at(-1)?.body).toEqual({ path: "/srv/second" });
+});
+
+test("Engineering refresh records a closed PR from the first publication before offering Abandon", async ({ page }) => {
+  const f = await fake(page, { repos: [repo()], items: [item({ status: "held", held_from: "verified", intent: "publish", branch: "fix", commit: "abc" })],
+    remote: { i1: { pr_number: 42, pr_state: "closed", pr_url: "https://github.com/acme/widgets/pull/42", pr_base: "main", head_sha: "abc", complete: true } } });
+  await login(page);
+  await open(page, "prs");
+  const card = page.getByTestId("eng-pr-i1");
+  await expect(card.getByRole("button")).toHaveText(["Refresh"]);
+  await page.getByTestId("eng-refresh-i1").click();
+  await expect(card.getByRole("link", { name: "#42" })).toHaveAttribute("href", f.state.remote.i1.pr_url);
+  await expect(card).toContainText("Reopen it on GitHub and choose Refresh");
+  await expect(card).not.toContainText("Release and Publish again");
+  await expect(page.getByTestId("eng-queue-i1")).toHaveCount(0);
+  await page.getByTestId("eng-abandon-i1").click();
+  await expect(page.getByTestId("confirm-dialog")).toContainText("Abandon PR #42?");
+  await page.getByTestId("confirm-ok").click();
+  await expect(page.getByTestId("eng-notice")).toContainText("Abandoned work on #1.");
+  await expect(card).toHaveCount(0);
+});
+
+test("Engineering requires three matching commits and sends unknown bases through fresh verification", async ({ page }) => {
+  const f = await fake(page, { repos: [repo()], items: [
+    item({ status: "verified", commit: "abc", branch: "work", attempt: 1 }),
+    item({ id: "draft", number: 2, status: "review", pr_number: 12, pr_state: "draft", commit: "abc", head_sha: "abc" }),
+    item({ id: "open", number: 3, status: "review", pr_number: 13, pr_state: "open", commit: "abc", published_sha: "abc", ci: "passed" }),
+    item({ id: "closed", number: 4, status: "held", held_from: "queued", detail: "Issue closed during dispatch; sync after reopening or queue it yourself" }),
+    item({ id: "auto", number: 5, status: "held", held_from: "queued", detail: "Automatic launch no longer authorized; queue it yourself" }),
+    item({ id: "feedback", number: 6, status: "review", pr_number: 16, pr_state: "open", commit: "abc", published_sha: "abc", head_sha: "abc", detail: "No new feedback remains; revision cancelled" }),
+  ] });
+  f.fail.set("POST /engineering/items/i1/publish", { status: 409, code: "UNVERIFIED_WORK", message: "Verified base unknown; queue it again for fresh verification" });
+  await login(page);
+  await open(page, "prs");
+  await expect(page.getByTestId("eng-pr-feedback")).toContainText("Review the PR on GitHub before requesting another revision");
+  await expect(page.getByTestId("eng-pr-draft")).toContainText("verified commit, published commit and PR head must match");
+  await expect(page.getByTestId("eng-ready-draft")).toHaveCount(0);
+  await expect(page.getByTestId("eng-merge-open")).toHaveCount(0);
+  await page.getByTestId("eng-publish-i1").click();
+  await page.getByTestId("confirm-ok").click();
+  await expect(page.getByTestId("eng-pr-i1")).toContainText("Choose Queue for fresh verification");
+  await expect(page.getByTestId("eng-queue-i1")).toHaveText("Queue");
+  await page.getByTestId("eng-queue-i1").click();
+  await page.getByTestId("confirm-ok").click();
+  await expect(page.getByTestId("eng-notice")).toContainText("Queue: #1");
+  await page.getByTestId("eng-nav-backlog").click();
+  await expect(page.getByTestId("eng-item-i1")).toContainText("Queued");
+  await expect(page.getByTestId("eng-item-closed")).toContainText("Reopen the issue and choose Sync issues");
+  await expect(page.getByTestId("eng-item-auto")).toContainText("Choose Queue to authorize a new launch yourself");
+});
 
 test("Engineering closed PRs reserve conflicts until confirmed abandonment and keep attempt history", async ({ page }) => {
   const f = await fake(page, { repos: [repo()], remote: { i1: { pr_state: "closed" } }, items: [
@@ -234,7 +423,7 @@ test("Engineering closed PRs reserve conflicts until confirmed abandonment and k
 
 test("Engineering rechecks abandonment and requires restoring a changed PR base before Release", async ({ page }) => {
   const remote = { i1: { pr_state: "open", pr_base: "main" } };
-  await fake(page, { repos: [repo()], remote, items: [item({ status: "held", held_from: "review", pr_state: "closed", pr_number: 5, pr_base: "main" })] });
+  await fake(page, { repos: [repo()], remote, items: [item({ status: "held", held_from: "review", pr_state: "closed", pr_number: 5, pr_base: "main", commit: "abc", published_sha: "abc", head_sha: "abc" })] });
   await login(page);
   await open(page, "prs");
   const card = page.getByTestId("eng-pr-i1");
@@ -258,7 +447,7 @@ test("Engineering rechecks abandonment and requires restoring a changed PR base 
 
 test("Engineering reconciles an interrupted first publication before any writes, even without a PR number", async ({ page }) => {
   const f = await fake(page, { repos: [repo()], remote: { i1: {} }, items: [item({ status: "verified", branch: "work", commit: "abc", attempt: 1 })] });
-  f.fail.set("POST /engineering/items/i1/publish", { status: 502, code: "GH_UNCERTAIN", message: "Publication did not confirm the expected pull request and commit" });
+  f.fail.set("POST /engineering/items/i1/publish", { afterWrite: true, status: 502, code: "GH_UNCERTAIN", message: "Publication did not confirm the expected pull request and commit" });
   await login(page);
   await open(page, "prs");
   await page.getByTestId("eng-publish-i1").click();
@@ -283,14 +472,14 @@ test("Engineering reconciles an interrupted first publication before any writes,
 
 test("Engineering reconciles restart, ready and merge outcomes and preserves GitHub errors", async ({ page }) => {
   const f = await fake(page, { repos: [repo()], items: [item({ status: "held", held_from: "verified", intent: "publish", branch: "fix", commit: "abc", detail: "publish outcome unknown (interrupted by restart); refresh to reconcile with GitHub" })],
-    remote: { i1: { pr_number: 11, pr_base: "main", pr_state: "draft", complete: true, head_sha: "abc", ci: "passed" } } });
+    remote: { i1: { pr_number: 11, pr_base: "main", pr_state: "draft", complete: true, head_sha: "abc", remote_head: "abc", ci: "passed" } } });
   await login(page);
   await open(page, "prs");
   const card = page.getByTestId("eng-pr-i1"), refresh = page.getByTestId("eng-refresh-i1");
   await refresh.click();
   await expect(card).toContainText("#11");
   for (const [status, code, message] of [[409, "ITEM_BUSY", "a run or GitHub action of this item is in progress"], [503, "ENG_GH_UNAVAILABLE", "GitHub unavailable"], [504, "ENG_GH_TIMEOUT", "Ready timed out"]] as const) {
-    f.fail.set("POST /engineering/items/i1/ready", { status, code, message });
+    f.fail.set("POST /engineering/items/i1/ready", { status, code, message, afterWrite: status === 504 });
     await page.getByTestId("eng-ready-i1").click();
     await page.getByTestId("confirm-ok").click();
     await expect(page.getByTestId("eng-notice")).toContainText(message);
@@ -300,7 +489,7 @@ test("Engineering reconciles restart, ready and merge outcomes and preserves Git
   f.state.remote.i1.pr_state = "open";
   await refresh.click();
   await expect(card).toContainText("Ready for review");
-  f.fail.set("POST /engineering/items/i1/merge", { status: 504, code: "ENG_GH_TIMEOUT", message: "Merge timed out" });
+  f.fail.set("POST /engineering/items/i1/merge", { afterWrite: true, status: 504, code: "ENG_GH_TIMEOUT", message: "Merge timed out" });
   await page.getByTestId("eng-merge-i1").click();
   await page.getByTestId("confirm-ok").click();
   await expect(card).toContainText("merge outcome unknown");
@@ -326,17 +515,22 @@ test("Engineering remote fetch holds cost no attempt and blocked launches recove
   await open(page, "missions");
   await expect(page.getByTestId("eng-mission-i1")).toContainText("No attempt was used");
   await expect(page.getByTestId("eng-queue-i1")).toHaveText("Queue");
-  await expect(page.getByTestId("eng-refresh-lost")).toHaveCount(0);
+  await expect(page.getByTestId("eng-refresh-lost")).toBeVisible();
+  await expect(page.getByTestId("eng-release-launch-lost")).toBeVisible();
   const run = page.getByTestId("eng-mission-run");
   await expect(run).toContainText("Inspect Studio, then choose Refresh");
   await expect(run.getByText("Open in Studio")).toBeVisible();
   await run.locator("summary").click();
-  await expect(run).toContainText("recovery_blocked");
+  await expect(run.locator("details")).toContainText("recovery blocked");
+  await page.getByTestId("eng-release-launch-run").click();
+  await page.getByTestId("confirm-ok").click();
+  await expect(page.getByTestId("eng-notice")).toContainText("Studio has this mission; refresh to resume inspection");
   await page.getByTestId("eng-refresh-run").click();
   await expect(page.getByTestId("confirm-dialog")).toContainText("It does not use another attempt");
   await page.getByTestId("confirm-ok").click();
   await expect(run).toContainText("original-mission");
-  await expect(run).not.toContainText("recovery_blocked");
+  await expect(run).not.toContainText("recovery blocked");
+  await expect(page.getByTestId("eng-release-launch-run")).toHaveCount(0);
   expect(f.state.items[1].attempt).toBe(1);
 });
 
@@ -357,6 +551,10 @@ test("Engineering locks checkout and base for unlanded work but setup remains ed
   await page.getByTestId("confirm-ok").click();
   await expect(page.getByTestId("eng-notice")).toContainText("Saved acme/widgets");
   expect(f.calls[0].body).toEqual({ setup: "make init" });
+  await page.getByTestId("eng-replace-r1").click();
+  await page.getByTestId("eng-replace-path-r1").fill("/srv/replacement");
+  await expect(page.getByTestId("eng-replace-save-r1")).toBeDisabled();
+  await expect(page.getByTestId("eng-repo-r1")).toContainText("Wait for running missions");
 });
 
 test("Engineering confirms wider labels and spending without a policy change", async ({ page }) => {
@@ -448,7 +646,7 @@ test("Engineering explains missing stores and empty projects and links to the de
 
 test("Engineering PRs reconcile bases, preview local revisions and restrict GitHub links", async ({ page }) => {
   const f = await fake(page, { repos: [repo({ base: "trunk" })], items: [
-    item({ pr_base: "main", status: "review", attempt: 1, pr_number: 18, pr_state: "open", ci: "passed", url: "http://github.com/acme/widgets/issues/1", pr_url: "https://github.com.example/pull/18" }),
+    item({ pr_base: "main", status: "review", attempt: 1, pr_number: 18, pr_state: "open", ci: "passed", commit: "abc", published_sha: "abc", head_sha: "abc", url: "http://github.com/acme/widgets/issues/1", pr_url: "https://github.com.example/pull/18" }),
     item({ id: "local", number: null, source: "manual", status: "verified", branch: "fix", pr_number: 19, pr_state: "open", approved: true,
       commit: "new", published_sha: "old", head_sha: "old", body: "Private notes\n".repeat(120), evidence: "42 checks passed", pr_url: "https://github.com/acme/widgets/pull/19" }),
   ] });
@@ -642,7 +840,7 @@ test("Engineering teams: choose a Studio team, guard unsaved changes and open th
   await studio(page);
   const f = await fake(page, {
     repos: [repo()],
-    teams: [{ project_id: "proj1", team_id: "force1", name: "Bug squad", description: "Implementer and QA", provider: "local", project_name: "Widgets" }],
+    teams: [{ project_id: "proj1", team_id: "force1", name: "Bug squad", description: "Implementer and QA", provider: "local, other", rehearsal: false, project_name: "Widgets" }],
   });
   await login(page);
   await page.getByTestId("activity-agentstudio").click();
@@ -657,7 +855,7 @@ test("Engineering teams: choose a Studio team, guard unsaved changes and open th
   await page.getByTestId("eng-nav-teams").click();
   await expect(page.getByTestId("eng-team-save-r1")).toBeDisabled();
   expect(f.reads).not.toContain("/engineering/projects");
-  await page.getByTestId("eng-team-select-r1").selectOption({ label: "Bug squad · Widgets · local" });
+  await page.getByTestId("eng-team-select-r1").selectOption({ label: "Bug squad · Widgets · local, other" });
   await page.getByTestId("eng-team-save-r1").click();
   await expect(page.getByTestId("eng-notice")).toContainText("now works with Bug squad");
   expect(posted(f, "/engineering/repos/r1").map((c) => c.body)).toEqual([{ project_id: "proj1", team_id: "force1" }]);
@@ -834,9 +1032,9 @@ test("Engineering dispatch groups repositories and reports skips; removal handle
 
 test("Engineering PRs: draft readiness, queued merge, GitHub intent and release before republishing", async ({ page }) => {
   const f = await fake(page, { repos: [repo()], items: [
-    item({ status: "review", pr_number: 4, pr_state: "draft", ci: "passed", approved: true, pr_base: "main" }),
+    item({ status: "review", pr_number: 4, pr_state: "draft", ci: "passed", approved: true, pr_base: "main", commit: "abc", published_sha: "abc", head_sha: "abc" }),
     item({ id: "lock", status: "verified", branch: "fix", intent: "publish" }),
-    item({ id: "held", status: "held", held_from: "verified", branch: "work", pr_number: 7, pr_state: "open", attempt: 3, detail: "Publication incomplete on GitHub; check the branch and PR, then release and publish" }),
+    item({ id: "held", status: "held", held_from: "verified", branch: "work", commit: "abc", pr_number: 7, pr_state: "open", attempt: 3, detail: "Publication incomplete: expected abc, branch missing, PR head missing; inspect GitHub before release" }),
     item({ id: "conflict", status: "review", pr_state: "conflict", pr_number: 8, ci: "failed" }),
   ] });
   f.fail.set("POST /engineering/items/i1/merge", { status: 202, code: "ENG_GH_MERGE_QUEUED", message: "PR #4 is queued to merge; not merged yet" });
@@ -860,7 +1058,7 @@ test("Engineering PRs: draft readiness, queued merge, GitHub intent and release 
   await expect(page.getByTestId("eng-pr-i1")).toContainText("In review");
   await expect(page.getByTestId("eng-pr-lock")).toContainText("Publish in progress or interrupted");
   await expect(page.getByTestId("eng-publish-lock")).toHaveCount(0);
-  await expect(page.getByTestId("eng-pr-held")).toContainText("Check GitHub");
+  await expect(page.getByTestId("eng-pr-held")).toContainText("Inspect the branch and PR on GitHub");
   await expect(page.getByTestId("eng-queue-held")).toHaveText("Release");
   await page.getByTestId("eng-queue-held").click();
   await page.getByTestId("confirm-ok").click();

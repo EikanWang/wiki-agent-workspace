@@ -81,6 +81,19 @@ test("Engineering owner connects a checkout, edits, queues and holds a local tas
     await id("nav-analytics").click();
     expect(await (await usage).json()).toHaveProperty("items");
     await id("nav-repos").click();
+    // validate_checkout reads local Git configuration only. No remote fetch or GitHub call.
+    const replacement = join(path, "second");
+    execFileSync("git", ["init", "-q", "-b", "main", replacement]);
+    await id(`replace-${rid}`).click();
+    await id(`replace-path-${rid}`).fill(replacement);
+    const refused = page.waitForResponse(`**${api}/repos/${rid}/replace-checkout`);
+    await id(`replace-save-${rid}`).click();
+    expect((await (await refused).json()).error.code).toBe("ENG_GH_REMOTE");
+    await expect(id(`replace-error-${rid}`)).toContainText(`no remote of ${replacement} points at github.com/${slug}`);
+    execFileSync("git", ["-C", replacement, "remote", "add", "origin", `https://github.com/${slug}.git`]);
+    await id(`replace-save-${rid}`).click();
+    await expect(id(`repo-${rid}`).locator(".mono").first()).toContainText(`${replacement} · main`);
+    await expect(id(`replace-path-${rid}`)).toHaveCount(0);
     await id(`repo-${rid}`).getByText("Remove repository").click();
     await page.getByTestId("confirm-ok").click();
     await expect(id(`repo-${rid}`)).toHaveCount(0);

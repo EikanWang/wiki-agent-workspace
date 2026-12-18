@@ -9,7 +9,7 @@ import { EngineeringTriage } from "../EngineeringTriage";
 import { confirmAction } from "./Confirm";
 import { usePersistentState } from "../persist";
 import {
-  BASE_RE, baseMismatch, createTeam, dispatch, missingLaunch, projects, type Projects, releases, removeRepo, unlanded, usage, type Usage,
+  BASE_RE, baseMismatch, createTeam, dispatch, missingLaunch, projects, type Projects, releases, removeRepo, replaceCheckout, unlanded, usage, type Usage, verifiedHead,
   ACTION_LABEL, type Action, act, active, addTask, blockers, byPriority, can, ciTone, clip, connect, done, draftTask, type Item, itemRef,
   load, MODE_RANK, MODES, type Mode, modeLabel, PRIORITIES, type Priority, type Repo, type RepoSettings, saveRepo, shortSha, SLUG_RE, STATUSES,
   STATUS_LABEL, type State, type Status, stale, stats, syncRepo, type Team, teamKey, teamOf,
@@ -75,7 +75,7 @@ interface Ctx {
   items: Item[];
   repoOf: (id: string) => Repo | undefined;
   busy: (key: string) => boolean;
-  run: (key: string, fn: () => Promise<unknown>, ok?: string) => Promise<boolean>;
+  run: <T>(key: string, fn: () => Promise<T>, ok?: string | ((result: T) => string)) => Promise<boolean>;
   bulk: (label: string, items: Item[], operation: "dispatch" | ((i: Item) => Promise<unknown>)) => Promise<void>;
   reload: () => void;
   go: (s: Section) => void;
@@ -93,12 +93,12 @@ export default function EngineeringView({ shown, onOpenStudio }: { shown: boolea
     if (on) busyRef.current.add(key); else busyRef.current.delete(key);
     setBusyKeys(new Set(busyRef.current));
   };
-  const run = useCallback(async (key: string, fn: () => Promise<unknown>, ok?: string) => {
+  const run = useCallback<Ctx["run"]>(async (key, fn, ok) => {
     if (busyRef.current.has(key)) return false;
     mark(key, true);
     try {
-      await fn();
-      setNotice(ok ? { tone: "ok", text: ok } : null);
+      const result = await fn();
+      setNotice(ok ? { tone: "ok", text: typeof ok === "function" ? ok(result) : ok } : null);
       return true;
     } catch (e) {
       setNotice({ tone: "error", text: errText(e) });
@@ -251,23 +251,45 @@ function teamLabel(t: Team) {
 }
 const rehearsalWarning = "Rehearsal (simulated): the team changes no code, so this run cannot produce a verified commit or a PR.";
 
+function attemptLimit(item: Item, repo?: Repo) {
+  if (item.attempt >= 20) return "All 20 attempts used. No further attempts are possible.";
+  if (repo && item.attempt >= repo.max_attempts) return "Attempt limit reached. Raise Attempts per item in Automation to start another attempt.";
+  return "";
+}
+
 /** The confirmation an action needs before it runs (null: none). */
 function confirmFor(action: Action, item: Item, repo: Repo | undefined, teams: Team[]): Parameters<typeof confirmAction>[0] | null {
   const where = repo ? repo.slug : "the repository";
+  const limit = attemptLimit(item, repo);
   if (action === "queue" && releases(item)) return {
     title: `Release ${itemRef(item)}?`, confirmLabel: "Release", danger: false,
     message: `Restores ${item.held_from} status without starting another attempt. Automation may resume.`,
   };
   switch (action) {
-    case "abandon":
+    case "abandon": {
+      const disputed = item.pr_state === "merged";
+      const explanation = !item.pr_number
+        ? "Engineering forgets the verified or failed result and its branch reference, and releases its conflict keys. Nothing is deleted from the checkout or GitHub. If publication may have started, Engineering first checks GitHub and keeps any PR it finds."
+        : disputed
+          ? `Engineering rechecks PR #${item.pr_number} on ${where}. If the merge is still disputed, Engineering forgets the branch and PR and releases the conflict keys. This does not undo the merge on GitHub or satisfy dependent items. Nothing is deleted from the checkout or GitHub.`
+          : `Engineering checks ${where} again. If the PR is still closed, it stays closed on GitHub. Engineering forgets the branch and PR for this item and releases its conflict keys. The checkout, GitHub branches and issues are untouched.`;
       return {
-        title: `Abandon PR #${item.pr_number}?`, confirmLabel: "Abandon", danger: true,
-        message: `Engineering checks ${where} again. If the PR is still closed, it stays closed on GitHub. Engineering forgets the branch and PR for this item and releases its conflict keys. The checkout, GitHub branches and issues are untouched. Attempt history and the attempt count are kept. The item stays held. The next Queue starts over with a new branch and, after verification and publication, a new PR.`,
+        title: !item.pr_number ? `Abandon unpublished work on ${itemRef(item)}?` : disputed ? `Abandon disputed merge of PR #${item.pr_number}?` : `Abandon PR #${item.pr_number}?`,
+        confirmLabel: "Abandon", danger: true,
+        message: `${explanation} Attempt history and the attempt count are kept. Abandoned items stay held. `
+          + (limit || "The next Queue starts over with a new branch and, after verification and publication, a new PR."),
+      };
+    }
+    case "release-launch":
+      return {
+        title: `Release launch of attempt ${item.attempt} for ${itemRef(item)}?`, confirmLabel: "Release launch", danger: true,
+        message: "Engineering gives up this launch only if Studio confirms there is no mission. It frees the slot and holds the item. The attempt stays counted. History and diagnostics are kept. Existing work and PRs keep their conflict protection. "
+          + (limit || "Retry starts the next attempt."),
       };
     case "refresh":
       return missingLaunch(item) ? {
         title: `Recover attempt ${item.attempt} of ${itemRef(item)}?`, confirmLabel: "Refresh", danger: false,
-        message: "This retries the same launch with its original inputs. It may start the team in Studio. It does not use another attempt.",
+        message: "This looks for the mission in Studio. If possible, it retries the same launch with its original inputs and may start the team. It does not use another attempt.",
       } : null;
     case "queue":
     case "retry":
@@ -306,13 +328,16 @@ function ItemActions({ ctx, item, actions }: { ctx: Ctx; item: Item; actions: Ac
   const run = async (a: Action) => {
     const c = confirmFor(a, item, ctx.repoOf(item.repo_id), ctx.state.teams);
     if (c && !(await confirmAction(c))) return;
-    await ctx.run(`item:${item.id}`, () => act(item.id, a), a === "abandon"
-      ? `Checked PR #${item.pr_number} on GitHub. See ${itemRef(item)} in Backlog for the result.` : `${label(a)}: ${itemRef(item)}`);
+    await ctx.run(`item:${item.id}`, () => act(item.id, a), (result) => {
+      if (a === "abandon") return result.pr_number ? `Kept PR #${result.pr_number}. See ${itemRef(item)} for its current status.` : `Abandoned work on ${itemRef(item)}.`;
+      if (a === "release-launch") return `Released launch of attempt ${item.attempt} for ${itemRef(item)}.`;
+      return `${label(a)}: ${itemRef(item)}`;
+    });
   };
   return (
     <div className="eng-actions">
       {shown.map((a) => (
-        <button key={a} className={`btn small ${a === "merge" || a === "abandon" ? "danger" : a === "publish" ? "primary" : ""}`} disabled={ctx.busy(`item:${item.id}`)}
+        <button key={a} className={`btn small ${a === "merge" || a === "abandon" || a === "release-launch" ? "danger" : a === "publish" ? "primary" : ""}`} disabled={ctx.busy(`item:${item.id}`)}
           onClick={() => void run(a)} aria-label={`${label(a)} ${itemRef(item)}`} data-testid={`eng-${a}-${item.id}`}>{label(a)}</button>
       ))}
     </div>
@@ -320,25 +345,33 @@ function ItemActions({ ctx, item, actions }: { ctx: Ctx; item: Item; actions: Ac
 }
 
 function nextStep(item: Item, repo?: Repo) {
-  if (done(item.status)) return;
+  if (item.status === "merged") return;
+  const limit = attemptLimit(item, repo);
+  if (item.status === "closed") return "Reopen the issue on GitHub, then choose Sync issues in Repositories.";
   if (missingLaunch(item)) {
-    if (!item.run_key || item.detail.includes("frozen input unavailable")) return "Launch inputs unavailable. Inspect Studio before intervening. The slot and conflict keys remain reserved.";
-    if (repo?.paused) return "Inspect Studio, then resume the repository in Automation before choosing Refresh to recover this launch.";
-    if (item.detail.startsWith("Launch recovery blocked") || item.missions.some((m) => m.run_key === item.run_key && m.status === "recovery_blocked"))
-      return "The slot and conflict keys remain reserved. Inspect Studio, then choose Refresh to recover the same attempt.";
-    return;
+    if (!item.run_key) return "Launch key missing. Inspect Studio. The slot and conflict keys remain reserved.";
+    if (item.detail.includes("frozen input unavailable") || item.detail.includes("release the missing mission"))
+      return "Inspect Studio. Choose Refresh to find an existing mission or Release launch if there is none.";
+    if (repo?.paused) return "Refresh can find an existing mission while paused. Resume in Automation to retry the same launch, or choose Release launch if there is no mission.";
+    return "The slot and conflict keys remain reserved. Inspect Studio, then choose Refresh to recover the same attempt. If recovery fails and there is no mission, choose Release launch.";
   }
   if (item.intent) return `GitHub: ${ACTION_LABEL[item.intent]} in progress or interrupted. Once the action stops, choose Refresh on this item to reconcile with GitHub before making changes.`;
-  if (item.status === "held" && item.pr_state === "closed") return "This closed PR still reserves conflict keys. Reopen it on GitHub and choose Refresh, or choose Abandon to start over.";
-  if (baseMismatch(item, repo)) return `This PR targets ${item.pr_base || "an unknown base"}. Restore the base to ${repo?.base} on GitHub, then choose Refresh.`;
   if (item.merge_queued) return "Merge pending. Refresh to check whether GitHub has merged the PR.";
-  if (item.status === "held" && /^PR #\d+ (?:of this item )?(?:was |is )?closed/.test(item.detail)) return item.pr_number
-    ? "Choose Refresh to confirm the PR is closed before abandoning it."
-    : "Reopen the PR on GitHub, then Release and Publish again.";
-  if (item.status === "held" && stale(item)) return "Check the branch on GitHub and choose Refresh before releasing this item.";
+  if (item.status === "held" && item.pr_state === "closed") return "This closed PR still reserves conflict keys. Reopen it on GitHub and choose Refresh, or choose Abandon to release them.";
+  if (item.status === "held" && item.pr_state === "merged") return "Inspect the disputed merge on GitHub. Choose Abandon to release conflict keys without satisfying dependent items.";
+  if (baseMismatch(item, repo)) return `This PR targets ${item.pr_base || "an unknown base"}. Restore the base to ${repo?.base} on GitHub, then choose Refresh.`;
+  if (item.status === "held" && item.detail.startsWith("Publication incomplete:")) return "Inspect the branch and PR on GitHub. Choose Refresh to check again or Release to restore verified status and Publish again.";
+  if (item.status === "held" && item.detail.startsWith("Verified base unknown") && !limit) return "Verified base unknown. Choose Queue for fresh verification.";
+  if (item.status === "held" && stale(item)) return "Restore the published head on GitHub and choose Refresh, or close the PR and choose Refresh to abandon it.";
+  if (!verifiedHead(item) && (item.status === "review" || (item.status === "held" && item.detail.startsWith("Verified commit,"))))
+    return "The verified commit, published commit and PR head must match. Choose Refresh before continuing.";
   if (releases(item)) return item.held_from === "verified" ? "Check GitHub, then Release to restore verified status and Publish again." : "Check GitHub, then choose Release to resume review.";
-  if (repo && item.attempt >= repo.max_attempts && item.status !== "running") return item.attempt >= 20
-    ? "All 20 attempts used. No further attempts are possible. Review the attempt history and finish the work manually." : "Attempt limit reached. Raise Attempts per item in Automation to start another attempt.";
+  if (limit && !["running", "review", "verified"].includes(item.status)) return limit + (can(item, "abandon", repo)
+    ? " Choose Abandon to release the conflict keys and unlock settings for this work." : item.attempt >= 20 ? " Review the attempt history and finish the work manually." : "");
+  if (item.status === "held" && item.detail.startsWith("Launch released")) return "Choose Retry to start the next attempt.";
+  if (item.status === "held" && item.detail.startsWith("Issue closed during dispatch")) return "Reopen the issue and choose Sync issues in Repositories, then choose Queue.";
+  if (item.status === "held" && item.detail.startsWith("Automatic launch no longer authorized")) return "Choose Queue to authorize a new launch yourself.";
+  if (item.status === "review" && item.detail.startsWith("No new feedback")) return "Review the PR on GitHub before requesting another revision.";
   if (item.status === "held" && item.detail.startsWith("Cannot fetch remote base")) return "No attempt was used. Check the remote branch and checkout access, then choose Queue.";
   if (item.status === "held" && item.detail.startsWith("Abandoned;")) return "Abandoned; queue to start over";
   if (item.status === "held") return "Resolve the hold reason, then choose Queue.";
@@ -352,6 +385,10 @@ function ItemNotice({ item, repo }: { item: Item; repo?: Repo }) {
 // Refresh leaves the original hold detail in place after the owner restores the target.
 function currentDetail(item: Item, repo?: Repo) {
   if (item.status === "held" && item.pr_base === repo?.base && item.detail.startsWith("PR targets ")) return "";
+  if (item.status === "held" && verifiedHead(item) && item.detail.startsWith("Verified commit,")) return "";
+  if (item.status === "held" && ["closed", "merged"].includes(item.pr_state) && item.detail.startsWith("Publication incomplete:")) return item.detail.split(";")[0];
+  if (item.status === "held" && item.detail.startsWith("Issue closed during dispatch")) return "Issue closed during dispatch";
+  if (attemptLimit(item, repo) && /^(Abandoned;|Launch released|Verified base unknown;|Automatic launch no longer authorized;|Issue closed during dispatch;)/.test(item.detail)) return item.detail.split(";")[0];
   if (item.detail === nextStep(item, repo)) return "";
   return item.detail;
 }
@@ -516,7 +553,9 @@ function ConnectForm({ ctx, onDone, cancellable }: { ctx: Ctx; onDone: () => voi
 
 function RepoCard({ ctx, repo }: { ctx: Ctx; repo: Repo }) {
   const [editing, setEditing] = useState(false);
+  const [replacing, setReplacing] = useState(false);
   const items = ctx.state.items.filter((i) => i.repo_id === repo.id);
+  const running = items.some((i) => i.status === "running");
   const busy = ctx.busy(`repo:${repo.id}`);
   const inProgress = items.some((i) => i.status === "running" || i.intent);
   const remove = async () => {
@@ -538,18 +577,49 @@ function RepoCard({ ctx, repo }: { ctx: Ctx; repo: Repo }) {
           <button className="btn small" disabled={busy} onClick={() => void ctx.run(`repo:${repo.id}`, () => syncRepo(repo.id), `Synced ${repo.slug}.`)} data-testid={`eng-sync-${repo.id}`}>
             {busy ? "Working…" : "Sync issues"}</button>
           <button className="btn small" aria-expanded={editing} onClick={() => setEditing(!editing)} data-testid={`eng-repo-edit-${repo.id}`}>Settings</button>
+          <button className="btn small" aria-expanded={replacing} onClick={() => setReplacing(!replacing)} data-testid={`eng-replace-${repo.id}`}>Replace checkout</button>
           <button className="btn small danger" disabled={busy || inProgress} title={inProgress ? "Wait for runs and GitHub actions to finish" : undefined} onClick={() => void remove()}>Remove repository</button>
         </div>
       </div>
       {repo.error && <div className="eng-error" role="status" data-testid={`eng-repo-error-${repo.id}`}>{repo.error}</div>}
+      {replacing && <ReplaceCheckout ctx={ctx} repo={repo} running={running} onDone={() => setReplacing(false)} />}
       {editing && <RepoSettingsForm ctx={ctx} repo={repo} onDone={() => setEditing(false)} />}
     </article>
   );
 }
 
+function ReplaceCheckout({ ctx, repo, running, onDone }: { ctx: Ctx; repo: Repo; running: boolean; onDone: () => void }) {
+  const [path, setPath] = useState("");
+  const [error, setError] = useState("");
+  const busy = ctx.busy(`repo:${repo.id}`);
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (running || busy || !path.trim()) return;
+    setError("");
+    if (await ctx.run(`repo:${repo.id}`, async () => {
+      try { return await replaceCheckout(repo.id, path.trim()); }
+      catch (err) { setError(errText(err)); throw err; }
+    }, `Replaced checkout for ${repo.slug}.`)) onDone();
+  };
+  return <form className="eng-form" onSubmit={(e) => void save(e)} aria-label={`Replace checkout for ${repo.slug}`}>
+    <label className="eng-field">
+      <span>Replacement checkout path</span>
+      <input value={path} disabled={busy} spellCheck={false} onChange={(e) => { setPath(e.target.value); setError(""); }} data-testid={`eng-replace-path-${repo.id}`} />
+      <span className="hint">Enter an absolute path on this server. Engineering switches only after checking the GitHub repository and every commit needed by outstanding work. The old checkout is untouched.</span>
+    </label>
+    {running && <div className="small warn">Wait for running missions or recover blocked launches before replacing the checkout.</div>}
+    {error && <div className="eng-error" role="alert" data-testid={`eng-replace-error-${repo.id}`}>{error}</div>}
+    <div className="eng-actions">
+      <button className="btn primary small" disabled={running || busy || !path.trim()} data-testid={`eng-replace-save-${repo.id}`}>Validate and replace</button>
+      <button type="button" className="btn small" disabled={busy} onClick={onDone}>Cancel</button>
+    </div>
+  </form>;
+}
+
 function RepoSettingsForm({ ctx, repo, onDone }: { ctx: Ctx; repo: Repo; onDone: () => void }) {
   const locked = ctx.state.items.some((i) => i.repo_id === repo.id && unlanded(i));
-  const [path, setPath] = useState(repo.path);
+  const [pathDraft, setPath] = useState<{ original: string; value: string }>();
+  const path = pathDraft?.original === repo.path ? pathDraft.value : repo.path;
   const [base, setBase] = useState(repo.base);
   const [setup, setSetup] = useState(repo.setup);
   const change: RepoSettings = {};
@@ -571,10 +641,10 @@ function RepoSettingsForm({ ctx, repo, onDone }: { ctx: Ctx; repo: Repo; onDone:
   return (
     <form className="eng-form" onSubmit={(e) => void save(e)} aria-label={`Settings of ${repo.slug}`}>
       <div className="eng-grid3">
-        <label className="eng-field"><span>Local checkout</span><input disabled={locked} value={locked ? repo.path : path} onChange={(e) => setPath(e.target.value)} spellCheck={false} data-testid="eng-settings-path" /></label>
+        <label className="eng-field"><span>Local checkout</span><input disabled={locked} value={locked ? repo.path : path} onChange={(e) => setPath({ original: repo.path, value: e.target.value })} spellCheck={false} data-testid="eng-settings-path" /></label>
         <label className="eng-field"><span>Base branch</span><input disabled={locked} value={locked ? repo.base : base} onChange={(e) => setBase(e.target.value)} spellCheck={false} data-testid="eng-settings-base" /></label>
       </div>
-      {locked && <div className="small warn">Land or abandon outstanding work before changing the base or checkout. You can still change setup.</div>}
+      {locked && <div className="small warn">Land or abandon outstanding work before changing the base or checkout here. To switch to another checkout of the same repository, choose Replace checkout. You can still change setup.</div>}
       <label className="eng-field">
         <span>Setup in each worktree</span>
         <textarea rows={3} value={setup} onChange={(e) => setSetup(e.target.value)} className="mono" spellCheck={false} aria-describedby={id} data-testid="eng-settings-setup"
@@ -740,7 +810,7 @@ function BacklogRow({ ctx, item, checked, onCheck, open, onOpen }: { ctx: Ctx; i
           {item.conflicts.length > 0 && <div>apart: {item.conflicts.join(", ")}</div>}
           {why.length > 0 && !done(item.status) && <div className="warn" title={why.join("\n")}>blocked</div>}
         </td>
-        <td data-label="Actions"><ItemActions ctx={ctx} item={item} actions={["queue", "hold", "retry", "refresh", "abandon"]} /></td>
+        <td data-label="Actions"><ItemActions ctx={ctx} item={item} actions={["queue", "hold", "retry", "refresh", "release-launch", "abandon"]} /></td>
       </tr>
       {open && (
         <tr className="eng-detail-row" id={detailId}>
@@ -1113,7 +1183,7 @@ function MissionCard({ ctx, item, meter }: { ctx: Ctx; item: Item; meter?: Usage
           <div className="small muted"><IssueLink item={item} /> · {repo?.slug ?? "unknown repository"} · attempt {item.attempt}{repo?.max_attempts ? ` of ${repo.max_attempts}` : ""}
             {item.mission_id && <> · mission <span className="mono">{item.mission_id}</span></>}</div>
         </div>
-        <ItemActions ctx={ctx} item={item} actions={["queue", "retry", "hold", "publish", "refresh", "abandon"]} />
+        <ItemActions ctx={ctx} item={item} actions={["queue", "retry", "hold", "publish", "refresh", "release-launch", "abandon"]} />
         {project && <button className="btn small" onClick={() => ctx.onOpenStudio(project)}>Open in Studio</button>}
       </div>
       <ItemNotice item={item} repo={repo} />
@@ -1122,7 +1192,9 @@ function MissionCard({ ctx, item, meter }: { ctx: Ctx; item: Item; meter?: Usage
         {meter?.reasons.map((reason) => <div className="muted" key={reason}>{reason}</div>)}</div>
       {!!item.missions?.length && <details><summary>Attempt history ({item.missions.length})</summary>
         <ol className="small">{item.missions.map((m) => <li key={m.run_key}>
-          <strong>Attempt {m.attempt} · {m.kind} · {m.status}</strong> · {m.mission_id || m.run_key}
+          <strong>Attempt {m.attempt} · {m.kind} · {m.status === "recovery_blocked" ? "recovery blocked" : m.status}</strong> · {m.mission_id || m.run_key}
+          {m.authority && <div>Authorized by: {m.authority === "owner" ? "owner" : `automatic ${m.authority}`}</div>}
+          {m.candidate && <div>Unverified candidate: <span className="mono">{m.candidate}</span></div>}
           <div className="muted">{m.started_at && new Date(m.started_at).toLocaleString()}{m.finished_at && ` – ${new Date(m.finished_at).toLocaleString()}`}</div>
           {m.detail && <div>{m.detail}</div>}
         </li>)}</ol>
@@ -1131,7 +1203,7 @@ function MissionCard({ ctx, item, meter }: { ctx: Ctx; item: Item; meter?: Usage
       <dl className="eng-facts">
         {item.base_sha && <><dt>Base</dt><dd className="mono">{shortSha(item.base_sha)}</dd></>}
         {item.branch && <><dt>Branch</dt><dd className="mono">{item.branch}</dd></>}
-        {item.commit && <><dt>Commit</dt><dd className="mono" title={item.commit}>{shortSha(item.commit)}</dd></>}
+        {item.commit && <><dt>Verified commit</dt><dd className="mono" title={item.commit}>{shortSha(item.commit)}</dd></>}
         {item.pr_number != null && <><dt>Pull request</dt><dd>{githubUrl(item.pr_url) ? <a href={item.pr_url} target="_blank" rel="noreferrer">#{item.pr_number}</a> : `#${item.pr_number}`}</dd></>}
       </dl>
       {item.feedback && <details><summary>Feedback carried into the next attempt</summary><pre className="eng-body">{item.feedback}</pre></details>}
@@ -1175,7 +1247,6 @@ function PrCard({ ctx, item }: { ctx: Ctx; item: Item }) {
   const [feedback, setFeedback] = useState("");
   const auto = repo && (repo.paused ? "Paused" : MODES.find((m) => m.id === repo.mode)?.text);
   const revisable = can(item, "revise", repo);
-  const mismatch = baseMismatch(item, repo);
   const revise = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!revisable || !feedback.trim()) return;
@@ -1199,11 +1270,11 @@ function PrCard({ ctx, item }: { ctx: Ctx; item: Item }) {
               : item.status === "verified" && item.pr_number && item.commit !== item.published_sha && <span className="eng-chip">Verified revision awaiting publication</span>}
           </div>
           {repo && auto && <div className="small muted">{modeLabel(repo.mode)}: {auto}</div>}
-          {!mismatch && !item.merge_queued && item.status === "review" && item.pr_state === "open" && !can(item, "merge", repo) && !item.intent &&
+          {item.status === "review" && item.pr_state === "open" && !nextStep(item, repo) && !can(item, "merge", repo) &&
             <div className="small warn">Refresh to check the verified head, passing CI{repo?.mode === "automatic" && ", current approval"} and resolved feedback before merging.</div>}
         </div>
         <div className="eng-actions">
-          <ItemActions ctx={ctx} item={item} actions={["queue", "hold", "retry", "publish", "refresh", "ready", "merge", "abandon"]} />
+          <ItemActions ctx={ctx} item={item} actions={["queue", "hold", "retry", "publish", "refresh", "release-launch", "ready", "merge", "abandon"]} />
           {revisable && <button className="btn small" aria-expanded={revising} onClick={() => { if (!revising && !feedback) setFeedback(item.feedback); setRevising(!revising); }} data-testid={`eng-revise-open-${item.id}`}>Request revision</button>}
         </div>
       </div>
