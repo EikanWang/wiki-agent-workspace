@@ -244,3 +244,249 @@ async def test_pr_development_takes_inputs(running_app, dev_conf, tmp_path):
     conv = (await api.get(f"/api/v1/dev/workspaces/{d['id']}/conversation")).json()
     msgs = conv["threads"][0]["messages"]
     assert [[i["name"] for i in m["items"]] for m in msgs] == [["dev.txt", "ui.png"], [], ["image-1.png", "document-2.xml"], []]
+
+
+async def failed_with_items(api: Api, d: dict, items: list[dict]) -> tuple[str, str, str]:
+    """(thread, failed agent message, user message) of a question with `items` whose answer failed."""
+    out = await ask(api, d, question="look [[fail:boom]]", items=items)
+    await api.wait_job(out["job_id"])
+    t = next(t for t in (await api.threads(d["document_id"]))["threads"] if t["id"] == out["thread_id"])
+    return out["thread_id"], t["messages"][1]["id"], out["message_id"]
+
+
+async def test_a_retry_refuses_inputs_that_are_not_stored_as_they_were_sent(running_app):
+    h = await running_app()
+    api = h.api
+    d = await api.open_doc()
+    folder = lambda tid: Path(h.ctx.documents.snapshots_dir) / "attachments" / tid  # noqa: E731
+    two = [doc("one", name="a.txt"), pic(PNG, "image/png", "p.png")]
+
+    async def retry(tid: str, mid: str):
+        return await api.post(f"/api/v1/threads/{tid}/retry", json={"message_id": mid})
+
+    # the order list removed: its files are orphans
+    tid, failed, user = await failed_with_items(api, d, two)
+    (folder(tid) / f"i-{user}.json").unlink()
+    r = await retry(tid, failed)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "INPUT_MISSING", r.text
+    # an order list that does not parse, or not a list of records
+    for bad in ("{not json", json.dumps({"a": 1}), json.dumps([{"file": f"i-{user}-00.txt"}]), "[]"):
+        tid, failed, user = await failed_with_items(api, d, two)
+        (folder(tid) / f"i-{user}.json").write_text(bad)
+        r = await retry(tid, failed)
+        assert r.status_code == 409 and r.json()["error"]["code"] == "INPUT_MISSING", (bad, r.text)
+        m = message(await api.threads(d["document_id"]), tid, user)
+        assert m["items"] == []  # (the transcript shows no damaged inputs)
+    # an incomplete one: a record left out, its file still there
+    tid, failed, user = await failed_with_items(api, d, two)
+    p = folder(tid) / f"i-{user}.json"
+    p.write_text(json.dumps(json.loads(p.read_text())[:1]))
+    r = await retry(tid, failed)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "INPUT_MISSING", r.text
+    # an item file gone
+    tid, failed, user = await failed_with_items(api, d, two)
+    (folder(tid) / f"i-{user}-01.png").unlink()
+    r = await retry(tid, failed)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "INPUT_MISSING", r.text
+    # untouched: the retry sends them again
+    tid, failed, user = await failed_with_items(api, d, two)
+    assert (await retry(tid, failed)).status_code == 201
+
+
+async def test_a_distill_retry_sends_its_inputs_again(running_app):
+    h = await running_app()
+    api = h.api
+    c = (await api.post("/api/v1/chats", json={"title": "Distill inputs"})).json()
+    cd = (await api.get(f"/api/v1/documents/open?path={c['path']}")).json()
+    first = await ask(api, cd, question="what is it?")
+    await api.wait_job(first["job_id"])
+    r = await api.post(f"/api/v1/threads/{first['thread_id']}/messages", json={
+        "text": "[[fail:boom]]", "chat_action": "distill", "target_path": "notes/inputs.md", "items": [doc("keep this list", name="l.md", mt="text/markdown")]})
+    assert r.status_code == 201, r.text
+    await api.wait_job(r.json()["job_id"])
+    t = next(t for t in (await api.threads(cd["document_id"]))["threads"] if t["id"] == first["thread_id"])
+    failed = next(m for m in t["messages"] if m["role"] == "agent" and m["status"] == "failed")
+    again = await api.post(f"/api/v1/threads/{first['thread_id']}/retry", json={"message_id": failed["id"]})
+    assert again.status_code == 201, again.text
+    await api.wait_job(again.json()["job_id"])
+    with h.ctx.db.read() as s:
+        prompt = s.get(Job, again.json()["job_id"]).prompt
+    assert "Input 1: l.md (text/markdown)" in prompt and "keep this list" in prompt and "notes/inputs.md" in prompt
+    m = message(await api.threads(cd["document_id"]), first["thread_id"], again.json()["message_id"])
+    assert [i["name"] for i in m["items"]] == ["l.md"]
+
+
+async def test_a_message_whose_inputs_cannot_be_stored_is_not_kept(running_app, monkeypatch):
+    import contextlib
+
+    from backend.app.annotations import MessageIn, ThreadService
+
+    h = await running_app()
+    api = h.api
+    d = await api.open_doc()
+    first = await ask(api, d, question="hello")
+    await api.wait_job(first["job_id"])
+    real = Path.write_bytes
+
+    def full(self, data):
+        if self.name.startswith("i-"):
+            raise OSError(28, "No space left on device")
+        return real(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", full)
+    before = await api.threads(d["document_id"])
+    r = await api.post(f"/api/v1/threads/{first['thread_id']}/messages", json={"text": "with a file", "items": [doc("x"), pic(PNG, "image/png")]})
+    assert r.status_code == 507 and r.json()["error"]["code"] == "INPUT_NOT_STORED", r.text
+    r = await api.post(f"/api/v1/documents/{d['document_id']}/threads", json={
+        "version_sha256": d["sha256"], "whole_document": True, "question": "q", "items": [doc("x")]})
+    assert r.status_code == 507, r.text
+    assert await api.threads(d["document_id"]) == before  # no message, no queued answer without a job
+    with h.ctx.db.read() as s:
+        assert s.query(Job).filter(Job.status == "queued").count() == 0
+    left = [n for n in (Path(h.ctx.documents.snapshots_dir) / "attachments").rglob("i-*")]
+    assert left == []
+    # the message failing to be kept removes the files written for it
+    monkeypatch.setattr(Path, "write_bytes", real)
+
+    @contextlib.contextmanager
+    def no_db():
+        raise RuntimeError("database gone")
+        yield
+
+    monkeypatch.setattr(h.ctx.db, "write", no_db)
+    with pytest.raises(RuntimeError):
+        await ThreadService(h.ctx).add_message(first["thread_id"], MessageIn(text="t", items=[doc("y")], images=[]))
+    assert [n for n in (Path(h.ctx.documents.snapshots_dir) / "attachments").rglob("i-*")] == []
+
+
+async def test_inputs_are_not_kept_for_a_pending_review_comment(running_app, workspace: Path):
+    import subprocess
+
+    h = await running_app()
+    api = h.api
+    subprocess.run(["git", "add", "-A"], cwd=workspace, check=True)
+    subprocess.run(["git", "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-qm", "base", "--allow-empty"], cwd=workspace, check=True)
+    guide = workspace / "docs" / "guide.md"
+    guide.write_text(guide.read_text() + "\nA new line.\n")
+    png = "data:image/png;base64," + base64.b64encode(PNG).decode()
+    for extra, where in (({"items": [doc("n")]}, "items"), ({"images": [png]}, "images")):
+        r = await api.post("/api/v1/diff/comments", json={"path": "docs/guide.md", "side": "file", "question": "later",
+                                                          "defer_agent": True, **extra})
+        assert r.status_code == 400 and r.json()["error"]["code"] == "INPUTS_NOT_DEFERRED", r.text
+        assert r.json()["error"]["location"] == where
+    assert (await api.get("/api/v1/diff", params={"path": "docs/guide.md"})).json()["comments"].get("docs/guide.md", []) == []
+    assert not (Path(h.ctx.documents.snapshots_dir) / "attachments").exists() or not any((Path(h.ctx.documents.snapshots_dir) / "attachments").rglob("*-*"))
+    # the same comment without inputs is kept for the review
+    r = await api.post("/api/v1/diff/comments", json={"path": "docs/guide.md", "side": "file", "question": "later", "defer_agent": True})
+    assert r.status_code == 201 and r.json()["job_id"] is None, r.text
+
+
+async def test_opencode_server_mode_refuses_pictures_instead_of_leaving_them_out(running_app, fake_env: Path):
+    from dataclasses import replace
+
+    h = await running_app()
+    api = h.api
+    d = await api.open_doc()
+    first = await ask(api, d, question="text first")
+    await api.wait_job(first["job_id"])
+    reg = h.ctx.providers
+    caps = await reg.capabilities("opencode")
+    reg._caps["opencode"] = replace(caps, mode="server")  # (the turns still run the fake CLI: only the mode is checked)
+    png = "data:image/png;base64," + base64.b64encode(PNG).decode()
+    for url, body in ((f"/api/v1/threads/{first['thread_id']}/messages", {"text": "see", "items": [doc("ok"), pic(PNG, "image/png")]}),
+                      (f"/api/v1/threads/{first['thread_id']}/messages", {"text": "see", "images": [png]}),
+                      (f"/api/v1/documents/{d['document_id']}/threads", {"version_sha256": d["sha256"], "whole_document": True,
+                                                                          "question": "q", "items": [pic(PNG, "image/png")]})):
+        before = await api.threads(d["document_id"])
+        r = await api.post(url, json=body)
+        assert r.status_code == 400 and r.json()["error"]["code"] == "IMAGES_UNSUPPORTED", r.text
+        assert await api.threads(d["document_id"]) == before
+    # documents only: they are text in the prompt, which server mode takes
+    r = await api.post(f"/api/v1/threads/{first['thread_id']}/messages", json={"text": "read", "items": [doc("only text")]})
+    assert r.status_code == 201, r.text
+    assert (await api.wait_job(r.json()["job_id"]))[-1]["type"] == "completed"
+    # a turn that still carries pictures (queued before, a team's task …) fails by name, it does not run without them
+    pics = Path(h.ctx.documents.snapshots_dir) / "attachments" / first["thread_id"]
+    pics.mkdir(parents=True, exist_ok=True)
+    (pics / "i-00000000-0000-0000-0000-000000000000-00.png").write_bytes(PNG)
+    with h.ctx.db.read() as s:
+        sess = s.get(Job, first["job_id"]).session_id
+    job = h.ctx.jobs.enqueue_turn(session_id=sess, thread_id=first["thread_id"], prompt="look",
+                                  context={"attachments": [str(pics / "i-00000000-0000-0000-0000-000000000000-00.png")]}, agent_message_id=None)
+    ev = await api.wait_job(job)
+    assert ev[-1]["type"] == "failed" and "IMAGES_UNSUPPORTED" in json.dumps(ev[-1]), ev[-1]
+
+
+async def test_a_turn_on_an_ssh_host_sends_a_long_quoted_prompt_on_stdin(tmp_path: Path, fake_env: Path):
+    from backend.app.agents.base import TurnContext
+    from backend.app.agents.opencode import OpenCodeCliAdapter
+    from backend.app.config import ProviderConfig
+    from backend.app.development.targets import RemoteExec
+
+    prompt = "It's 'quoted': " + "'" * 60_000  # 60K of quotes: about 300K once quoted for the remote shell
+    ad = OpenCodeCliAdapter(ProviderConfig(bin=str(FAKES / "fake-opencode")))
+    for version in ("1.18.3", "opencode v2.3.2"):
+        (fake_env / "opencode_version").write_text(version)
+        rex = RemoteExec([str(FAKES / "fake-ssh"), "box"], {"opencode": str(FAKES / "fake-opencode")}, str(tmp_path),
+                         versions={"opencode": version})
+        h = await ad.resume_turn(TurnContext(prompt=prompt, workspace=tmp_path, native_session_id=None, cwd=tmp_path, remote=rex))
+        assert h.stdin_data == prompt.encode("utf-8")
+        assert max(len(a.encode()) for a in h.args) < 4096, max(len(a) for a in h.args)  # (far below one argument's 128 KiB)
+        await h.start()
+        seen = [e async for e in h.events()]
+        rc = await h.wait()
+        assert rc == 0, (rc, seen, h.stderr_tail)
+        assert (fake_env / "opencode_last_prompt").read_text() == prompt
+    # a short one on an SSH host goes on stdin too; here it stays an argument
+    h = await ad.resume_turn(TurnContext(prompt="hi 'there'", workspace=tmp_path, native_session_id=None, cwd=tmp_path, remote=rex))
+    assert h.stdin_data == b"hi 'there'"
+    h = await ad.resume_turn(TurnContext(prompt="hi", workspace=tmp_path, native_session_id=None, cwd=tmp_path))
+    assert h.stdin_data is None and h.args[-1] == "hi"
+
+
+async def test_pictures_copied_to_an_ssh_host_keep_the_names_the_prompt_gives_them(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from backend.app.agents.jobs import JobManager
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    mid = "11111111-2222-3333-4444-555555555555"
+    files = [tmp_path / f"i-{mid}-01.png", tmp_path / f"i-{mid}-03.webp", tmp_path / "x" / f"i-{mid}-01.png"]
+    for n, f in enumerate(files):
+        f.parent.mkdir(exist_ok=True)
+        f.write_bytes(b"pic %d" % n)
+    remote = SimpleNamespace(ssh_prefix=["sh", "-c", 'eval "$1"', "ssh"])
+    out = await JobManager._remote_attachments(None, remote, files, "job2")
+    assert [p.name for p in out] == [f.name for f in files]  # what the prompt names ("attached … as the file i-…")
+    assert len(set(out)) == 3 and [p.read_bytes() for p in out] == [b"pic 0", b"pic 1", b"pic 2"]  # (same names apart)
+
+
+async def test_insights_radar_and_todo_discussions_take_inputs(running_app, tmp_path, fake_env: Path):
+    from backend.app.insights import store
+    from test_todos import make
+
+    h = await make(running_app, tmp_path)
+    api = h.api
+    todo = (await api.post("/api/v1/todos", json={"items": [{"title": "Look at it"}]})).json()["added"][0]
+    summary = store.index(h.ctx, "acme/proj")[0]["path"]
+    starts = [
+        ("/api/v1/todos/discuss", {"discussion": f"todo:{todo['id']}"}),
+        ("/api/v1/insights/file/chat", {"path": summary}),
+        ("/api/v1/radar/discuss", {"discussion": "digest:daily:2026-12-02"}),
+    ]
+    for url, body in starts:
+        bad = await api.post(url, json={**body, "items": [doc("{x", "application/json")]})
+        assert bad.status_code == 400 and bad.json()["error"]["code"] == "invalid_document", (url, bad.text)
+        if "discussion" in body:  # refused before its discussion was made
+            got = await api.get(url.replace("/discuss", "/discussion"), params={"key": body["discussion"]})
+            assert got.status_code == 200 and got.json()["discussion"] is None, (url, got.text)
+        r = await api.post(url, json={**body, "items": [doc("start note", name="s.txt"), pic(PNG, "image/png", "s.png")]})
+        assert r.status_code == 201, (url, r.text)
+        await api.wait_job(r.json()["job_id"])
+        with h.ctx.db.read() as s:
+            j = s.get(Job, r.json()["job_id"])
+            prompt, context = j.prompt, json.loads(j.context_json)
+        assert "Input 1: s.txt (text/plain)" in prompt and "start note" in prompt and "Input 2: s.png" in prompt, url
+        assert [Path(p).name for p in context["attachments"]][-1].endswith("-01.png"), url

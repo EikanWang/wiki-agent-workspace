@@ -253,6 +253,8 @@ class ChatIn(BaseModel):
     discussion: str | None = Field(None, max_length=600)
     answer_format: Literal["markdown", "html"] | None = None  # the form of the answers (annotations.ThreadCreateIn)
     agent_config: AgentConfig | None = None  # the agent for this discussion (empty: the Wiki chat preferences)
+    # the question's inputs in their order (annotations.ThreadCreateIn.items: Designer's wire shape)
+    items: Any = None
 
 
 @router.get("/insights/repos/{owner}/{name}/discussion")
@@ -302,12 +304,14 @@ async def _chat_on(ctx: AppContext, repo: str, ids: list[str], body: ChatIn, mat
     """A chat with reports (`ids`), or other material (`mats`: label, since, until, text), of the repository."""
     from dataclasses import replace
 
+    from .. import message_inputs
     from ..annotations import ThreadCreateIn, ThreadService
     from ..chats import new_chat
     from ..github_hub import clean_dirs
     from ..kv import kv_get, kv_put
     from .chat import discussion_doc, mark_discussion
 
+    message_inputs.parse(body.items)  # (checked before a chat is made for it; ThreadCreateIn keeps them)
     workspace_id = body.workspace_id
     key = (body.discussion or "").strip()
     dirs = clean_dirs(body.dirs)
@@ -358,7 +362,7 @@ async def _chat_on(ctx: AppContext, repo: str, ids: list[str], body: ChatIn, mat
         q = asked
     t = await ThreadService(sctx).create_thread(chat["document_id"], ThreadCreateIn(version_sha256=opened["sha256"], question=q,
                                                                                    whole_document=True, chat_brief=brief,
-                                                                                   answer_format=body.answer_format,
+                                                                                   answer_format=body.answer_format, items=body.items,
                                                                                    agent_config=config_dict(body.agent_config) or None))
     return {**chat, "workspace_id": rt.id, "thread_id": t["thread_id"], "job_id": t["job_id"]}
 

@@ -307,6 +307,8 @@ class DiscussIn(BaseModel):
     answer_format: Literal["markdown", "html"] | None = None  # the form of the answers (annotations.ThreadCreateIn)
     days: int = Field(30, ge=1, le=365)  # person-summary:<id>: the days summarized
     agent_config: AgentConfig | None = None  # the agent for this discussion (empty: the Wiki chat preferences)
+    # the question's inputs in their order (annotations.ThreadCreateIn.items: Designer's wire shape)
+    items: Any = None
 
 
 def _material(ctx: AppContext, key: str, days: int = 30) -> tuple[str, str, str]:
@@ -371,12 +373,14 @@ async def discuss(body: DiscussIn, request: Request, ctx: AppContext = Depends(r
     document its discussions share (shown next to it)."""
     from dataclasses import replace
 
+    from .. import message_inputs
     from ..annotations import ThreadCreateIn, ThreadService
     from ..chats import new_chat
     from ..github_hub import clean_dirs
     from ..insights.chat import discussion_doc, mark_discussion
     from ..kv import kv_get, kv_put
 
+    message_inputs.parse(body.items)  # (checked before a chat is made for it; ThreadCreateIn keeps them)
     key = body.discussion.strip()
     private = _private_key(ctx, request, key)
     title, brief, q = _material(ctx, key, body.days)
@@ -415,7 +419,7 @@ async def discuss(body: DiscussIn, request: Request, ctx: AppContext = Depends(r
     opened = rt.docs.open_document(chat["path"])
     t = await ThreadService(sctx).create_thread(chat["document_id"], ThreadCreateIn(version_sha256=opened["sha256"], question=q,
                                                                                    whole_document=True, chat_brief=brief,
-                                                                                   answer_format=body.answer_format,
+                                                                                   answer_format=body.answer_format, items=body.items,
                                                                                    agent_config=config_dict(body.agent_config) or None))
     return {"path": chat["path"], "document_id": chat["document_id"], "workspace_id": rt.id, "thread_id": t["thread_id"], "job_id": t["job_id"]}
 

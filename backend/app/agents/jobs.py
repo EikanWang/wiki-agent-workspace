@@ -508,6 +508,11 @@ class JobManager:
                 if r.get("machine"):
                     await self._remote_setup(remote, str(r["machine"]), provider)
             attachments = [Path(p) for p in context.get("attachments", []) if Path(p).is_file()]
+            if caps.mode == "server" and provider == "opencode":
+                from ..message_inputs import IMAGES_UNSUPPORTED, sent_pictures
+
+                if sent_pictures(attachments):  # (its HTTP API gets the text only: never leave them out silently)
+                    raise ProviderError("IMAGES_UNSUPPORTED", IMAGES_UNSUPPORTED)
             if remote and attachments:  # pictures go with the turn: copied to the host, where the CLI reads them
                 attachments = await self._remote_attachments(remote, attachments, job_id)
             turn = TurnContext(prompt=prompt, workspace=root, native_session_id=native_id,
@@ -661,13 +666,14 @@ class JobManager:
         return folders
 
     async def _remote_attachments(self, remote: Any, files: list[Path], job_id: str) -> list[Path]:
-        """Local pictures of a turn copied to the SSH host (~/.cache/wiki-agent-workspace/attachments/<job>/): their paths there."""
+        """Local pictures of a turn copied to the SSH host (~/.cache/wiki-agent-workspace/attachments/<job>/<n>/): their
+        paths there, each with its own file name (the prompt names a picture by it: message_inputs.prompt_section)."""
         import shlex
 
         out: list[Path] = []
         for f in files:
-            name = shlex.quote(f"{len(out)}-{f.name}")
-            script = (f'd="$HOME/.cache/wiki-agent-workspace/attachments/{job_id}"; mkdir -p "$d" && umask 077 && '
+            name = shlex.quote(f.name)
+            script = (f'd="$HOME/.cache/wiki-agent-workspace/attachments/{job_id}/{len(out)}"; umask 077 && mkdir -p "$d" && '
                       f'cat > "$d"/{name} && printf %s "$d"/{name}')
             proc = await asyncio.create_subprocess_exec(*remote.ssh_prefix, "sh -c " + shlex.quote(script), stdin=asyncio.subprocess.PIPE,
                                                         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)

@@ -227,12 +227,18 @@ class DiffService:
         with the same workflow (session, streaming, retry). The anchor is the commented line's text when it exists
         in the current file; otherwise the thread records the diff context only."""
         from . import message_inputs
-        from .annotations import decode_pasted, save_pasted
+        from .annotations import decode_pasted, stage_inputs
 
         rel = self._rel(body.path)
         pasted = decode_pasted(body.images)
         items = message_inputs.parse(body.items, body.images)
         message_inputs.need_text(body.question, items, "question")
+        if body.defer_agent and (items or pasted):
+            # a pending review's comments are answered by its one review job, from their text (reviews.py): inputs
+            # would be kept and never sent, so they go with a question asked now only (Diff's "Ask now")
+            where = "items" if items else "images"
+            raise ApiError(400, "INPUTS_NOT_DEFERRED", "inputs (files, pictures) go with a question asked now, not with a comment "
+                           "kept for a review", {"field": where}, location=where)
         if document_format(Path(rel).name) not in ("markdown", "text", "docx", "pptx", "visio"):
             raise bad_request("comments can only be attached to files the reader can open (Markdown, text/source, .docx, .pptx, .vsdx)", "UNSUPPORTED_FORMAT")
         doc = self.docs.get_or_create_document(rel)
@@ -327,8 +333,10 @@ class DiffService:
             if body.hunk:
                 prompt_question += "\n\nDiff hunk for reference:\n```diff\n" + body.hunk[:4000] + "\n```"
         thread_id, user_msg_id, agent_msg_id = new_id(), new_id(), new_id()
-        pictures = save_pasted(self.docs.snapshots_dir, thread_id, user_msg_id, pasted)
-        recs = message_inputs.save(self.docs.snapshots_dir, thread_id, user_msg_id, items)
+        if not body.defer_agent:
+            await message_inputs.refuse_pictures(self.ctx, None if team else sess.provider,
+                                                 bool(pasted or any("data" in it for it in items)))
+        recs, pictures = stage_inputs(self.docs.snapshots_dir, thread_id, user_msg_id, items, pasted)  # (before it is kept)
         section, item_files = message_inputs.prompt_section(self.docs.snapshots_dir, thread_id, recs, items)
         if body.defer_agent:
             with self.ctx.db.write() as s:
@@ -343,17 +351,21 @@ class DiffService:
                 s.add(Message(id=user_msg_id, thread_id=thread_id, session_id=sess.id, role="user", content=body.question, status="completed"))
                 s.add(Message(id=agent_msg_id, thread_id=thread_id, session_id=sess.id, role="agent", content="", status="queued"))
             return {"thread_id": thread_id, "job_id": None, "session_id": sess.id, "document_id": doc.id, "anchored": anchored, "agent_message_id": agent_msg_id}
-        with self.ctx.db.write() as s:
-            t = Thread(
-                id=thread_id, document_id=doc.id,
-                orig_version_sha256=sha, orig_quote=quote, orig_prefix=prefix, orig_suffix=suffix, orig_start=start, orig_end=end, orig_heading=heading,
-                cur_version_sha256=sha, cur_quote=quote, cur_prefix=prefix, cur_suffix=suffix, cur_start=start, cur_end=end, cur_heading=heading,
-                anchor_state="document" if whole else ("attached" if anchored else "orphaned"), diff_json=json.dumps(diff_ctx, ensure_ascii=False), last_session_id=sess.id,
-            )
-            s.add(t)
-            s.flush()
-            s.add(Message(id=user_msg_id, thread_id=thread_id, session_id=sess.id, role="user", content=body.question, status="completed"))
-            s.add(Message(id=agent_msg_id, thread_id=thread_id, session_id=sess.id, role="agent", content="", status="queued"))
+        try:
+            with self.ctx.db.write() as s:
+                t = Thread(
+                    id=thread_id, document_id=doc.id,
+                    orig_version_sha256=sha, orig_quote=quote, orig_prefix=prefix, orig_suffix=suffix, orig_start=start, orig_end=end, orig_heading=heading,
+                    cur_version_sha256=sha, cur_quote=quote, cur_prefix=prefix, cur_suffix=suffix, cur_start=start, cur_end=end, cur_heading=heading,
+                    anchor_state="document" if whole else ("attached" if anchored else "orphaned"), diff_json=json.dumps(diff_ctx, ensure_ascii=False), last_session_id=sess.id,
+                )
+                s.add(t)
+                s.flush()
+                s.add(Message(id=user_msg_id, thread_id=thread_id, session_id=sess.id, role="user", content=body.question, status="completed"))
+                s.add(Message(id=agent_msg_id, thread_id=thread_id, session_id=sess.id, role="agent", content="", status="queued"))
+        except BaseException:
+            message_inputs.discard(self.docs.snapshots_dir, thread_id, user_msg_id)
+            raise
         prompt = build_prompt(question=prompt_question, quote=quote, document_path=rel, sha256=sha, heading=heading, prior=None,
                               versions=self.docs.list_versions(doc.id), extra=extra_context(self.ctx, rel, self.docs.workspace_id))
         prompt = message_inputs.with_section(prompt, section)

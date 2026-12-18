@@ -1014,7 +1014,7 @@ async def test_a_turn_on_an_ssh_host_gets_its_pictures_copied_there(tmp_path, mo
     remote = SimpleNamespace(ssh_prefix=["sh", "-c", 'eval "$1"', "ssh"])  # "ssh host" ran here: the last argument is the command
     out = await JobManager._remote_attachments(None, remote, [a, b], "job1")
     d = home / ".cache/wiki-agent-workspace/attachments/job1"
-    assert out == [d / "0-m-1-0.png", d / "1-page.jpg"]
+    assert out == [d / "0" / "m-1-0.png", d / "1" / "page.jpg"]  # (each by its own name: the prompt names it so)
     assert out[0].read_bytes() == b"\x89PNG one" and out[1].read_bytes() == b"\xff\xd8 two"
 
 

@@ -54,7 +54,12 @@ backend/app/
                    comment: Designer's wire shape, checked by studio/mixed_inputs.py): kept as files with the
                    discussion (i-<message>-<nn>.<ext>, order in i-<message>.json), documents in full in the turn's
                    prompt and pictures attached, both named in order; sent again by a retry; listed as `items` of
-                   each message (thread_dict, diff comments). The legacy `images` field stays as it was
+                   each message (thread_dict, diff comments). The legacy `images` field stays as it was. Also
+                   on the to-do, Repo Insights and AI Radar discussion starts. Files are written before the
+                   message is committed (removed if it is not); a retry refuses (INPUT_MISSING) when the order
+                   list is missing, damaged or does not match the files. Refused: inputs on a deferred review
+                   comment (INPUTS_NOT_DEFERRED) and pictures for OpenCode server mode (IMAGES_UNSUPPORTED, at
+                   the request and again in the job)
   html_answers.py  HTML answers, the form next to Markdown. The form of a turn: the request's (body field
                    answer_format on thread / message / retry / dev ask / Insights and Radar discussions, else the
                    older header X-Answer-Format → AppContext.answer_format), which becomes the conversation's

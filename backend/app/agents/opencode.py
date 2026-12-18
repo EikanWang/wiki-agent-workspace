@@ -335,8 +335,10 @@ class OpenCodeCliAdapter(AgentAdapter):
         tail = list(self.cfg.extra_args)
         tail += [f"--file={p}" for p in ctx.attachments]
         # one argument is at most 128 KiB (Linux MAX_ARG_STRLEN: "Argument list too long"): a long prompt goes on
-        # stdin, which `opencode run` reads as the message when none is given
-        stdin = ctx.prompt.encode("utf-8") if len(ctx.prompt.encode("utf-8")) > LONG_PROMPT else None
+        # stdin, which `opencode run` reads as the message when none is given. On an SSH host every prompt does: the
+        # command line there is one quoted argument of ssh (RemoteExec.wrap), several times longer than the prompt
+        # when it holds many quotes, and the remote shell has limits of its own
+        stdin = ctx.prompt.encode("utf-8") if ctx.remote is not None or len(ctx.prompt.encode("utf-8")) > LONG_PROMPT else None
         if stdin is None:
             tail += ["--", ctx.prompt]
         env = None

@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import re
+import shutil
 from dataclasses import replace
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -280,6 +281,18 @@ def save_pasted(snapshots_dir: Path, thread_id: str, message_id: str, pictures: 
         f.write_bytes(raw)
         out.append(str(f))
     return out
+
+
+def stage_inputs(snapshots_dir: Path, thread_id: str, message_id: str, items: list[dict[str, Any]],
+                 pasted: list[tuple[bytes, str]]) -> tuple[list[dict[str, Any]], list[str]]:
+    """ThreadService._stage (also for Diff questions)."""
+    recs = message_inputs.save(snapshots_dir, thread_id, message_id, items)
+    try:
+        pictures = save_pasted(snapshots_dir, thread_id, message_id, pasted)
+    except OSError as exc:
+        message_inputs.discard(snapshots_dir, thread_id, message_id)
+        raise ApiError(507, "INPUT_NOT_STORED", f"the pictures of this message could not be stored: {exc.strerror or exc}") from exc
+    return recs, pictures
 
 
 def message_images(snapshots_dir: Path | None, thread_id: str) -> dict[str, list[str]]:
@@ -580,30 +593,42 @@ class ThreadService:
         user_msg_id = new_id()
         agent_msg_id = new_id()
         thread_id = new_id()
-        with self.ctx.db.write() as s:
-            t = Thread(
-                id=thread_id, document_id=doc_id,
-                orig_version_sha256=sha, orig_quote=body.quote, orig_prefix=body.prefix, orig_suffix=body.suffix,
-                orig_start=body.start, orig_end=body.end, orig_heading=heading,
-                cur_version_sha256=sha, cur_quote=body.quote, cur_prefix=body.prefix, cur_suffix=body.suffix,
-                cur_start=body.start, cur_end=body.end, cur_heading=heading,
-                anchor_state="page" if target and target["kind"] != "side" else ("document" if body.whole_document else "attached"),
-                last_session_id=sess.id, answer_format=asked,
-            )
-            s.add(t)
-            s.flush()
-            s.add(Message(id=user_msg_id, thread_id=thread_id, session_id=sess.id, role="user", content=body.question, status="completed"))
-            s.add(Message(id=agent_msg_id, thread_id=thread_id, session_id=sess.id, role="agent", content="", status="queued"))
-        body.question = body.question or message_inputs.NO_TEXT  # (the prompt's: the message shows its own text)
+        await message_inputs.refuse_pictures(self.ctx, None if workflow or sys_id else sess.provider,
+                                             bool(image or pasted or any("data" in it for it in items)))
+        # the message's files are written before it is kept (none of it is kept when they cannot be)
+        recs, pictures = self._stage(thread_id, user_msg_id, items, pasted)
         attach = image_attachments(self.docs, doc.path)
-        if target is not None:
-            if image is not None:
-                d = attachments_dir(self.docs.snapshots_dir, thread_id)
+        if target is not None and image is not None:
+            d = attachments_dir(self.docs.snapshots_dir, thread_id)
+            name = f"{target['kind']}.{image[1]}"
+            try:
                 d.mkdir(parents=True, exist_ok=True)
-                name = f"{target['kind']}.{image[1]}"
                 (d / name).write_bytes(image[0])
-                target["attachments"] = [name]
-                attach = attach + [str(d / name)]
+            except OSError as exc:
+                shutil.rmtree(d, ignore_errors=True)
+                raise ApiError(507, "INPUT_NOT_STORED", f"the picture of this question could not be stored: {exc.strerror or exc}") from exc
+            target["attachments"] = [name]
+            attach = attach + [str(d / name)]
+        try:
+            with self.ctx.db.write() as s:
+                t = Thread(
+                    id=thread_id, document_id=doc_id,
+                    orig_version_sha256=sha, orig_quote=body.quote, orig_prefix=body.prefix, orig_suffix=body.suffix,
+                    orig_start=body.start, orig_end=body.end, orig_heading=heading,
+                    cur_version_sha256=sha, cur_quote=body.quote, cur_prefix=body.prefix, cur_suffix=body.suffix,
+                    cur_start=body.start, cur_end=body.end, cur_heading=heading,
+                    anchor_state="page" if target and target["kind"] != "side" else ("document" if body.whole_document else "attached"),
+                    last_session_id=sess.id, answer_format=asked,
+                )
+                s.add(t)
+                s.flush()
+                s.add(Message(id=user_msg_id, thread_id=thread_id, session_id=sess.id, role="user", content=body.question, status="completed"))
+                s.add(Message(id=agent_msg_id, thread_id=thread_id, session_id=sess.id, role="agent", content="", status="queued"))
+        except BaseException:
+            shutil.rmtree(attachments_dir(self.docs.snapshots_dir, thread_id), ignore_errors=True)  # (a new discussion's)
+            raise
+        body.question = body.question or message_inputs.NO_TEXT  # (the prompt's: the message shows its own text)
+        if target is not None:
             with self.ctx.db.write() as s:
                 tt = s.get(Thread, thread_id)
                 if tt:
@@ -677,13 +702,13 @@ class ThreadService:
             prompt = build_prompt(question=body.question, quote=body.quote, document_path=doc.path, sha256=sha, heading=heading,
                                   prior=None, versions=self.docs.list_versions(doc_id), whole_document=body.whole_document, target=target,
                                   extra=self._extra(doc.path), root=str(self.docs.root), links=self._links(doc.path))
-        section, item_files = self._save_items(thread_id, user_msg_id, items)
+        section, item_files = message_inputs.prompt_section(self.docs.snapshots_dir, thread_id, recs, items) if recs else ("", [])
         prompt = message_inputs.with_section(prompt, section)
         fmt = html_answers.effective(asked, structured=body.pr_review or bool(dev_extra.get("_handoff")))
         prompt = html_answers.with_format(prompt, fmt)
         context = {"document_id": doc_id, "document_path": doc.path, "sha256": sha, "quote": body.quote,
                    "attachments": attach, "answer_format": fmt, **self._skill_ctx(doc), **dev_extra, "_ref_folders": self._refs(doc.path), **self._web_search(doc.path)}
-        context["attachments"] = [*context.get("attachments", []), *save_pasted(self.docs.snapshots_dir, thread_id, user_msg_id, pasted), *item_files]
+        context["attachments"] = [*context.get("attachments", []), *pictures, *item_files]
         context |= self._instructions_ctx(doc, context)
         context |= self._skills_choice_ctx(doc, context)
         context |= self._agent_ctx(feature, action, eff, sess, sys_id, fresh=base is None or base.id != sess.id)
@@ -818,15 +843,22 @@ class ThreadService:
         asked, keep = html_answers.requested(self.ctx, body.answer_format, t.answer_format)
         user_msg_id = new_id()
         agent_msg_id = new_id()
-        with self.ctx.db.write() as s:
-            s.add(Message(id=user_msg_id, thread_id=thread_id, session_id=sess.id, role="user", content=shown, status="completed"))
-            s.add(Message(id=agent_msg_id, thread_id=thread_id, session_id=sess.id, role="agent", content="", status="queued"))
-            tt = s.get(Thread, thread_id)
-            if tt:
-                tt.last_session_id = chat_sess.id
-                tt.updated_at = utcnow()
-                if keep:
-                    tt.answer_format = keep
+        await message_inputs.refuse_pictures(self.ctx, None if workflow or sys_id else sess.provider,
+                                             bool(pasted or any("data" in it for it in items)))
+        recs, pictures = self._stage(thread_id, user_msg_id, items, pasted)  # (before the message is kept)
+        try:
+            with self.ctx.db.write() as s:
+                s.add(Message(id=user_msg_id, thread_id=thread_id, session_id=sess.id, role="user", content=shown, status="completed"))
+                s.add(Message(id=agent_msg_id, thread_id=thread_id, session_id=sess.id, role="agent", content="", status="queued"))
+                tt = s.get(Thread, thread_id)
+                if tt:
+                    tt.last_session_id = chat_sess.id
+                    tt.updated_at = utcnow()
+                    if keep:
+                        tt.answer_format = keep
+        except BaseException:
+            message_inputs.discard(self.docs.snapshots_dir, thread_id, user_msg_id)
+            raise
         if items:  # (the prompt's text: the message shows its own)
             body.text, shown = body.text or message_inputs.NO_TEXT, shown or message_inputs.NO_TEXT
         dev_extra: dict[str, Any] = {}
@@ -895,7 +927,7 @@ class ThreadService:
         context = {"document_id": doc.id, "document_path": doc.path, "sha256": sha, "quote": t.cur_quote,
                    "attachments": image_attachments(self.docs, doc.path) + thread_attachments(self.docs.snapshots_dir, t),
                    **self._skill_ctx(doc), **dev_extra, "_ref_folders": self._refs(doc.path), **self._web_search(doc.path)}
-        context["attachments"] = [*context.get("attachments", []), *save_pasted(self.docs.snapshots_dir, thread_id, user_msg_id, pasted)]
+        context["attachments"] = [*context.get("attachments", []), *pictures]
         if dest is None:  # (in another wiki folder the agent gets that folder's own AGENTS.md and skills)
             context |= self._instructions_ctx(doc, context)
             context |= self._skills_choice_ctx(doc, context)
@@ -910,7 +942,7 @@ class ThreadService:
             # the agent's own conversation already holds this discussion: send just the new message
             prompt = followup_prompt(shown if is_chat_path(doc.path) or local or trend else body.text, doc.path)
             context["followup"] = True
-        section, item_files = self._save_items(thread_id, user_msg_id, items)
+        section, item_files = message_inputs.prompt_section(self.docs.snapshots_dir, thread_id, recs, items) if recs else ("", [])
         prompt = message_inputs.with_section(prompt, section)
         context["attachments"] = [*context["attachments"], *item_files]
         fmt = html_answers.effective(asked, structured=body.chat_action is not None or bool(dev_extra.get("_handoff")))
@@ -1061,10 +1093,11 @@ class ThreadService:
             out["_agent_new"] = True
         return out
 
-    def _save_items(self, thread_id: str, message_id: str, items: list[dict[str, Any]]) -> tuple[str, list[str]]:
-        """Keep a message's items with its discussion: (its turn's prompt section, the paths of its pictures)."""
-        recs = message_inputs.save(self.docs.snapshots_dir, thread_id, message_id, items)
-        return message_inputs.prompt_section(self.docs.snapshots_dir, thread_id, recs, items) if recs else ("", [])
+    def _stage(self, thread_id: str, message_id: str, items: list[dict[str, Any]],
+               pasted: list[tuple[bytes, str]]) -> tuple[list[dict[str, Any]], list[str]]:
+        """Write a message's items and pasted pictures before the message is kept: (the items' records, the paths of
+        the pasted pictures). Nothing is left of them when one cannot be written."""
+        return stage_inputs(self.docs.snapshots_dir, thread_id, message_id, items, pasted)
 
     async def _answerer(self, doc, sid, pr_review, non_text):
         if not sid:
@@ -1488,7 +1521,7 @@ class ThreadService:
         if again:  # a distill / update: the action itself (its page, its folder, its checks), not its message as a question
             return await self.add_message(thread_id, MessageIn(text=str(again.get("note") or "-"), chat_action=again.get("action"), target_path=again.get("target"),
                                                                target_workspace=again.get("workspace"), session_id=session_id, answer_format=answer_format,
-                                                               agent_config=agent_config), same_session=same)
+                                                               agent_config=agent_config), same_session=same, again_of=user.id)
         return await self.add_message(thread_id, MessageIn(text=user.content, session_id=session_id, answer_format=answer_format, agent_config=agent_config),
                                       same_session=same, again_of=user.id)
 
