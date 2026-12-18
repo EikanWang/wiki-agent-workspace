@@ -162,6 +162,10 @@ You can repeat any supported type, send a single item, or leave out the question
 You can add up to 32 items (16 MiB total). Each PNG, JPEG or WebP picture can be up to 5 MiB. Each UTF-8
 document, including a note you type, can be up to 128 KiB. **Retry** includes the original inputs. Later questions
 list earlier inputs by name and type; attach the files again if a different agent needs their contents.
+In Diff, use **Ask now** for messages with inputs. **Add to review** collects text-only comments. If you use
+OpenCode in server mode, send documents only or switch to a provider that accepts pictures.
+Unsent inputs stay with their chat or discussion while the page is open. Reloading clears them, even if the
+draft text is restored. In the transcript, click a document name to read it as text or a thumbnail to see a picture.
 
 **Chats** (top bar, next to Terminal; or the **chat** icon on a project's row in the file tree) opens a page of its
 own: a bar with the **Project** (any folder of the window) and the **Chat** menu (*＋ New chat* or one of the
