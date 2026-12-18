@@ -41,7 +41,7 @@ Errors are `ApiError`s: the `ENG_GH_*` / `ENG_GIT_*` codes below, or the usual `
 | `ready(repo, item)` | marks the draft ready for review, only when it is at the verified commit | `{pr_number, pr_url, pr_base, pr_state}` |
 | `merge(repo, item)` | merges, see below | `None`, only once merged |
 | `fetch_base(repo)` | fetches the scoped remote base into a fresh private ref under `refs/waw-engineering/bases/`, with no configured ref mapping | commit SHA |
-| `validate_checkout(repo, commits)` | validates configured and effective remote URLs and checks for each required commit object | `None` |
+| `validate_checkout(repo, commits)` | validates configured and effective remote URLs, required objects and `merge-base --is-ancestor` for verified base/commit pairs, as at publication | `None` |
 | `issue_closed(repo, number)` | confirms closure in the original repository | boolean |
 | `publication(repo, item)` | read-only recovery of push, creation and revision | remote head and, when found, PR identity, status and completion flag |
 
@@ -77,11 +77,10 @@ next `publish`: it is the lease for the push (see Safety), and a commit other th
 - **Reconcile before replay.** Every call first reads what GitHub shows and continues from there:
   - push: a branch already at the commit is not pushed again; a failed push counts as done only when the branch is
     then seen at the commit, else `ENG_GH_PUSH`.
-  - PR: the item's PRs are found by branch, repository and marker in **every** state (REST pulls list, not the
-    lagging search index). An open one is updated; one merged at the commit is returned as done; one merged at
-    another commit (`ENG_GH_MERGED`) or closed on GitHub (`ENG_GH_CLOSED`: a person closed it, so it is not reopened
-    or replaced) stops the item; two open PRs with the marker are `ENG_GH_AMBIGUOUS`. A given `pr_number` must be
-    this item's PR on its branch (`ENG_GH_NOT_OURS`).
+  - PR: without a recorded number list **every** PR from the branch across all states using REST. Missing
+    markers and multiple candidates raise `ENG_GH_AMBIGUOUS` with numbers and URLs. Only an empty list gives
+    `absent: true`. A recorded or explicitly selected number must identify this branch, repository and marker
+    (`ENG_GH_NOT_OURS`). Closed PRs are never replaced. A merged PR must pass the same completion checks.
   - draft: on a revision the PR's draft state is read and set back to draft on every call, not only when this call
     moved the branch, so a revision interrupted after its push still ends as a draft when `publish` is called
     again with the same item. Publishing the already-published commit leaves a ready PR ready.
@@ -110,14 +109,30 @@ next `publish`: it is the lease for the push (see Safety), and a commit other th
 - **Write boundaries.** The queue supplies a private guard invoked before push and each gh mutation after quota
   waits. Once the guard records the write step, a failed confirmation read of any HTTP status leaves the outcome
   unresolved. On timeout or cancellation send SIGTERM to the process group, allow two seconds for cleanup, then
-  use SIGKILL if needed and reap the child. Never unlink another process's lock.
+  use SIGKILL on surviving group members even after the leader and its pipes exit. Never unlink another process's lock.
+- **Base refs.** Remove private fetch refs on unclaimed paths. Carry a claimed pin in the frozen launch input
+  through replay and inspection; remove it on completion, initial launch rejection, refund or release.
 - **Publication recovery.** Read the marked PR and branch ref from GitHub even if the checkout disappeared.
-  Record the address of any unambiguous marked PR immediately, including closed PRs. Compare its title and body
+  Publish returns the same observation as recovery plus `published_sha`. Check REST against GraphQL identity,
+  state, draft flag, payload and refs. Contradictions raise `ENG_GH_CHANGED`. Compare the GraphQL title and body
   against the SHA-256 fingerprint of the original payload. Check both PR and branch SHA; only a closed or merged
   PR can have a deleted branch. A queued PR may already have left draft. Preserve ordinary prose and evidence:
   only closing commands followed by numeric issue references or GitHub issue URLs are neutralized.
 - **Feedback.** `feedback_events` carries `{id, head, text}` per actionable review, thread (latest reply),
   comment, failed check and base conflict. Reviews retain the reviewed commit; checks use their queried SHA.
+  Thread `content` excludes rendered position. Comment authors use GraphQL `__typename` to identify bots.
+  Base and check failures carry `priority: true`.
+
+### Publication diagnostics
+
+| Code | Owner message template |
+| --- | --- |
+| `ENG_GH_AMBIGUOUS` | `Cannot identify the PR for {branch}: {candidates}. Check the marker and refresh with the intended PR number` (each candidate: `#{number} {url} ({state})`) |
+| `ENG_GH_NOT_OURS` | `PR #{number} {url} does not match this item's branch and marker; inspect GitHub and refresh` |
+| `ENG_GH_CHANGED` | `PR #{number} {url} changed during confirmation ({fields or ownership}); inspect GitHub and refresh` |
+| `ENG_GH_CHANGED` | `PR #{number} {url} head {sha} disagrees with branch {sha or missing}; inspect GitHub and refresh` |
+| `ENG_GH_INCOMPLETE` | `Publication incomplete on PR #{number} {url}; inspect GitHub and refresh` |
+| `ENG_GH_COMMIT` | `commit {short SHA} is not built on base {short SHA}; deepen a shallow clone and try again` |
 
 ## Tests
 

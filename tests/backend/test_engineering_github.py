@@ -10,7 +10,9 @@ import json
 import asyncio
 import os
 import shutil
+import signal
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -310,9 +312,9 @@ async def test_queue_through_real_missions_revision_and_merge(world, running_app
              latestReviews=[_review("APPROVED", first["commit"])])
     await act(app, first, 'refresh')
     await tick(app)
+    world.pr(mergeable='MERGEABLE')
     second = await published()
     assert first['base_sha'] == world.base and second['base_sha'] == moved
-    world.pr(mergeable="MERGEABLE")
     fresh = await act(app, second, 'refresh')
     assert fresh['ci'] == 'unknown' and not fresh['approved']
     assert second['commit'] != first['commit'] and second['branch'] == first['branch']
@@ -341,7 +343,8 @@ async def test_publish_creates_one_draft_pr_and_is_idempotent(world):
     assert not git(world.path, 'ls-remote', '--tags', 'origin')
     assert world.remote_head("waw/it-1") == world.commit
     pr = world.read()["prs"][0]
-    assert first == {"pr_number": pr["number"], "pr_url": pr["url"], "pr_base": "main", "published_sha": world.commit}
+    assert {'pr_number': pr['number'], 'pr_url': pr['url'], 'pr_base': 'main', 'published_sha': world.commit,
+            'pr_state': 'draft', 'complete': True}.items() <= first.items()
     assert pr["isDraft"] and pr["baseRefName"] == "main" and pr["title"] == "Fix the widget"
     assert "Fixes #7" in pr["body"] and "pytest: 12 passed" in pr["body"] and eg.marker("it-1") in pr["body"]
 
@@ -395,12 +398,47 @@ async def test_guard_each_write_and_recover_push(world):
     with pytest.raises(ApiError):
         await eg.publish({**world.repo, '_guard': guard}, world.item())
     assert steps == ['push', 'create'] and not world.calls('pr', 'create')
-    assert await eg.publication(world.repo, world.item()) == {'remote_head': world.commit}
+    assert await eg.publication(world.repo, world.item()) == {'remote_head': world.commit, 'absent': True}
     await eg.publish(world.repo, world.item())
     assert (await eg.publication(world.repo, world.item()))['complete']
     _green(world)
     await eg.merge({**world.repo, '_guard': steps.append}, world.item(published_sha=world.commit))
     assert steps[-2:] == ['ready', 'merge']
+
+
+async def test_cancel_reaps_redirected_group_member(tmp_path):
+    path = tmp_path / 'child.sock'
+    loop = asyncio.get_running_loop()
+    ready = loop.create_future()
+
+    async def connected(reader, writer):
+        ready.set_result((int(await reader.readline()), reader, writer))
+
+    program = f'''import os, signal, socket
+if not os.fork():
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    fd = os.open('/dev/null', os.O_WRONLY)
+    os.dup2(fd, 1)
+    os.dup2(fd, 2)
+    s = socket.socket(socket.AF_UNIX)
+    s.connect({str(path)!r})
+    s.sendall((str(os.getpid()) + '\\n').encode())
+signal.pause()'''
+    async with await asyncio.start_unix_server(connected, path):
+        job = asyncio.create_task(eg._process(sys.executable, '-c', program, timeout=30))
+        try:
+            pid, reader, writer = await asyncio.wait_for(ready, 10)
+        finally:
+            job.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await job
+        try:
+            assert await asyncio.wait_for(reader.read(), 5) == b''
+        finally:
+            if not reader.at_eof():
+                os.kill(pid, signal.SIGKILL)
+            writer.close()
+            await writer.wait_closed()
 
 
 async def test_cancel_reaps_subprocess(monkeypatch):
@@ -501,7 +539,81 @@ async def test_remote_recovery_uses_frozen_content_and_branch(world):
     assert not (await eg.publication(repo, updated))['complete']
 
 
-@pytest.mark.parametrize('case', ['closed', 'closed-recovery', 'merged-other', 'queue', 'confirmation', 'changed-body'])
+async def test_base_pin_and_shallow_ancestry(world):
+    def refs():
+        return git(world.path, 'for-each-ref', '--format=%(refname)', 'refs/waw-engineering/bases/')
+
+    assert await eg.fetch_base(world.repo) == world.base and not refs()
+    repo = {**world.repo, '_claim': True}
+    assert await eg.fetch_base(repo) == world.base and refs() == repo['base_ref']
+    assert git(world.path, 'rev-parse', refs()) == world.base
+    await eg.release_base(repo)
+    assert not refs()
+    git(world.path, 'push', 'origin', 'work')
+    clone = world.tmp / 'shallow'
+    git(world.tmp, 'clone', '--depth=1', '--no-single-branch', world.remote.as_uri(), str(clone))
+    git(clone, 'remote', 'set-url', 'origin', URL)
+    git(clone, 'config', f'url.{world.remote}.insteadOf', URL)
+    repo = {**world.repo, 'path': str(clone), '_verified': [(world.commit, world.base, 'work')]}
+    with pytest.raises(ApiError) as err:
+        await eg.validate_checkout(repo, {world.commit, world.base})
+    assert 'deepen' in err.value.message
+    git(clone, 'fetch', '--unshallow', world.remote.as_uri(), 'work')
+    await eg.validate_checkout(repo, {world.commit, world.base})
+
+
+@pytest.mark.parametrize('states', [('CLOSED', 'OPEN'), ('CLOSED', 'MERGED'), ('OPEN', 'OPEN')])
+async def test_no_implicit_choice_across_states(world, states):
+    await eg.publish(world.repo, world.item())
+    world.pr(state=states[0])
+    world.update(lambda st: st['prs'].append(dict(st['prs'][0], number=102, state=states[1], url='url102')))
+    for fn in (eg.publication, eg.publish):
+        with pytest.raises(ApiError) as err:
+            await fn(world.repo, world.item())
+        assert err.value.code == 'ENG_GH_AMBIGUOUS' and all(s in err.value.message for s in ('#101', '#102', 'url102'))
+    assert (await eg.publication(world.repo, world.item(pr_number=101)))['pr_number'] == 101
+
+
+@pytest.mark.parametrize('field,value', [('title', 'edited'), ('body', 'missing marker'), ('isDraft', False),
+                                         ('baseRefName', 'other'), ('state', 'CLOSED'), ('headRefOid', 'other')])
+async def test_contradictory_publication_reads(world, monkeypatch, field, value):
+    await eg.publish(world.repo, world.item())
+    real = eg._detail
+
+    async def changed(*args):
+        data = await real(*args)
+        data['pr'][field] = value
+        return data
+
+    monkeypatch.setattr(eg, '_detail', changed)
+    with pytest.raises(ApiError) as err:
+        await eg.publication(world.repo, world.item())
+    assert err.value.code == 'ENG_GH_CHANGED' and field in err.value.message
+
+
+async def test_first_publish_completion_and_deleted_branch(world):
+    await eg.publish(world.repo, world.item())
+    world.pr(isDraft=False)
+    assert not (await eg.publication(world.repo, world.item()))['complete']
+    assert (await eg.publish(world.repo, world.item()))['pr_state'] == 'draft'
+    revised = world.revise('second')
+    item = world.item(commit=revised, published_sha=world.commit)
+    await eg.publish(world.repo, item)
+    world.pr(state='CLOSED')
+    git(world.path, 'push', 'origin', ':waw/it-1')
+    closed = await eg.publication(world.repo, item)
+    assert closed['complete'] and closed['head_sha'] == revised and not closed['remote_head']
+    git(world.path, 'push', 'origin', f'{world.commit}:refs/heads/waw/it-1')
+    assert (await eg.check_pr(world.repo, item))['head_sha'] == revised
+    world.pr(state='OPEN')
+    assert (await eg.check_pr(world.repo, item))['head_sha'] == world.commit
+    world.pr(state='MERGED', title='changed')
+    with pytest.raises(ApiError) as err:
+        await eg.publish(world.repo, world.item())
+    assert err.value.code == 'ENG_GH_INCOMPLETE'
+
+
+@pytest.mark.parametrize('case', ['closed', 'closed-recovery', 'merged-other', 'queue', 'confirmation', 'changed-body', 'unmarked', 'multiple'])
 async def test_real_publication_identity_and_recovery(world, running_app, monkeypatch, case):
     from backend.app import engineering_queue as q
     from test_engineering import act, as_owner, by_title, set_item, task
@@ -534,7 +646,8 @@ async def test_real_publication_identity_and_recovery(world, running_app, monkey
             mp.setattr(eg, '_rest_view', read)
             await act(h, it, 'merge', status=429)
         assert (await by_title(h, 'Widget'))['intent'] == 'merge'
-        assert (await act(h, it, 'refresh'))['status'] == 'merged'
+        assert (await act(h, it, 'refresh'))['held_from'] == 'merged'
+        assert (await act(h, it, 'queue'))['status'] == 'merged'
         assert len(world.calls('pr', 'merge')) == 1
         return
     else:
@@ -550,6 +663,24 @@ async def test_real_publication_identity_and_recovery(world, running_app, monkey
         monkeypatch.setattr(eg, '_create', interrupted)
         await act(h, it, 'publish', status=409 if case == 'queue' else 429)
         assert (await by_title(h, 'Widget'))['intent'] == 'publish'
+        if case in ('unmarked', 'multiple'):
+            body = world.read()['prs'][0]['body']
+            if case == 'unmarked':
+                world.pr(body='stripped')
+            else:
+                world.update(lambda st: st['prs'].append(dict(st['prs'][0], number=102, url='copied', state='CLOSED')))
+            await act(h, it, 'abandon', status=409)
+            kept = await by_title(h, 'Widget')
+            assert kept['publication_pending'] and kept['branch'] and kept['status'] == 'held' and '#101' in kept['detail']
+            assert not kept['pr_number'] and kept['commit'] == world.commit
+            world.pr(body=body)
+            row = await act(h, it, 'refresh', {'pr_number': 101})
+            assert row['pr_number'] == 101 and row['held_from'] == 'review'
+            world.pr(state='CLOSED')
+            git(world.path, 'push', 'origin', ':waw/it-1')
+            assert (await act(h, it, 'refresh'))['pr_state'] == 'closed'
+            assert (await act(h, it, 'abandon'))['abandoned_prs'][0]['head_sha'] == world.commit
+            return
         if case == 'closed-recovery':
             world.pr(state='CLOSED')
         if case == 'merged-other':
@@ -563,7 +694,7 @@ async def test_real_publication_identity_and_recovery(world, running_app, monkey
             assert row['status'] == 'held' and other in row['detail'] and not row['published_sha']
             return
         if case in ('queue', 'changed-body'):
-            assert row['status'] == 'review' and row['merge_queued'] == (case == 'queue') and row['published_sha'] == world.commit
+            assert row['status'] == 'held' and row['held_from'] == 'review' and row['merge_queued'] == (case == 'queue') and row['published_sha'] == world.commit
             return
     row = await by_title(h, 'Widget' if case == 'closed' else 'Edited')
     assert row['status'] == 'held' and row['pr_number'] == 101 and row['pr_state'] == 'closed' and not row['intent']
@@ -601,7 +732,7 @@ async def test_publish_revision_moves_the_branch_by_lease_refreshes_via_rest_and
                                                   evidence={"tests": "13 passed"}))
 
     pr = world.read()["prs"][0]
-    assert out == {**first, "published_sha": revised} and world.remote_head("waw/it-1") == revised
+    assert out == {**first, 'published_sha': revised, 'remote_head': revised, 'head_sha': revised} and world.remote_head('waw/it-1') == revised
     assert pr["isDraft"] and pr["title"] == "Fix it" and '"tests": "13 passed"' in pr["body"] and revised in pr["body"]
     assert world.calls("pr", "edit") == [] and len(world.calls("api", "-i", "-X", "PATCH")) == 1
     assert len(world.calls("pr", "create")) == 1
@@ -675,7 +806,7 @@ async def test_publish_respects_closed_and_merged_prs(world):
     assert e.value.code == "ENG_GH_CLOSED" and len(world.read()["prs"]) == 1
 
     world.pr(state="MERGED", headRefOid=world.commit)
-    assert await eg.publish(world.repo, world.item()) == first
+    assert (await eg.publish(world.repo, world.item()))['pr_state'] == 'merged'
     with pytest.raises(ApiError) as e:
         await eg.publish(world.repo, world.item(commit=world.revise("late\n"), published_sha=world.commit))
     assert e.value.code == "ENG_GH_MERGED"
@@ -686,7 +817,26 @@ async def test_publish_respects_closed_and_merged_prs(world):
 
 # ---------------------------------------------------------------------- status
 
+async def test_thread_identity_follows_comment(world):
+    from backend.app import engineering_queue as q
+    await eg.publish(world.repo, world.item())
+    comment = dict(id='c', originalCommit=dict(oid=world.commit), body='fix this')
+    thread = dict(path='app.py', line=40, comments=dict(nodes=[comment], totalCount=1))
+
+    async def event():
+        world.pr(threads=[thread])
+        return (await eg.check_pr(world.repo, world.item()))['feedback_events'][0]
+
+    first = await event()
+    thread['line'] = 48
+    moved = await event()
+    assert first['text'] != moved['text'] and q._event_key(first) == q._event_key(moved)
+    comment['body'] = 'edited'
+    assert q._event_key(first) != q._event_key(await event())
+
+
 async def test_check_pr_reports_state_ci_feedback_and_approval(world):
+    assert 'author { __typename login }' in eg.COMMENTS_QUERY
     await eg.publish(world.repo, world.item())
     st = await eg.check_pr(world.repo, world.item())
     assert st == {"pr_base": "main", "feedback_events": [], "pr_state": "draft", "ci": "unknown", "feedback": "", "head_sha": world.commit, "approved": False}
@@ -694,8 +844,8 @@ async def test_check_pr_reports_state_ci_feedback_and_approval(world):
     world.pr(isDraft=False, reviewDecision="CHANGES_REQUESTED",
              checks=[_run("tests", "FAILURE", detailsUrl="https://ci/1"), _status("lint", "PENDING")],
              latestReviews=[_review("CHANGES_REQUESTED", world.commit, body="Rename it.")],
-             comments=[{"author": {"login": "bot[bot]"}, "body": "coverage", "createdAt": "2099-02-01T00:00:00Z"},
-                       {"author": {"login": "ann"}, "body": "Also update docs.", "createdAt": "2099-02-01T00:00:00Z"},
+             comments=[{'author': {'__typename': 'Bot', 'login': 'github-actions'}, 'body': 'coverage', 'createdAt': '2099-02-01T00:00:00Z'},
+                       {'author': {'__typename': 'User', 'login': 'build-bot'}, 'body': 'Also update docs.', 'createdAt': '2099-02-01T00:00:00Z'},
                        {"author": {"login": "old"}, "body": "earlier", "createdAt": "2025-01-01T00:00:00Z"}],
              threads=[{"isResolved": False, "isOutdated": False, "path": "fix.py", "line": 1,
                        "comments": {"totalCount": 1, "nodes": [{"author": {"login": "rev"}, "body": "Use a constant."}]}},
@@ -721,6 +871,7 @@ async def test_check_pr_reports_state_ci_feedback_and_approval(world):
 async def test_check_pr_pages_through_every_check_thread_and_review(world, monkeypatch):
     monkeypatch.setattr(eg, "GQL_PAGE", 2)
     await eg.publish(world.repo, world.item())
+    world.update(lambda st: st['calls'].clear())
     unresolved = {"isResolved": False, "isOutdated": False, "path": "late.py", "line": 9,
                   "comments": {"totalCount": 3, "nodes": [{"author": {"login": "rev"}, "body": "last page thread"}]}}
     done = {"isResolved": True, "isOutdated": False, "path": "x", "line": 1, "comments": {"totalCount": 0, "nodes": []}}

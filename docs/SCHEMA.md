@@ -319,7 +319,7 @@ its runs to a merged pull request.
 | `merge_queued` | BOOLEAN | Merge pending confirmation; blocks revision and further writes. |
 | `issue_closed` | BOOLEAN | Last confirmed issue closure. An open observation clears it; dispatch rechecks it at claim time. |
 | `publication_started` | BOOLEAN | A publication may have written remotely and has not been confirmed. Discover the marked PR before abandoning. |
-| `feedback_events` | TEXT (JSON) | Up to 128 current `{id, head, text}` observations, each with at most 3,001 characters of text (one past the worker limit). |
+| `feedback_events` | TEXT (JSON) | Up to 128 pending `{id, key, text}` observations after removing events in mission history. Key hashes identity, original commit and content. Text retains up to 3,001 characters to detect overflow. |
 | `closed_from` | TEXT (JSON) | Status and detail before confirmed issue closure, restored on reopen. |
 | `held_from` | VARCHAR(10) | Status to resume on release. Closed PRs retain their identity until explicit abandonment. |
 | `detail` | TEXT | What is happening or why it waits. |
@@ -334,7 +334,7 @@ its runs to a merged pull request.
 | `pr_state` | VARCHAR(10) | `draft`, `open`, `merged`, `closed`, `conflict` (empty: none). |
 | `ci` | VARCHAR(10) | `pending`, `passed`, `failed`, `unknown`. |
 | `feedback` | TEXT | The pull request's actionable feedback, or what a queued revision addresses. |
-| `feedback_done` | TEXT (JSON) | Last 512 hashes of event id, head and content selected at automatic revision claim. |
+| `abandoned_prs` | TEXT (JSON) | Confirmed abandonment history: `{attempt, pr_number, pr_url, pr_state, head_sha, pr_base, detail}`. Preserved when starting over. |
 | `revised_head` | VARCHAR(64) | The pull request head when the last revision was queued. |
 | `head_sha` | VARCHAR(64) | The pull request's head commit at the last check. |
 | `published_sha` | VARCHAR(64) | The commit last published successfully (the run's `commit`); kept across revisions, apart from `head_sha`. |

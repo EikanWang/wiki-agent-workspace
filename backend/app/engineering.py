@@ -160,7 +160,7 @@ async def item_action(iid: str, action: str, request: Request, body: Any = Body(
     if action == 'release-launch':
         return await q.release_launch(app, iid)
     try:
-        return (await q.refresh_item(app, iid, abandon=action == "abandon")) or {"ok": True}
+        return (await q.refresh_item(app, iid, abandon=action == 'abandon', number=b.get('pr_number'))) or {'ok': True}
     except ApiError:
         raise
     except Exception as exc:  # noqa: BLE001

@@ -34,7 +34,9 @@ def fields(args):
 
 
 def head(st, pr):
-    return pr["headRefOid"] if pr["state"] == "MERGED" else (head_of(st, pr["headRefName"]) or pr.get("headRefOid") or "")
+    if pr['state'] == 'OPEN':
+        pr['headRefOid'] = head_of(st, pr['headRefName']) or pr['headRefOid']
+    return pr['headRefOid']
 
 
 def rest_pr(st, pr):
@@ -171,7 +173,7 @@ def pr(st, args):
         n = max([p["number"] for p in st["prs"]] + [st.get("next", 100)]) + 1
         url = f"https://github.com/{st['slug']}/pull/{n}"
         st["prs"].append({"number": n, "url": url, "state": "OPEN", "isDraft": "--draft" in rest, "title": opt(rest, "--title"),
-                          "body": opt(rest, "--body"), "headRefName": hd, "baseRefName": base, "isCrossRepository": False,
+                          "body": opt(rest, "--body"), "headRefName": hd, "headRefOid": head_of(st, hd), "baseRefName": base, "isCrossRepository": False,
                           "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "reviewDecision": None, "latestReviews": [],
                           "checks": [], "comments": [], "threads": [], "autoMergeRequest": None, "mergeQueueEntry": None})
         if st.pop("lose_create", False):
@@ -183,6 +185,7 @@ def pr(st, args):
     if not hit:
         return fail(f"GraphQL: Could not resolve to a PullRequest with the number of {n}. (repository.pullRequest)")
     p = hit[0]
+    head(st, p)
     if cmd == "ready":
         p["isDraft"] = "--undo" in rest
         if st.pop("lose_ready", False):

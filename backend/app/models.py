@@ -1197,7 +1197,7 @@ class EngineeringItem(Base):
     pr_state: Mapped[str] = mapped_column(String(10), nullable=False, default="")
     ci: Mapped[str] = mapped_column(String(10), nullable=False, default="")
     feedback: Mapped[str] = mapped_column(Text, nullable=False, default="")
-    feedback_done: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    abandoned_prs: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     revised_head: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     head_sha: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     published_sha: Mapped[str] = mapped_column(String(64), nullable=False, default="")
