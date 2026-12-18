@@ -1,5 +1,7 @@
 # User guide
 
+For individual feature pages, open the [HTML guide](guide/index.html) in your browser.
+
 How to use every part of Wiki Agent Workspace day to day. Installation is in [DEPLOYMENT.md](DEPLOYMENT.md) — in
 short, `scripts/install.sh` sets everything up and prints the address and the access token, and
 `scripts/doctor.sh` tells you what is missing for a feature — settings in [CONFIGURATION.md](CONFIGURATION.md),
@@ -10,7 +12,7 @@ Contents: [Signing in](#signing-in) · [Window layout](#window-layout) · [Folde
 [Local files](#local-files) · [Reviews (GitHub)](#reviews-github) · [PR Development](#pr-development) ·
 [Machines](#machines) · [Agents (monitor)](#agents-monitor) · [After a reload](#after-a-reload-or-closing-the-browser) ·
 [Reading](#reading-documents) · [Asking about a passage](#asking-about-a-passage) ·
-[Discussions panel](#discussions-panel) · [HTML answers](#html-answers-the-md--html-switch) ·
+[Discussions panel](#discussions-panel) · [HTML answers](#html-answers-the-md--html-switches) ·
 [Agent sessions and models](#agent-sessions-and-models) · [Editing a file yourself](#editing-a-file-yourself) ·
 [Editing through the agent](#editing-through-the-agent) · [Locks](#locks) · [Diff review](#diff-review) ·
 [Reviews](#reviews-stash-then-submit) · [Committing, pushing, pull requests](#committing-pushing-pull-requests) ·

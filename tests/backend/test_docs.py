@@ -10,6 +10,16 @@ from conftest import ROOT
 DOCS = [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))]
 
 
+def test_html_feature_guides_are_current(tmp_path):
+    from scripts.build_guide import build
+
+    build(tmp_path)
+    guide = ROOT / "docs/guide"
+    assert {p.name for p in guide.glob("*.html")} == {p.name for p in tmp_path.glob("*.html")}
+    for page in tmp_path.glob("*.html"):
+        assert page.read_bytes() == (guide / page.name).read_bytes(), "Run scripts/build_guide.py"
+
+
 def test_relative_links_in_docs_resolve():
     broken = []
     for doc in DOCS:

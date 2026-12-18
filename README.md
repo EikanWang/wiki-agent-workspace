@@ -39,7 +39,10 @@ Options go after `bash -s --`, e.g. `… | bash -s -- --yes --workspace ~/wiki`;
 4. Anything missing? `scripts/doctor.sh` checks every feature and prints the fix.
 
 Day to day: `scripts/service.sh status | logs | restart | stop`. Step-by-step, manual install, HTTPS, upgrades:
-[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). How to use each feature: [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). How to use each feature: [Markdown guide](docs/USER_GUIDE.md) or
+[HTML guide](docs/guide/index.html). Open `docs/guide/index.html` locally in a browser to search by feature or
+control name. After editing the Markdown guide, run `.venv/bin/python scripts/build_guide.py` and commit the
+updated HTML alongside it.
 Having an AI agent deploy it for you? Point it at [docs/AGENT_DEPLOYMENT.md](docs/AGENT_DEPLOYMENT.md) (also
 referenced from [`AGENTS.md`](AGENTS.md)).
 
