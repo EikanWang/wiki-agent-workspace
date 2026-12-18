@@ -59,14 +59,14 @@ class LocalModel:
     async def invoke(self, request: dict[str, Any], tools: Any, context: Any) -> dict[str, Any]:
         """One provider call, in a worker thread: it reads and writes the store (the attempt ledger, the Toolbox) and
         runs the provider's synchronous `answer`, so the engine's event loop only waits for it."""
-        return await asyncio.to_thread(self._invoke, request, tools, context)
+        return await asyncio.to_thread(self._invoke, request, tools, context, self.host.dispatch_epoch)
 
-    def _invoke(self, request: dict[str, Any], tools: Any, context: Any) -> dict[str, Any]:
+    def _invoke(self, request: dict[str, Any], tools: Any, context: Any, epoch: int) -> dict[str, Any]:
         # The worker thread can outlive its awaiting task, Host, and application lifespan.
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as lease:
-            return self._call(request, context, lease)
+            return self._call(request, context, lease, epoch)
 
-    def _call(self, request, context, lease):
+    def _call(self, request, context, lease, epoch):
         hc = context
         reg: NativeRegistry = hc.registry
         role = hc.handler.role
@@ -108,8 +108,14 @@ class LocalModel:
                 access.check_dispatch(self.host, hc, request, box)
                 from .force_runner import check_engineering_dispatch
                 check_engineering_dispatch(self.host, root)
-                call_id = self.host.session.write(_reserve_dispatch, root, hc.run.id, lease, hc.op_id,
-                                                  prof['provider'], pdesc.get('usageScope') or 'request', attempt)
+                def reserve(db):
+                    # Startup advances the epoch under this same store lock. Either it sees
+                    # our lease, or this previous application's worker cannot enter answer().
+                    if epoch != self.host.dispatch_epoch:
+                        raise Fail('dispatch_stopped', 'Studio restarted before provider dispatch.', 'blocked')
+                    return _reserve_dispatch(db, root, hc.run.id, lease, hc.op_id, prof['provider'],
+                                             pdesc.get('usageScope') or 'request', attempt)
+                call_id = self.host.session.write(reserve)
                 invoked = True
                 c0 = hc.now()
                 # a provider takes the Toolbox when its `answer` accepts one (a subclass may override it without)
@@ -435,6 +441,13 @@ def _transient_count(db, op_id: str) -> int:
     return db.execute("SELECT count(*) FROM dispatch_record WHERE op_id=? AND state='transient'", (op_id,)).fetchone()[0]
 
 
+def _next_call(db, op, attempt):
+    return db.execute('SELECT coalesce(max(call_no),0)+1 FROM ('
+                      'SELECT call_no FROM dispatch_record WHERE op_id=? AND attempt_no=? UNION ALL '
+                      'SELECT call_no FROM pending_dispatch WHERE op_id=? AND attempt_no=?)',
+                      (op, attempt, op, attempt)).fetchone()[0]
+
+
 def _reserve_dispatch(db, root, invocation, lease, op, provider, scope, attempt) -> str:
     # A parent can be waiting for its child. Cancellation and reservation share the store write lock.
     states = dict(db.execute('SELECT id,status FROM wf_runs WHERE id IN (?,?)', (root, invocation)))
@@ -442,8 +455,8 @@ def _reserve_dispatch(db, root, invocation, lease, op, provider, scope, attempt)
         raise Fail('dispatch_stopped', 'The run stopped before provider dispatch.', 'blocked')
     call_id = _lease_prefix() + service.new_id()
     lease.bind('\0waw-studio-' + call_id)
-    db.execute('INSERT INTO pending_dispatch(call_id,run_id,invocation_id,op_id,provider,usage_scope,attempt_no) '
-               'VALUES(?,?,?,?,?,?,?)', (call_id, root, invocation, op, provider, scope, attempt))
+    db.execute('INSERT INTO pending_dispatch(call_id,run_id,invocation_id,op_id,provider,usage_scope,attempt_no,call_no) '
+               'VALUES(?,?,?,?,?,?,?,?)', (call_id, root, invocation, op, provider, scope, attempt, _next_call(db, op, attempt)))
     return call_id
 
 
@@ -472,21 +485,22 @@ def interrupt_dispatches(db) -> set[str]:
 
 
 def _record_dispatch(db, r: dict[str, Any]) -> None:
+    ordinal = None
     if r.get("call_id"):
         call = r['call_id']
-        deleted = db.execute('DELETE FROM pending_dispatch WHERE call_id=?', (call,)).rowcount
-        if not deleted:
-            deleted = db.execute("DELETE FROM pending_dispatch WHERE run_id=? AND call_id GLOB ?",
-                                 (r['run'], 'interrupted:*:' + call)).rowcount
-            if not deleted:
-                return  # already finalized
-    calls = db.execute("SELECT count(*) FROM dispatch_record WHERE op_id=? AND attempt_no=?",
-                       (r["op"], r["attempt"])).fetchone()[0]
+        row = db.execute('DELETE FROM pending_dispatch WHERE run_id=? AND (call_id=? OR call_id GLOB ?) '
+                         'RETURNING call_no', (r['run'], call, 'interrupted:*:' + call)).fetchone()
+        if row is None:
+            return  # already finalized
+        ordinal = row[0]
+    if not ordinal:
+        ordinal = db.execute('SELECT coalesce(max(call_no),0)+1 FROM dispatch_record WHERE op_id=? AND attempt_no=?',
+                             (r['op'], r['attempt'])).fetchone()[0]
     aid = "da_" + service.new_id()[:16]
     seq = service.tick(db)
     db.execute("INSERT INTO dispatch_record(attempt_id,run_id,op_id,attempt_no,call_no,provider,model_ref,state,error,"
                "started_at,ended_at,duration_ms,inputs_digest,recorded_seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-               (aid, r["run"], r["op"], r["attempt"], calls + 1, r["provider"], r["model"], r["state"], r["error"],
+               (aid, r["run"], r["op"], r["attempt"], ordinal, r["provider"], r["model"], r["state"], r["error"],
                 r["t0"], r["t1"], max(0, int((r["t1"] - r["t0"]) * 1000)), digest_of(r["data"]), seq))
     usage.record(db, aid, r["run"], r["source"], seq, shape_usage(r["usage"], r.get("mode")) + r.get("estimate", []))
 
@@ -622,6 +636,7 @@ class Host:
         self.engine.resolver = self._resolve
         self.model = LocalModel(self)
         self.deferred_roots: set[str] = set()
+        self.dispatch_epoch = 0
         self.world = World(self)
         from . import debug, runs
 

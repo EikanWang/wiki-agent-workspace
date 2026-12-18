@@ -59,7 +59,6 @@ PREP_ATTEMPT = {"id": "prep", "template": ""}  # a targeted task's worktree does
 BODY_LIMIT = 12000
 SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 COMMIT_LINE = re.compile(r"[-*+]?\s*\**commit\**\s*:\s*`?([0-9a-fA-F]{7,64})`?\.?", re.I)
-VERDICT_LINE = re.compile(r"verdict\s*:\s*(pass|fail)", re.I)
 
 
 # ====================================================================== store access
@@ -315,7 +314,7 @@ def _stream(ws, args, timeout, *, role=None, cancelled=None, index_flags=False):
 
 
 def _status(ws: Path, *, ignored=False) -> tuple[list[str], list[str]]:
-    """(tracked changes, untracked files) of a worktree; ignored files are not listed."""
+    """Tracked changes and untracked paths, optionally including ignored files."""
     try:
         args = ['git', '-c', 'core.fileMode=true', 'status', '--porcelain=v1', '-z', '--untracked-files=all',
                 '--ignore-submodules=none']
@@ -905,8 +904,9 @@ def _evidence(text: str, sha: str) -> bool:
         except ValueError:
             return False
         if (not words or not words[0].strip() or SHA.fullmatch(words[0].lower())
-                or re.fullmatch(r'(?:(?:tests?|checks?) )?(?:not (?:run|executed|performed)|none|no(?: checks?| tests?)?|n/a|skipped|nothing)',
-                                ' '.join(words), re.I)
+                or command.startswith('#')
+                or re.match(r'^(?:(?:tests?|checks?) )?(?:not (?:run|executed|performed)|none|no|n/a|skipped|nothing)(?: |$)',
+                            ' '.join(words), re.I)
                 or not re.fullmatch(r'''(?:[^'"\\;&|]|\\.|'[^']*'|"(?:[^"\\]|\\.)*")*''', command)):
             return False
     return bool(reports)
@@ -1190,7 +1190,7 @@ def _provision(db, project: str, live: dict[str, Any] | None, name: str, request
                  "concurrency": 2, "budget": 64, "maxTasks": 2, "maxAttempts": 4, "review": False,
                  "failFast": False, "orchestration": "hybrid", "stages": json.loads(json.dumps(STAGES))}
         force_catalog.save(db, OWNER, project, {"generation": cat["generation"], "templates": cat["templates"] + made,
-                                                "forces": cat["forces"] + [force]})
+                                                "forces": cat["forces"] + [force]}, issued=force['id'])
         saved = next(f for f in force_catalog._stored(db, project)[1]["forces"] if f["id"] == force["id"])
         return {"project_id": project, "team_id": saved["id"], "name": saved["name"], "description": _describe(saved)}
 
@@ -1202,7 +1202,8 @@ def _provision(db, project: str, live: dict[str, Any] | None, name: str, request
                 return team
         if not ref.get('replayed'):
             break
-        # Only retire the stale provisioning receipt, in the same transaction as its replacement.
+        # A pre-upgrade receipt may be the only remaining record of the issued ID.
+        force_catalog.remember_team(db, project, ref['team_id'])
         db.execute('DELETE FROM request_receipt WHERE actor=? AND scope=? AND request_key=?',
                    (OWNER, scope, request_id))
     raise service.conflict('Cannot use this team. Check project read, run and approve permissions.', 'engineering_team_unavailable')

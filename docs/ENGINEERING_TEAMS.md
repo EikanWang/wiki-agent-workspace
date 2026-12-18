@@ -79,6 +79,11 @@ a conflict. An older receipt that cannot prove the input also conflicts; inspect
    Before cleanup it also checks the physical mission path, directory identity and Git's linked-worktree
    registration. A redirected or replaced checkout, hidden index entries (`assume-unchanged` or `skip-worktree`),
    a changed revision or edits stop the mission, even on `REWORK`. Inspect the preserved worktree before retrying.
+   Git status checks executable bits and dirty submodules even when local settings hide them. Cleanliness is
+   **Git-normalised content**: trusted checkout conversions (including clean filters and line endings) can map
+   different working bytes to the same tracked blob. Publication sends the pinned commit's objects directly;
+   it never stages or commits QA's files. A filter can still change what tests see. Use repositories with
+   trusted, reproducible filters and review their behaviour before enabling automatic publication.
 5. **QA verdict.** Write exactly one `Verdict: PASS` line and 1–10 `Evidence: <full HEAD SHA> <command>: <result>`
    lines (1,000 characters total across the evidence values including newlines). Repeat the full candidate SHA
    on each line. Each command starts with an executable name or path and can include quoted arguments, flags

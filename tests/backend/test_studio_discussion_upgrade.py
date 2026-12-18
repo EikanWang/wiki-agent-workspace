@@ -48,6 +48,32 @@ def _ask(st, rev):
     return st.outputs(rid)
 
 
+def test_dispatch_origin_upgrade_preserves_schema_17_reservations(tmp_path, monkeypatch):
+    path = tmp_path / 'old.sqlite3'
+    m17 = tmp_path / 'm17'
+    m17.mkdir()
+    for f in sorted(store.MIGRATIONS.glob('*.sql'))[:17]:
+        shutil.copy(f, m17)
+    with monkeypatch.context() as mp:
+        mp.setattr(store.plan, '__defaults__', (m17,))
+        mp.setattr(store.migrate, '__defaults__', (None, m17))
+        assert store.initialize(path)['schema'] == 17
+    rows = [('interrupted:3:lost', 'a'), ('pending', 'b')]
+    db = sqlite3.connect(path)
+    try:
+        db.executemany('INSERT INTO pending_dispatch VALUES(?,?)', rows)
+        db.commit()
+    finally:
+        db.close()
+    assert store.initialize(path)['schema'] == 18
+    db = sqlite3.connect(path)
+    try:
+        assert db.execute('SELECT * FROM pending_dispatch ORDER BY run_id').fetchall() == [
+            (*r, None, None, None, None, None, None) for r in rows]
+    finally:
+        db.close()
+
+
 def test_a_store_of_schema_8_upgrades_to_9_keeping_everything(tmp_path, monkeypatch):
     m8 = tmp_path / "m8"
     m8.mkdir()
@@ -58,7 +84,7 @@ def test_a_store_of_schema_8_upgrades_to_9_keeping_everything(tmp_path, monkeypa
     monkeypatch.setattr(store.migrate, "__defaults__", (None, m8))
     # Schema 8 predated both Task Forces and dispatch reservations.
     monkeypatch.setattr(force_runner, 'check_engineering_dispatch', lambda h, root: None)
-    monkeypatch.setattr(host, '_reserve_dispatch', lambda *args: None)
+    monkeypatch.setattr(host, '_reserve_dispatch', lambda db, root, invocation, lease, op, provider, scope, attempt: None)
     old = Studio(path)
     def_id, rev, body = _wiki_reader(old)
     first = _ask(old, rev)

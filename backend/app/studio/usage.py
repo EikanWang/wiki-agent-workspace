@@ -191,5 +191,6 @@ def interrupted(row):
     return dict(attempt_id='da_' + identity.rsplit(':', 1)[-1], run_id=row['run_id'],
                 op_id=row['op_id'] or 'interrupted:' + identity, invocation_id=row['invocation_id'],
                 identified=bool(row['op_id']), usage_scope=row['usage_scope'] or 'host',
-                attempt_no=row['attempt_no'] or 1, call_no=1, provider=row['provider'] or 'unknown', model_ref='unknown', state='permanent',
+                attempt_no=row['attempt_no'] or 1, call_no=row['call_no'] or 1,
+                provider=row['provider'] or 'unknown', model_ref='unknown', state='permanent',
                 error='Provider call interrupted; usage unknown', duration_ms=0, recorded_seq=int(seq))

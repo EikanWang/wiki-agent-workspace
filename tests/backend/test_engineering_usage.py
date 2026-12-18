@@ -160,7 +160,7 @@ async def test_read_failure_is_unknown(monkeypatch, error):
 
 
 @pytest.mark.parametrize('before,restart,cancel', [(True, False, True), (False, False, True),
-                                                  (False, True, True), (False, True, False)])
+                                                  (False, True, True), (False, True, False), (True, True, False)])
 async def test_cancel_during_dispatch_keeps_usage_unknown(running_app, monkeypatch, before, restart, cancel):
     app = await running_app()
     entered, release = threading.Event(), threading.Event()
@@ -168,6 +168,7 @@ async def test_cancel_during_dispatch_keeps_usage_unknown(running_app, monkeypat
     checked = host.access.check_dispatch
     invoke = host.LocalModel._invoke
     finished = threading.Event()
+    recovering, finish_recovery = threading.Event(), threading.Event()
     called = []
     roots = []
 
@@ -180,7 +181,7 @@ async def test_cancel_during_dispatch_keeps_usage_unknown(running_app, monkeypat
     def check(h, hc, request, box):
         checked(h, hc, request, box)
         roots.append(box.root)
-        if before:
+        if before and len(roots) == 1:
             entered.set()
             assert release.wait(30)
 
@@ -190,7 +191,10 @@ async def test_cancel_during_dispatch_keeps_usage_unknown(running_app, monkeypat
     def answer(self, meta, data, settings, toolbox=None):
         called.append(True)
         entered.set()
-        if len(called) == 1:
+        if before and not cancel:
+            recovering.set()
+            assert finish_recovery.wait(30)
+        elif len(called) == 1:
             assert release.wait(30)
         return original(self, meta, data, settings, toolbox)
 
@@ -217,6 +221,17 @@ async def test_cancel_during_dispatch_keeps_usage_unknown(running_app, monkeypat
             assert h.engine.load(rid).exit_reason == 'cancelled'
         if restart:
             await app.stop()
+            if before and not cancel:
+                startup = asyncio.create_task(running_app())
+                try:
+                    assert await asyncio.to_thread(recovering.wait, 20)
+                    release.set()
+                    assert await asyncio.to_thread(finished.wait, 10)
+                    assert called == [True]
+                finally:
+                    finish_recovery.set()
+                    await startup
+                return
             app = await running_app()
             h = studio_routes._host(app.ctx, 'default')
             if not cancel:
@@ -235,7 +250,9 @@ async def test_cancel_during_dispatch_keeps_usage_unknown(running_app, monkeypat
     if not cancel:
         await runs.resume_deferred(h, set())
         assert rid not in h.deferred_roots and runs.status_of(h, rid) != 'running'
-        assert runs.usage(h, service.OWNER, rid)['attempts'][0]['state'] == 'succeeded'
+        attempts = runs.usage(h, service.OWNER, rid)['attempts']
+        assert [a['state'] for a in attempts] == ['succeeded', 'succeeded']
+        assert attempts[0]['op'] == attempts[1]['op']
         return
     if before:
         assert not called

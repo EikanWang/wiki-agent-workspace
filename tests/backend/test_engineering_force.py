@@ -327,13 +327,14 @@ def test_verdict_and_checks_must_be_unambiguous():
         assert ef._verdict(text + '\n' + prefix + 'Verdict: FAIL') is None
 
 
-@pytest.mark.parametrize('bad', ['## Verdict: FAIL', 'not run', 'tests not run'])
+@pytest.mark.parametrize('bad', ['## Verdict: FAIL', 'not run', 'tests not run', 'skipped all tests',
+                                 'no tests were run', '# not run'])
 async def test_contradictory_directive_cannot_verify(env, monkeypatch, bad):
     app, repo, _ = env
 
     def qa(ws, n, a):
         report = good_qa(ws, n, a)
-        if bad.startswith('#'):
+        if bad.startswith('##'):
             report['output'] += '\n' + bad
         else:
             report['output'] = report['output'].replace('pytest', bad)
@@ -347,6 +348,15 @@ async def test_contradictory_directive_cannot_verify(env, monkeypatch, bad):
 
 async def test_qa_only_directives_count(env, monkeypatch):
     app, repo, _ = env
+    project = repo['project_id']
+
+    def customize(db):
+        generation, lib = ef.force_catalog._stored(db, project)
+        for template in lib['templates']:
+            template['instructions'] = 'Custom workflow instructions.'
+        ef.force_catalog.save(db, ef.OWNER, project, {**lib, 'generation': generation})
+
+    ef._host(app.ctx).session.write(customize)
 
     def qa(ws, n, a):
         sha = git(ws, 'rev-parse', 'HEAD')
@@ -367,7 +377,7 @@ async def test_qa_only_directives_count(env, monkeypatch):
     m = mission(app, repo, item())[1]
     task = m['tasks'][1]
     prompt = ef.force_runner._work_prompt(m, task, task['attempts'][0])
-    assert prompt.count(ef.QA_FORMAT) >= 2
+    assert 'Custom workflow instructions.' in prompt and prompt.count(ef.QA_FORMAT) == 2
 
 
 @pytest.mark.parametrize('change', ['mode', 'submodule'])
@@ -649,7 +659,8 @@ async def test_launch_survives_a_restart_before_preparation(env, running_app, mo
     assert await ef.launch(again.app, repo, it) == mid
 
 
-@pytest.mark.parametrize('role,note', [('engineer', ''), ('qa', ''), ('qa', 'notes.txt'), ('qa', 'build/private')])
+@pytest.mark.parametrize('role,note', [('engineer', ''), ('qa', ''), ('qa', 'notes.txt'), ('qa', 'build/private'),
+                                       ('qa', 'partial')])
 async def test_shutdown_during_setup_resumes_preparation(env, running_app, monkeypatch, tmp_path, role, note):
     app, repo, _ = env
     marker = tmp_path / 'setting-up'
@@ -657,7 +668,10 @@ async def test_shutdown_during_setup_resumes_preparation(env, running_app, monke
         if [ "$WAW_ENGINEERING_ROLE" = {role} ]; then
             echo start >> "$d/starts"
             if [ {role} = qa ] && [ ! -e "$d/first" ]; then touch "$d/first"
-            elif [ ! -e "$d/setting-up" ]; then echo $$ > "$d/setting-up"; exec sleep 60; fi
+            elif [ ! -e "$d/setting-up" ]; then
+                {'printf preserve > partial' if note == 'partial' else ':'}
+                echo $$ > "$d/setting-up"; exec sleep 60
+            fi
         fi
         touch .setup-stamp'''
 
@@ -676,7 +690,7 @@ async def test_shutdown_during_setup_resumes_preparation(env, running_app, monke
     ws = ef._worktree(app.ctx, h, m, 'verify')
     await app.stop()
     assert not (Path('/proc') / marker.read_text().strip()).exists()
-    if note:
+    if note and note != 'partial':
         (ws / note).parent.mkdir(exist_ok=True)
         (ws / note).write_text('preserve')
     again = await running_app()
@@ -737,7 +751,10 @@ async def test_provision_replaces_missing_or_incompatible_team(env, deleted):
     def edit(db):
         generation, lib = ef.force_catalog._stored(db, project)
         if deleted:
-            lib['forces'].clear()
+            # A deletion by a pre-upgrade Studio left only the provisioning receipt.
+            db.execute("UPDATE force_catalog SET body=json_remove(json_set(body,'$.forces',json('[]')),'$.issuedTeams') "
+                       "WHERE project_id=?", (project,))
+            return
         else:
             lib['forces'][0]['stages'][0]['approval'] = False
         ef.force_catalog.save(db, ef.OWNER, project, {**lib, 'generation': generation})
@@ -746,6 +763,16 @@ async def test_provision_replaces_missing_or_incompatible_team(env, deleted):
     new = await ef.provision(app.app, project)
     assert new['team_id'] != original['team_id'] and new in await ef.teams(app.app)
     assert new == await ef.provision(app.app, project)
+
+    def try_reuse(db):
+        generation, lib = ef.force_catalog._stored(db, project)
+        replacement = next(f for f in lib['forces'] if f['id'] == new['team_id'])
+        ef.force_catalog.save(db, ef.OWNER, project, {**lib, 'forces': [replacement], 'generation': generation})
+        replacement['id'] = original['team_id']
+        ef.force_catalog.save(db, ef.OWNER, project, {**lib, 'forces': [replacement], 'generation': generation + 1})
+
+    with pytest.raises(ApiError, match='retired'):
+        ef._host(app.ctx).session.write(try_reuse)
 
 
 async def test_deleted_rehearsal_id_never_routes_to_live_workers(env, monkeypatch):

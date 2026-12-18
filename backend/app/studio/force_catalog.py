@@ -391,7 +391,15 @@ def catalog(db, actor: str, project: str) -> dict[str, Any]:
             "forces": body["forces"], "roleResources": body["roleResources"], "generation": generation}
 
 
-def save(db, actor: str, project: str, body: Any) -> dict[str, Any]:
+def remember_team(db, project, team):
+    row = db.execute('SELECT body FROM force_catalog WHERE project_id=?', (project,)).fetchone()
+    body = json.loads(row[0]) if row and row[0] else {}
+    body['issuedTeams'] = sorted(set(body.get('issuedTeams', ())) | {team})
+    db.execute('INSERT INTO force_catalog(project_id,generation,body) VALUES(?,1,?) '
+               'ON CONFLICT(project_id) DO UPDATE SET body=excluded.body', (project, canonical(body)))
+
+
+def save(db, actor: str, project: str, body: Any, *, issued: str | None = None) -> dict[str, Any]:
     """Replace the library with `body.templates` and `body.forces` when `body.generation` is the stored one. A force
     whose content changed gets the next version; an unchanged one keeps its version."""
     service.require_cap(db, actor, project, "edit")
@@ -433,13 +441,15 @@ def save(db, actor: str, project: str, body: Any) -> dict[str, Any]:
         # Repository selections outlive the catalog entry. Never let another force inherit a
         # provisioned team's identity, including after the owner replaces its provisioning receipt.
         row = db.execute('SELECT body FROM force_catalog WHERE project_id=?', (project,)).fetchone()
-        retired = set(json.loads(row[0]).get('retiredTeams', [])) if row and row[0] else set()
+        metadata = json.loads(row[0]) if row and row[0] else {}
         reserved = {json.loads(r[0])['team_id'] for r in db.execute(
             'SELECT response FROM request_receipt WHERE scope=?', ('engineering-provision:' + project,))}
-        retired.update(reserved - old.keys())
-        retired.update((reserved & old.keys()) - {f['id'] for f in forces})
-        if any(f['id'] in retired for f in forces):
+        reserved.update(metadata.get('issuedTeams', []))
+        reserved.update(metadata.get('retiredTeams', []))
+        if any(f['id'] in reserved and f['id'] not in old for f in forces):
             raise conflict('This team ID was retired. Choose a new ID.', 'retired_team')
+        if issued:
+            reserved.add(issued)
         after = {t["id"]: t for t in templates}
         for i, f in enumerate(forces):
             got = _worker_refs(lib, after, f, f"forces.{i}")
@@ -473,7 +483,7 @@ def save(db, actor: str, project: str, body: Any) -> dict[str, Any]:
         db.execute("INSERT INTO force_catalog(project_id,generation,body) VALUES(?,?,?) ON CONFLICT(project_id) "
                    "DO UPDATE SET generation=excluded.generation, body=excluded.body",
                    (project, generation + 1, canonical({"templates": templates, "forces": forces,
-                                                        "roleResources": role_res, "retiredTeams": sorted(retired)})))
+                                                        "roleResources": role_res, "issuedTeams": sorted(reserved)})))
         return catalog(db, actor, project)
 
     return service.receipt(db, actor, f"force-catalog:{project}", body.get("requestId"), service.strip_key(body), make)
