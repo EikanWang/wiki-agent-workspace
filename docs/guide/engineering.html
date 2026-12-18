@@ -8,7 +8,7 @@
 <header><a href="index.html">Wiki Agent Workspace / User guide</a></header>
 <main>
 <h1 id="engineering">Engineering</h1>
-<details><summary>On this page</summary><ul><li><a href="#topic-6">Before you start</a></li><li><a href="#topic-14">Connect and plan</a></li><li><a href="#topic-17">Suggest triage</a></li><li><a href="#topic-20">Choose a team</a></li><li><a href="#topic-23">Run work</a></li><li><a href="#topic-26">Follow a mission</a></li><li><a href="#topic-29">Publish and merge</a></li><li><a href="#topic-37">When something stops</a></li><li><a href="#topic-113">Automation</a></li><li><a href="#topic-170">Eligible labels</a></li><li><a href="#topic-173">Analytics</a></li></ul></details>
+<details><summary>On this page</summary><ul><li><a href="#topic-6">Before you start</a></li><li><a href="#topic-14">Connect and plan</a></li><li><a href="#topic-17">Suggest triage</a></li><li><a href="#topic-20">Choose a team</a></li><li><a href="#topic-23">Run work</a></li><li><a href="#topic-26">Follow a mission</a></li><li><a href="#topic-29">Publish and merge</a></li><li><a href="#topic-37">When something stops</a></li><li><a href="#topic-161">Automation</a></li><li><a href="#topic-218">Eligible labels</a></li><li><a href="#topic-221">Analytics</a></li></ul></details>
 <p>Open <strong>Engineering</strong> as the local owner. Start with a trusted checkout and a single issue. The
 <a href="../ENGINEERING.md">Engineering design</a> describes the full lifecycle and automation policies.</p>
 <p id="topic-6"><strong>Before you start.</strong> Engineering opens only when you are <a href="signing-in.html#signing-in">signed in with GitHub</a> as the
@@ -51,7 +51,11 @@ is shown on the item. Each attempt works in its own worktree, so your checkout s
 keeps an item out of the queue. Removing a repository deletes its Engineering settings, backlog and
 history only; the checkout, issues and pull requests stay.</p>
 <p id="topic-26"><strong>Follow a mission.</strong> <strong>Missions</strong> shows each item's status, branch, commit, <strong>Attempt history</strong> and the
-<strong>Evidence</strong> of the independent verification. A failed item gives its reason; <strong>Retry</strong> starts the next
+<strong>Evidence</strong> of the independent verification. The evidence is the QA worker's own report of the checks
+it ran on that commit; Engineering checks the report's form and that the QA checkout still matches the
+commit, not that the commands ran. The commit shown is always the last verified one; <strong>Attempt history</strong>
+says who authorized each attempt (you or an automation policy) and lists a failed revision's
+<strong>Unverified candidate</strong> separately. A failed item gives its reason; <strong>Retry</strong> starts the next
 attempt until <strong>Attempts per item</strong> is used up. <strong>Refresh usage</strong> reads the tokens measured so far. A
 value shown as unknown was not measured; it is never counted as zero.</p>
 <p id="topic-29"><strong>Publish and merge.</strong> A verified change waits in <strong>Pull Requests</strong> under <strong>Ready to publish</strong>.
@@ -93,8 +97,24 @@ request. The earlier approval no longer counts, because the commit changed.</p>
 <td>Restore its base on GitHub, then <strong>Refresh</strong>.</td>
 </tr>
 <tr>
+<td>The verified commit, the published commit and the pull request's head do not match</td>
+<td><strong>Refresh</strong>. <strong>Mark ready for review</strong> and <strong>Merge</strong> are refused until all three are the same commit.</td>
+</tr>
+<tr>
 <td>The pull request was closed without merging</td>
 <td>Reopen it on GitHub and <strong>Refresh</strong>, or choose <strong>Abandon</strong>. Abandoning checks GitHub once more, then forgets the branch and pull request here and keeps the attempt history; the next <strong>Queue</strong> starts over with a new branch. Until then the item keeps its conflict keys, and it does not satisfy items that depend on it.</td>
+</tr>
+<tr>
+<td>The pull request was merged at a commit that is not the verified one</td>
+<td>Inspect the merge on GitHub. The item is held and does not satisfy items that depend on it. <strong>Abandon</strong> releases its conflict keys; it does not undo the merge.</td>
+</tr>
+<tr>
+<td>Verified or failed work that was never published and that you no longer want, including an item that has used all its attempts</td>
+<td><strong>Abandon</strong>. Engineering forgets the result and its branch and releases the conflict keys; nothing is deleted from the checkout or GitHub. If a publication may have started, it checks GitHub first and keeps any pull request it finds. The attempts stay counted.</td>
+</tr>
+<tr>
+<td>The verified base is unknown</td>
+<td><strong>Queue</strong> the item for a fresh verification.</td>
 </tr>
 <tr>
 <td>The remote base branch cannot be fetched, or the team is unavailable</td>
@@ -102,17 +122,26 @@ request. The earlier approval no longer counts, because the commit changed.</p>
 </tr>
 <tr>
 <td>A launch could not be confirmed in Agent Studio</td>
-<td>The item stays running and keeps its slot. Inspect the mission in Studio, then <strong>Refresh</strong>.</td>
+<td>The item stays running and keeps its slot. Inspect the mission in Studio, then <strong>Refresh</strong> to recover the same attempt. If Studio has no mission for it, <strong>Release launch</strong> gives up that launch: the item is held, the attempt stays counted and <strong>Retry</strong> starts the next one.</td>
 </tr>
 <tr>
-<td>The issue was closed or lost its label on GitHub</td>
+<td>The issue was closed on GitHub</td>
+<td>Reopen it on GitHub, then <strong>Sync issues</strong> in <strong>Repositories</strong>.</td>
+</tr>
+<tr>
+<td>The issue lost its eligible label</td>
 <td>Automatic work on it stops. Queue it yourself if it should still run.</td>
+</tr>
+<tr>
+<td>The checkout was moved or deleted while work is outstanding</td>
+<td>In <strong>Repositories</strong>, choose <strong>Replace checkout</strong> and enter the path of another checkout of the same GitHub repository. Engineering switches only if that checkout contains every commit the outstanding work needs.</td>
 </tr>
 </tbody>
 </table>
 <p>While a repository has running or unlanded work, its checkout and base branch are locked: land or
-abandon that work first. The setup command can always be changed and applies to later missions.</p>
-<p id="topic-113"><strong>Automation.</strong> Each repository has a <strong>Policy</strong>. Every policy includes the previous ones:</p>
+abandon that work first, or use <strong>Replace checkout</strong> to point at another checkout of the same
+repository. The setup command can always be changed and applies to later missions.</p>
+<p id="topic-161"><strong>Automation.</strong> Each repository has a <strong>Policy</strong>. Every policy includes the previous ones:</p>
 <table>
 <thead>
 <tr>
@@ -143,7 +172,7 @@ abandon that work first. The setup command can always be changed and applies to 
 </tr>
 </tbody>
 </table>
-<p id="topic-170"><strong>Eligible labels</strong> limits which issues the last two policies take from the backlog (empty: every open
+<p id="topic-218"><strong>Eligible labels</strong> limits which issues the last two policies take from the backlog (empty: every open
 issue). A local task is never started from the backlog automatically, but once you have queued it, those
 policies retry and revise it like an issue. <strong>Token limit per issue</strong> stops new attempts once an issue
 has used that many tokens across all attempts (0: no limit). With a limit, an issue whose usage cannot
@@ -153,7 +182,7 @@ costs are not recorded yet: cost shows as unknown once work has run, and it cann
 issues. Engineering asks you to confirm any change that lets more run or be spent without you: a wider
 policy, more or no labels, more attempts, a higher or removed token limit. Start with <strong>Manual</strong> or
 <strong>Assisted</strong>, one repository and one item, and widen the policy after you have reviewed a result.</p>
-<p id="topic-173"><strong>Analytics</strong> counts items by status and repository, how many reach merge, attempts per merge, and the
+<p id="topic-221"><strong>Analytics</strong> counts items by status and repository, how many reach merge, attempts per merge, and the
 measured tokens and cost.</p>
 <nav><span>← <a href="monitors-saved-github-searches.html">Monitors (saved GitHub searches)</a></span><span><a href="pr-development.html">PR Development</a> →</span></nav>
 </main>
