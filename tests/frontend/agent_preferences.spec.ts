@@ -8,11 +8,15 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 
-const E2E_PORT = new URL(process.env.WAW_E2E_URL || "http://127.0.0.1:8799").port || "80";
+const E2E_URL = new URL(process.env.WAW_E2E_URL || "http://127.0.0.1:8799");
+const E2E_PORT = E2E_URL.port || "80";
 
 /** `guide()` opens a document of this test alone (other tests on the server discuss the shared guide, whose last
  * open discussion is restored when it is opened): it has no discussion, so its ask box is shown and stays. Its app
- * history (discussions, jobs, reading state) is deleted afterwards, then the file. */
+ * history (discussions, jobs, reading state) is deleted afterwards, once the page is gone and its agent turns ended,
+ * then the file. (The document's row stays, like that of any deleted file, with nothing in it: only GET /documents
+ * lists it, under this test's own path; Recent and Chats leave it out.) */
+const ACTIVE_JOB = ["queued", "running", "waiting_provider_permission"];
 const test = base.extend<{ guide: () => Promise<string> }>({
   guide: async ({ page }, use) => {
     const ws = fs.readFileSync(`/tmp/waw-e2e-workspace-${E2E_PORT}`, "utf-8").trim();
@@ -20,6 +24,20 @@ const test = base.extend<{ guide: () => Promise<string> }>({
     const rel = `docs/${name}.md`;
     const file = path.join(ws, rel);
     let docId: string | null = null;
+    // the page's own requests about the document (e.g. the reading position it saves when it is hidden)
+    const pending = new Set<import("@playwright/test").Request>();
+    const track = (r: import("@playwright/test").Request) => { if (docId && r.url().includes(`/documents/${docId}/`)) pending.add(r); };
+    const settle = (r: import("@playwright/test").Request) => { pending.delete(r); };
+    const ctx = page.context();
+    ctx.on("request", track);
+    ctx.on("requestfinished", settle);
+    ctx.on("requestfailed", settle);
+    // (page.request: works once the page has left the app, and is not routed by the test)
+    const api = async (method: string, p: string) => {
+      const csrf = (await (await page.request.get("/api/v1/bootstrap")).json()).csrf_token;
+      const r = await page.request.fetch(`/api/v1${p}`, { method, headers: { "X-CSRF-Token": csrf, Origin: E2E_URL.origin } });
+      return { status: r.status(), body: await r.json().catch(() => null) };
+    };
     try {
       await use(async () => {
         expect(docId, "guide() opens one document per test").toBeNull();
@@ -42,10 +60,27 @@ const test = base.extend<{ guide: () => Promise<string> }>({
         return name;
       });
       if (docId) {
-        const del = await call(page, "DELETE", `/documents/${docId}/history`);
+        const id = docId;
+        // leaving the app makes it save the reading position (pagehide): that lands before the history goes
+        await page.goto("about:blank");
+        await expect.poll(() => pending.size).toBe(0);
+        // an agent turn still running keeps the history (DOCUMENT_BUSY): wait until every job of it has ended
+        await expect.poll(async () => {
+          const threads = (await api("GET", `/documents/${id}/threads`)).body.threads as { messages: { job_id: string | null; renderings?: { job_id: string | null }[] }[] }[];
+          const jobs = threads.flatMap((t) => t.messages.flatMap((m) => [m.job_id, ...(m.renderings ?? []).map((x) => x.job_id)])).filter((j): j is string => !!j);
+          const states = await Promise.all(jobs.map(async (j) => (await api("GET", `/jobs/${j}`)).body.status as string));
+          return states.filter((st) => ACTIVE_JOB.includes(st));
+        }, { timeout: 30000 }).toEqual([]);
+        const del = await api("DELETE", `/documents/${id}/history`);
         expect(del.status, JSON.stringify(del.body)).toBe(200);
+        expect((await api("GET", `/documents/${id}/threads`)).body.threads).toEqual([]);
+        const recent = (await api("GET", "/recent?include_hidden=true&all=true&limit=500")).body.items as { document_id: string }[];
+        expect(recent.map((x) => x.document_id)).not.toContain(id);
       }
     } finally {
+      ctx.off("request", track);
+      ctx.off("requestfinished", settle);
+      ctx.off("requestfailed", settle);
       fs.rmSync(file, { force: true });
     }
   },
