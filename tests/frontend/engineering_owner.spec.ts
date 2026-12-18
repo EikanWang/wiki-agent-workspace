@@ -48,6 +48,12 @@ test("Engineering owner connects a checkout, edits, queues and holds a local tas
     await page.getByTestId("confirm-ok").click();
     const { id: rid } = await (await created).json();
     await expect(id(`repo-${rid}`)).toContainText(slug);
+    const { csrf_token } = await (await page.request.get("/api/v1/bootstrap")).json();
+    const invalid = await page.request.post(`${api}/repos/${rid}`, {
+      headers: { "X-CSRF-Token": csrf_token, Origin: new URL(page.url()).origin }, data: { team_id: "missing-project" },
+    });
+    expect(invalid.status()).toBe(400);
+    expect((await invalid.json()).error).toMatchObject({ code: "VALIDATION_ERROR", message: "A team requires its project" });
     // Keep the scheduler from claiming the item between Queue and Hold.
     await id("nav-automation").click();
     await id(`pause-${rid}`).click();

@@ -9,7 +9,7 @@ import { EngineeringTriage } from "../EngineeringTriage";
 import { confirmAction } from "./Confirm";
 import { usePersistentState } from "../persist";
 import {
-  BASE_RE, createTeam, dispatch, projects, type Projects, releases, removeRepo, usage, type Usage,
+  BASE_RE, baseMismatch, createTeam, dispatch, missingLaunch, projects, type Projects, releases, removeRepo, unlanded, usage, type Usage,
   ACTION_LABEL, type Action, act, active, addTask, blockers, byPriority, can, ciTone, clip, connect, done, draftTask, type Item, itemRef,
   load, MODE_RANK, MODES, type Mode, modeLabel, PRIORITIES, type Priority, type Repo, type RepoSettings, saveRepo, shortSha, SLUG_RE, STATUSES,
   STATUS_LABEL, type State, type Status, stale, stats, syncRepo, type Team, teamKey, teamOf,
@@ -256,9 +256,19 @@ function confirmFor(action: Action, item: Item, repo: Repo | undefined, teams: T
   const where = repo ? repo.slug : "the repository";
   if (action === "queue" && releases(item)) return {
     title: `Release ${itemRef(item)}?`, confirmLabel: "Release", danger: false,
-    message: `Restores ${item.held_from} status without starting another attempt. Automation may resume. Check GitHub first after an interrupted action.`,
+    message: `Restores ${item.held_from} status without starting another attempt. Automation may resume.`,
   };
   switch (action) {
+    case "abandon":
+      return {
+        title: `Abandon PR #${item.pr_number}?`, confirmLabel: "Abandon", danger: true,
+        message: `Engineering checks ${where} again. If the PR is still closed, it stays closed on GitHub. Engineering forgets the branch and PR for this item and releases its conflict keys. The checkout, GitHub branches and issues are untouched. Attempt history and the attempt count are kept. The item stays held. The next Queue starts over with a new branch and, after verification and publication, a new PR.`,
+      };
+    case "refresh":
+      return missingLaunch(item) ? {
+        title: `Recover attempt ${item.attempt} of ${itemRef(item)}?`, confirmLabel: "Refresh", danger: false,
+        message: "This retries the same launch with its original inputs. It may start the team in Studio. It does not use another attempt.",
+      } : null;
     case "queue":
     case "retry":
       return {
@@ -296,26 +306,54 @@ function ItemActions({ ctx, item, actions }: { ctx: Ctx; item: Item; actions: Ac
   const run = async (a: Action) => {
     const c = confirmFor(a, item, ctx.repoOf(item.repo_id), ctx.state.teams);
     if (c && !(await confirmAction(c))) return;
-    await ctx.run(`item:${item.id}`, () => act(item.id, a), `${label(a)}: ${itemRef(item)}`);
+    await ctx.run(`item:${item.id}`, () => act(item.id, a), a === "abandon"
+      ? `Checked PR #${item.pr_number} on GitHub. See ${itemRef(item)} in Backlog for the result.` : `${label(a)}: ${itemRef(item)}`);
   };
   return (
     <div className="eng-actions">
       {shown.map((a) => (
-        <button key={a} className={`btn small ${a === "merge" ? "danger" : a === "publish" ? "primary" : ""}`} disabled={ctx.busy(`item:${item.id}`)}
+        <button key={a} className={`btn small ${a === "merge" || a === "abandon" ? "danger" : a === "publish" ? "primary" : ""}`} disabled={ctx.busy(`item:${item.id}`)}
           onClick={() => void run(a)} aria-label={`${label(a)} ${itemRef(item)}`} data-testid={`eng-${a}-${item.id}`}>{label(a)}</button>
       ))}
     </div>
   );
 }
 
+function nextStep(item: Item, repo?: Repo) {
+  if (done(item.status)) return;
+  if (missingLaunch(item)) {
+    if (!item.run_key || item.detail.includes("frozen input unavailable")) return "Launch inputs unavailable. Inspect Studio before intervening. The slot and conflict keys remain reserved.";
+    if (repo?.paused) return "Inspect Studio, then resume the repository in Automation before choosing Refresh to recover this launch.";
+    if (item.detail.startsWith("Launch recovery blocked") || item.missions.some((m) => m.run_key === item.run_key && m.status === "recovery_blocked"))
+      return "The slot and conflict keys remain reserved. Inspect Studio, then choose Refresh to recover the same attempt.";
+    return;
+  }
+  if (item.intent) return `GitHub: ${ACTION_LABEL[item.intent]} in progress or interrupted. Once the action stops, choose Refresh on this item to reconcile with GitHub before making changes.`;
+  if (item.status === "held" && item.pr_state === "closed") return "This closed PR still reserves conflict keys. Reopen it on GitHub and choose Refresh, or choose Abandon to start over.";
+  if (baseMismatch(item, repo)) return `This PR targets ${item.pr_base || "an unknown base"}. Restore the base to ${repo?.base} on GitHub, then choose Refresh.`;
+  if (item.merge_queued) return "Merge pending. Refresh to check whether GitHub has merged the PR.";
+  if (item.status === "held" && /^PR #\d+ (?:of this item )?(?:was |is )?closed/.test(item.detail)) return item.pr_number
+    ? "Choose Refresh to confirm the PR is closed before abandoning it."
+    : "Reopen the PR on GitHub, then Release and Publish again.";
+  if (item.status === "held" && stale(item)) return "Check the branch on GitHub and choose Refresh before releasing this item.";
+  if (releases(item)) return item.held_from === "verified" ? "Check GitHub, then Release to restore verified status and Publish again." : "Check GitHub, then choose Release to resume review.";
+  if (repo && item.attempt >= repo.max_attempts && item.status !== "running") return item.attempt >= 20
+    ? "All 20 attempts used. No further attempts are possible. Review the attempt history and finish the work manually." : "Attempt limit reached. Raise Attempts per item in Automation to start another attempt.";
+  if (item.status === "held" && item.detail.startsWith("Cannot fetch remote base")) return "No attempt was used. Check the remote branch and checkout access, then choose Queue.";
+  if (item.status === "held" && item.detail.startsWith("Abandoned;")) return "Abandoned; queue to start over";
+  if (item.status === "held") return "Resolve the hold reason, then choose Queue.";
+}
+
 function ItemNotice({ item, repo }: { item: Item; repo?: Repo }) {
-  return <>
-    {item.intent && <div className="small warn">GitHub: {ACTION_LABEL[item.intent]} in progress or interrupted. Wait and check GitHub.
-      {item.intent === "publish" ? " If held after interruption, Release, then Publish again." : " Refresh the PR to check the outcome."}</div>}
-    {item.status === "held" && item.held_from === "verified" && !item.intent && <div className="small warn">Check GitHub, then Release to restore verified status and Publish again.</div>}
-    {repo && item.attempt >= repo.max_attempts && !done(item.status) && item.status !== "running" &&
-      <div className="small warn">{item.attempt >= 20 ? "All 20 attempts used. No further attempts are possible. Review the attempt history and finish the work manually." : "Attempt limit reached. Raise Attempts per item in Automation to start another attempt."}</div>}
-  </>;
+  const step = nextStep(item, repo);
+  return step ? <div className="small warn">{step}</div> : null;
+}
+
+// Refresh leaves the original hold detail in place after the owner restores the target.
+function currentDetail(item: Item, repo?: Repo) {
+  if (item.status === "held" && item.pr_base === repo?.base && item.detail.startsWith("PR targets ")) return "";
+  if (item.detail === nextStep(item, repo)) return "";
+  return item.detail;
 }
 
 function TeamLink({ ctx, repo }: { ctx: Ctx; repo: Repo }) {
@@ -341,7 +379,7 @@ function attentionOf(repos: Repo[], items: Item[], teams: Team[]): Attention[] {
   for (const i of items) {
     const slug = repos.find((r) => r.id === i.repo_id)?.slug ?? "";
     if (i.status === "failed") out.push({ key: `f:${i.id}`, text: `${slug} ${itemRef(i)} failed${i.detail ? `: ${i.detail}` : ""}`, tone: "bad", section: "missions", item: i });
-    else if (can(i, "publish")) out.push({ key: `p:${i.id}`, text: `${slug} ${itemRef(i)} is verified and waits to be published.`, tone: "wait", section: "prs", item: i });
+    else if (can(i, "publish", repos.find((r) => r.id === i.repo_id))) out.push({ key: `p:${i.id}`, text: `${slug} ${itemRef(i)} is verified and waits to be published.`, tone: "wait", section: "prs", item: i });
     else if (i.status === "review" && ciTone(i.ci) === "bad") out.push({ key: `c:${i.id}`, text: `${slug} PR #${i.pr_number}: checks fail.`, tone: "bad", section: "prs", item: i });
     else if (i.status === "review" && i.feedback) out.push({ key: `r:${i.id}`, text: `${slug} PR #${i.pr_number} has review feedback.`, tone: "wait", section: "prs", item: i });
   }
@@ -364,7 +402,7 @@ function Overview({ ctx }: { ctx: Ctx }) {
     { label: "Queued", value: n((i) => i.status === "queued"), section: "missions" },
     { label: "Running", value: n((i) => i.status === "running"), section: "missions" },
     { label: "Failed", value: n((i) => i.status === "failed"), section: "missions", tone: "bad" },
-    { label: "Ready to publish", value: n((i) => can(i, "publish")), section: "prs" },
+    { label: "Ready to publish", value: n((i) => can(i, "publish", ctx.repoOf(i.repo_id))), section: "prs" },
     { label: "In review", value: n((i) => i.status === "review"), section: "prs" },
     { label: "Merged", value: n((i) => i.status === "merged"), section: "analytics" },
   ];
@@ -510,29 +548,33 @@ function RepoCard({ ctx, repo }: { ctx: Ctx; repo: Repo }) {
 }
 
 function RepoSettingsForm({ ctx, repo, onDone }: { ctx: Ctx; repo: Repo; onDone: () => void }) {
+  const locked = ctx.state.items.some((i) => i.repo_id === repo.id && unlanded(i));
   const [path, setPath] = useState(repo.path);
   const [base, setBase] = useState(repo.base);
   const [setup, setSetup] = useState(repo.setup);
   const change: RepoSettings = {};
-  if (path.trim() !== repo.path) change.path = path.trim();
-  if (base.trim() !== repo.base) change.base = base.trim();
+  if (!locked && path.trim() !== repo.path) change.path = path.trim();
+  if (!locked && base.trim() !== repo.base) change.base = base.trim();
   if (setup !== repo.setup) change.setup = setup;
   const dirty = Object.keys(change).length > 0;
-  const invalid = !/^[~/]/.test(path.trim()) || !BASE_RE.test(base.trim()) || setup.length > 20000;
+  const invalid = (!locked && (!/^[~/]/.test(path.trim()) || !BASE_RE.test(base.trim()))) || setup.length > 20000;
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!dirty || invalid) return;
     if (ctx.state.items.some((i) => i.repo_id === repo.id && active(i.status))
-      && !(await confirmAction({ title: "Change repository settings?", message: "Running missions keep their original inputs. Queued and future missions use the new checkout, base and setup.", confirmLabel: "Save", danger: false }))) return;
+      && !(await confirmAction({ title: "Change repository settings?", message: change.path || change.base
+        ? "Running missions keep their original inputs. Queued and future missions use the new checkout, base and setup."
+        : "Running missions keep their original inputs. Queued and future missions use the new setup.", confirmLabel: "Save", danger: false }))) return;
     if (await ctx.run(`repo:${repo.id}`, () => saveRepo(repo.id, change), `Saved ${repo.slug}.`)) onDone();
   };
   const id = useId();
   return (
     <form className="eng-form" onSubmit={(e) => void save(e)} aria-label={`Settings of ${repo.slug}`}>
       <div className="eng-grid3">
-        <label className="eng-field"><span>Local checkout</span><input value={path} onChange={(e) => setPath(e.target.value)} spellCheck={false} data-testid="eng-settings-path" /></label>
-        <label className="eng-field"><span>Base branch</span><input value={base} onChange={(e) => setBase(e.target.value)} spellCheck={false} data-testid="eng-settings-base" /></label>
+        <label className="eng-field"><span>Local checkout</span><input disabled={locked} value={locked ? repo.path : path} onChange={(e) => setPath(e.target.value)} spellCheck={false} data-testid="eng-settings-path" /></label>
+        <label className="eng-field"><span>Base branch</span><input disabled={locked} value={locked ? repo.base : base} onChange={(e) => setBase(e.target.value)} spellCheck={false} data-testid="eng-settings-base" /></label>
       </div>
+      {locked && <div className="small warn">Land or abandon outstanding work before changing the base or checkout. You can still change setup.</div>}
       <label className="eng-field">
         <span>Setup in each worktree</span>
         <textarea rows={3} value={setup} onChange={(e) => setSetup(e.target.value)} className="mono" spellCheck={false} aria-describedby={id} data-testid="eng-settings-setup"
@@ -574,9 +616,11 @@ function Backlog({ ctx }: { ctx: Ctx }) {
   useEffect(() => { if (allRef.current) allRef.current.indeterminate = picked.length > 0 && !all; }, [picked.length, all]);
 
   const queueable = picked.filter((i) => can(i, "queue", ctx.repoOf(i.repo_id)));
-  const triageProblem = picked.some((i) => i.repo_id !== picked[0].repo_id) ? "Select items from one repository for AI triage."
+  const readOnly = picked.some((i) => !can(i, "edit"));
+  const triageProblem = readOnly ? "Deselect items awaiting GitHub confirmation to edit priority or use AI triage."
+    : picked.some((i) => i.repo_id !== picked[0].repo_id) ? "Select items from one repository for AI triage."
     : picked.length > 40 ? "Select at most 40 items for AI triage." : "";
-  const holdable = picked.filter((i) => can(i, "hold"));
+  const holdable = picked.filter((i) => can(i, "hold", ctx.repoOf(i.repo_id)));
   const bulkQueue = async () => {
     const blocked = queueable.filter((i) => blockers(i, ctx.state.items).length).length;
     const rehearsals = ctx.repos.filter((r) => teamOf(r, ctx.state.teams)?.rehearsal && queueable.some((i) => i.repo_id === r.id && !releases(i)));
@@ -640,7 +684,7 @@ function Backlog({ ctx }: { ctx: Ctx }) {
             <button className="btn small" disabled={!holdable.length || ctx.busy("bulk")} onClick={() => void bulkHold()} data-testid="eng-bulk-hold">Hold {holdable.length}</button>
             <label className="eng-inline">
               <span>Priority</span>
-              <select value="" disabled={ctx.busy("bulk")} onChange={(e) => { if (e.target.value) void bulkPriority(e.target.value as Priority); }} data-testid="eng-bulk-priority">
+              <select value="" disabled={readOnly || ctx.busy("bulk")} onChange={(e) => { if (e.target.value) void bulkPriority(e.target.value as Priority); }} data-testid="eng-bulk-priority">
                 <option value="">Set…</option>
                 {PRIORITIES.map((p) => <option key={p} value={p}>{p}</option>)}
               </select>
@@ -675,6 +719,7 @@ function Backlog({ ctx }: { ctx: Ctx }) {
 
 function BacklogRow({ ctx, item, checked, onCheck, open, onOpen }: { ctx: Ctx; item: Item; checked: boolean; onCheck: (on: boolean) => void; open: boolean; onOpen: () => void }) {
   const repo = ctx.repoOf(item.repo_id);
+  const detail = currentDetail(item, repo);
   const why = blockers(item, ctx.state.items);
   const detailId = `eng-item-detail-${item.id}`;
   return (
@@ -695,14 +740,14 @@ function BacklogRow({ ctx, item, checked, onCheck, open, onOpen }: { ctx: Ctx; i
           {item.conflicts.length > 0 && <div>apart: {item.conflicts.join(", ")}</div>}
           {why.length > 0 && !done(item.status) && <div className="warn" title={why.join("\n")}>blocked</div>}
         </td>
-        <td data-label="Actions"><ItemActions ctx={ctx} item={item} actions={["queue", "hold", "retry"]} /></td>
+        <td data-label="Actions"><ItemActions ctx={ctx} item={item} actions={["queue", "hold", "retry", "refresh", "abandon"]} /></td>
       </tr>
       {open && (
         <tr className="eng-detail-row" id={detailId}>
           <td colSpan={6}>
             <div className="eng-detail">
               {item.body ? <pre className="eng-body">{item.body}</pre> : <p className="muted">No description.</p>}
-              {item.detail && <p className="small"><strong>Status:</strong> {item.detail}</p>}
+              {detail && <p className="small"><strong>Status:</strong> {detail}</p>}
               {why.length > 0 && <ul className="small warn">{why.map((w) => <li key={w}>{w}</li>)}</ul>}
               <Triage ctx={ctx} item={item} />
             </div>
@@ -748,7 +793,7 @@ function Triage({ ctx, item }: { ctx: Ctx; item: Item }) {
   const listId = useId();
   const save = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!dirty || cycle || tooMany) return;
+    if (!can(item, "edit") || !dirty || cycle || tooMany) return;
     void ctx.run(`item:${item.id}`, () => act(item.id, "edit", { priority, depends_on: deps, conflicts }), `Saved triage of ${itemRef(item)}.`).then((ok) => { if (ok) reset(); });
   };
   return (
@@ -786,7 +831,7 @@ function Triage({ ctx, item }: { ctx: Ctx; item: Item }) {
       {cycle && <div className="eng-error" role="alert">That makes a cycle: {itemRef(ctx.state.items.find((i) => i.id === cycle) ?? { number: null, title: cycle })} already waits for this item.</div>}
       {tooMany && <div className="eng-error" role="alert">Use at most 50 prerequisites and 20 conflict keys of up to 100 characters each.</div>}
       <div className="eng-actions">
-        <button className="btn primary small" type="submit" disabled={!dirty || !!cycle || tooMany || ctx.busy(`item:${item.id}`)} data-testid="eng-triage-save">Save triage</button>
+        <button className="btn primary small" type="submit" disabled={!can(item, "edit") || !dirty || !!cycle || tooMany || ctx.busy(`item:${item.id}`)} data-testid="eng-triage-save">Save triage</button>
         {dirty && <button className="btn small" type="button" onClick={reset}>Reset</button>}
       </div>
     </form>
@@ -1034,7 +1079,7 @@ const MISSION_ORDER: Status[] = ["running", "queued", "failed", "verified", "rev
 function Missions({ ctx }: { ctx: Ctx }) {
   const { data, controls } = useUsage(ctx.repos);
   const [scope, setScope] = usePersistentState<"current" | "all">("engineering.missions.scope", "current");
-  const list = ctx.items.filter((i) => i.mission_id || i.attempt > 0 || active(i.status))
+  const list = ctx.items.filter((i) => i.mission_id || i.attempt > 0 || active(i.status) || i.status === "held")
     .filter((i) => scope === "all" || !done(i.status))
     .sort((a, b) => MISSION_ORDER.indexOf(a.status) - MISSION_ORDER.indexOf(b.status) || byPriority(a, b));
   return (
@@ -1057,6 +1102,8 @@ function Missions({ ctx }: { ctx: Ctx }) {
 
 function MissionCard({ ctx, item, meter }: { ctx: Ctx; item: Item; meter?: Usage }) {
   const repo = ctx.repoOf(item.repo_id);
+  const detail = currentDetail(item, repo);
+  const project = item.missions.find((m) => m.run_key === item.run_key)?.project_id || repo?.project_id;
   const why = blockers(item, ctx.state.items);
   return (
     <article className={`eng-panel mission status-${item.status}`} data-testid={`eng-mission-${item.id}`} aria-label={`${itemRef(item)} ${item.title}`}>
@@ -1066,11 +1113,11 @@ function MissionCard({ ctx, item, meter }: { ctx: Ctx; item: Item; meter?: Usage
           <div className="small muted"><IssueLink item={item} /> · {repo?.slug ?? "unknown repository"} · attempt {item.attempt}{repo?.max_attempts ? ` of ${repo.max_attempts}` : ""}
             {item.mission_id && <> · mission <span className="mono">{item.mission_id}</span></>}</div>
         </div>
-        <ItemActions ctx={ctx} item={item} actions={["queue", "retry", "hold", "publish", "refresh"]} />
-        {repo?.project_id && <button className="btn small" onClick={() => ctx.onOpenStudio(repo.project_id)}>Open in Studio</button>}
+        <ItemActions ctx={ctx} item={item} actions={["queue", "retry", "hold", "publish", "refresh", "abandon"]} />
+        {project && <button className="btn small" onClick={() => ctx.onOpenStudio(project)}>Open in Studio</button>}
       </div>
       <ItemNotice item={item} repo={repo} />
-      {item.detail && <p className={item.status === "failed" ? "eng-error" : "small"}>{item.detail}</p>}
+      {detail && <p className={item.status === "failed" ? "eng-error" : "small"}>{detail}</p>}
       <div className="small">Tokens: {measured([meter], "tokens")} · Cost: {measured([meter], "cost_usd")}
         {meter?.reasons.map((reason) => <div className="muted" key={reason}>{reason}</div>)}</div>
       {!!item.missions?.length && <details><summary>Attempt history ({item.missions.length})</summary>
@@ -1096,8 +1143,8 @@ function MissionCard({ ctx, item, meter }: { ctx: Ctx; item: Item; meter?: Usage
 // ------------------------------------------------------------------------------------------------------ pull requests
 
 function PullRequests({ ctx }: { ctx: Ctx }) {
-  const ready = ctx.items.filter((i) => i.status === "verified" && i.branch).sort(byPriority);
-  const branches = ctx.items.filter((i) => !i.pr_number && ["held", "failed"].includes(i.status) && i.branch);
+  const ready = ctx.items.filter((i) => can(i, "publish", ctx.repoOf(i.repo_id))).sort(byPriority);
+  const branches = ctx.items.filter((i) => !i.pr_number && (i.intent === "publish" || (["held", "failed"].includes(i.status) && i.branch)));
   const finished = (i: Item) => done(i.status) || ["closed", "merged"].includes(i.pr_state);
   const open = ctx.items.filter((i) => i.pr_number != null && !finished(i) && !ready.includes(i)).sort(byPriority);
   const closed = ctx.items.filter((i) => i.pr_number != null && finished(i) && !ready.includes(i));
@@ -1123,11 +1170,12 @@ function PullRequests({ ctx }: { ctx: Ctx }) {
 
 function PrCard({ ctx, item }: { ctx: Ctx; item: Item }) {
   const repo = ctx.repoOf(item.repo_id);
+  const detail = currentDetail(item, repo);
   const [revising, setRevising] = useState(false);
   const [feedback, setFeedback] = useState("");
   const auto = repo && (repo.paused ? "Paused" : MODES.find((m) => m.id === repo.mode)?.text);
   const revisable = can(item, "revise", repo);
-  const mismatch = item.pr_base && repo && item.pr_base !== repo.base;
+  const mismatch = baseMismatch(item, repo);
   const revise = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!revisable || !feedback.trim()) return;
@@ -1151,18 +1199,16 @@ function PrCard({ ctx, item }: { ctx: Ctx; item: Item }) {
               : item.status === "verified" && item.pr_number && item.commit !== item.published_sha && <span className="eng-chip">Verified revision awaiting publication</span>}
           </div>
           {repo && auto && <div className="small muted">{modeLabel(repo.mode)}: {auto}</div>}
-          {item.merge_queued && <div className="small warn">Merge pending. Refresh to check whether GitHub has merged the PR.</div>}
-          {mismatch && <div className="small warn">This PR targets {item.pr_base}. Reconcile it with the repository base ({repo.base}) before merging.</div>}
           {!mismatch && !item.merge_queued && item.status === "review" && item.pr_state === "open" && !can(item, "merge", repo) && !item.intent &&
             <div className="small warn">Refresh to check the verified head, passing CI{repo?.mode === "automatic" && ", current approval"} and resolved feedback before merging.</div>}
         </div>
         <div className="eng-actions">
-          <ItemActions ctx={ctx} item={item} actions={["queue", "hold", "retry", "publish", "refresh", "ready", "merge"]} />
+          <ItemActions ctx={ctx} item={item} actions={["queue", "hold", "retry", "publish", "refresh", "ready", "merge", "abandon"]} />
           {revisable && <button className="btn small" aria-expanded={revising} onClick={() => { if (!revising && !feedback) setFeedback(item.feedback); setRevising(!revising); }} data-testid={`eng-revise-open-${item.id}`}>Request revision</button>}
         </div>
       </div>
       <ItemNotice item={item} repo={repo} />
-      {item.detail && <div className="small">{item.detail}</div>}
+      {detail && <div className="small">{detail}</div>}
       {item.feedback && <details><summary>Latest feedback</summary><pre className="eng-body">{item.feedback}</pre></details>}
       {revising && revisable && (
         <form className="eng-form" onSubmit={(e) => void revise(e)} aria-label={`Revision of ${itemRef(item)}`}>

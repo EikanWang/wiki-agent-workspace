@@ -6,7 +6,7 @@ import { api } from "../api";
 export type Mode = "manual" | "assisted" | "development" | "maintenance" | "automatic";
 export type Priority = "high" | "medium" | "low";
 export type Status = "backlog" | "queued" | "running" | "failed" | "verified" | "review" | "merged" | "closed" | "held";
-export type Action = "queue" | "hold" | "retry" | "publish" | "ready" | "refresh" | "merge" | "revise" | "edit";
+export type Action = "queue" | "hold" | "retry" | "publish" | "ready" | "refresh" | "merge" | "revise" | "edit" | "abandon";
 
 export interface Repo {
   synced_at: string; token_limit: number;
@@ -14,10 +14,10 @@ export interface Repo {
   mode: Mode; paused: boolean; concurrency: number; max_attempts: number; labels: string[]; auto_sync: boolean; error: string;
 }
 export interface Item {
-  merge_queued?: boolean; pr_base?: string;
+  merge_queued?: boolean; pr_base?: string; run_key?: string;
   source: "github" | "manual"; held_from: Status | ""; intent: "publish" | "ready" | "merge" | "";
   published_sha: string; created_at: string; updated_at: string;
-  missions: { attempt: number; run_key: string; mission_id: string; kind: "run" | "revision"; status: string;
+  missions: { attempt: number; run_key: string; project_id?: string; mission_id: string; kind: "run" | "revision"; status: string;
     started_at: string; finished_at: string; detail?: string }[];
   id: string; repo_id: string; title: string; body: string; number: number | null; url: string; labels: string[];
   priority: Priority; depends_on: string[]; conflicts: string[]; status: Status; detail: string; mission_id: string;
@@ -55,29 +55,36 @@ export const byPriority = (a: Item, b: Item) =>
   (PRIORITY_RANK[a.priority] ?? 1) - (PRIORITY_RANK[b.priority] ?? 1) || (a.number ?? Infinity) - (b.number ?? Infinity) || a.title.localeCompare(b.title);
 
 export const ACTION_LABEL: Record<Action, string> = {
-  ready: "Mark ready for review",
+  ready: "Mark ready for review", abandon: "Abandon",
   queue: "Queue", hold: "Hold", retry: "Retry", publish: "Publish", refresh: "Refresh", merge: "Merge", revise: "Request revision", edit: "Save triage",
 };
 
 /** Whether the action applies to the item in its current state (the server decides in the end). */
 export const releases = (i: Item) => i.status === "held" && (i.held_from === "verified" || i.held_from === "review");
+export const baseMismatch = (i: Item, r?: Repo) => !!(i.pr_number && !done(i.status) && (i.pr_base
+  ? r && i.pr_base !== r.base : i.detail.startsWith("PR targets an unknown base;")));
+export const unlanded = (i: Item) => !done(i.status) && !!(["running", "verified", "review"].includes(i.status)
+  || i.branch || i.pr_number || i.commit || i.intent);
+export const missingLaunch = (i: Item) => i.status === "running" && !i.mission_id;
 export function can(item: Item, action: Action, repo?: Repo): boolean {
-  if (item.merge_queued && action !== "refresh" && action !== "edit") return false;
-  if (action === "merge" && item.pr_base && repo && item.pr_base !== repo.base) return false;
-  if (item.intent && action !== "edit" && action !== "refresh") return false;
+  if (action === "refresh") return missingLaunch(item) ? !!item.run_key && !repo?.paused && !item.detail.includes("frozen input unavailable")
+    : item.status !== "merged" && (item.pr_number != null || item.intent === "publish" || item.status === "running");
+  if (item.intent || item.merge_queued) return false;
+  if (action === "abandon") return item.status === "held" && item.pr_state === "closed" && !!item.pr_number;
+  if (action === "edit") return true;
+  if (item.pr_state === "closed" || baseMismatch(item, repo)) return false;
   const budget = !repo || item.attempt < repo.max_attempts;
-  const review = item.status === "review" && item.pr_number != null && !stale(item);
+  const review = item.status === "review" && item.pr_number != null && !stale(item)
+    && (!item.commit || !item.head_sha || item.commit === item.head_sha);
   switch (action) {
     case "queue": return releases(item) || (budget && ["backlog", "held", "failed", "closed"].includes(item.status));
     case "hold": return !done(item.status) && item.status !== "running" && item.status !== "held";
     case "retry": return budget && (item.status === "failed" || (item.status === "held" && item.held_from === "failed"));
     case "publish": return item.status === "verified" && !!item.branch;
-    case "refresh": return item.pr_number != null || (item.status === "running" && !!item.mission_id);
     case "ready": return review && item.pr_state === "draft";
     case "merge": return review && item.pr_state === "open" && item.ci === "passed" && !item.feedback && (repo?.mode !== "automatic" || item.approved);
     case "revise": return budget && ["verified", "review", "failed", "held"].includes(item.status) && !!(item.branch || item.pr_number)
       && !["merged", "closed"].includes(item.pr_state);
-    case "edit": return true;
   }
 }
 
@@ -93,8 +100,7 @@ export function blockers(item: Item, items: Item[]): string[] {
     else if (dep.status !== "merged") out.push(`waits for ${itemRef(dep)} to merge`);
   }
   for (const key of item.conflicts) {
-    const other = items.find((i) => i.id !== item.id && i.repo_id === item.repo_id && !done(i.status) && i.conflicts.includes(key)
-      && (["running", "verified", "review"].includes(i.status) || ((i.branch || i.pr_number) && !["merged", "closed"].includes(i.pr_state))));
+    const other = items.find((i) => i.id !== item.id && i.repo_id === item.repo_id && i.conflicts.includes(key) && unlanded(i));
     if (other) out.push(`shares “${key}” with unlanded work on ${itemRef(other)}`);
   }
   return out;
