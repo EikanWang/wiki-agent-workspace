@@ -921,8 +921,8 @@ copied on release or with Ctrl+Shift+C. OSC 52 queries are ignored, so programs 
   Preview (its Source is the Monaco tab): `GET /local/html-view?path=` (localfs.py) serves the saved file through
   `compose()` with the same CSP and frame-only rule. Local pages are untrusted, so the frame gets fewer powers
   (`resolveLocal`): `link` is shown as for answers; `open` is resolved only to a file in the page's folder or below
-  it (no absolute paths, schemes or `..`) and shown for the user to click — the page never opens a file by itself;
-  `prompt`, `select` and `height` are ignored. `/local/raw` still serves HTML as an attachment, never as a page.
+  it (no absolute paths or schemes; `..` is resolved and rejected once it would climb above that folder) and shown for the user to click — the page never opens a file by itself;
+  `prompt`, `select` and `height` are ignored. Closing an HTML tab forgets its Source choice (Markdown keeps it). `/local/raw` still serves HTML as an attachment, never as a page.
 
 ## Development workflow
 

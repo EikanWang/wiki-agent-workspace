@@ -10,7 +10,7 @@ const PAGE = `<!doctype html>
 <html><head><title>Local page</title><style>#hello { color: rgb(200, 0, 0); }</style></head>
 <body>
 <h1 id="hello">Hello from a local page</h1>
-<p><a id="rel" href="sub/other.htm#top">the other page</a> <a id="up" href="../outside.html">outside</a> <a id="web" href="https://example.com/docs">the docs</a></p>
+<p><a id="rel" href="sub/other.htm#top">the other page</a> <a id="up" href="../outside.html">outside</a> <a id="deep" href="sub/../../outside.html">deep</a> <a id="norm" href="sub/./../other.html">normalized</a> <a id="web" href="https://example.com/docs">the docs</a></p>
 <button id="forge" onclick="parent.postMessage({ waw: 'open', href: '/etc/passwd' }, '*')">forge</button>
 <pre id="probe">…</pre>
 <script>
@@ -34,6 +34,7 @@ test("Local files: an HTML file opens rendered in a sandbox, its Source stays ed
     const file = path.join(dir, "page.html");
     fs.writeFileSync(file, PAGE);
     fs.writeFileSync(path.join(dir, "sub", "other.htm"), "<!doctype html><html><body><h2 id=\"other\">The other page</h2></body></html>");
+    fs.writeFileSync(path.join(dir, "other.html"), "<!doctype html><html><body><h2 id=\"sibling\">The sibling page</h2></body></html>");
     fs.writeFileSync(path.join(base, "outside.html"), "<p>outside</p>");
     const { errs } = await login(page);
     await page.getByTestId("activity-local").click();
@@ -54,6 +55,7 @@ test("Local files: an HTML file opens rendered in a sandbox, its Source stays ed
 
     // a link above the page's folder and a forged absolute path are not offered; a web link is shown for the user to open
     await inside.locator("#up").click();
+    await inside.locator("#deep").click();
     await inside.locator("#forge").click();
     await inside.locator("#web").click();
     await expect(page.getByTestId("html-answer-link")).toContainText("https://example.com/docs");
@@ -67,6 +69,12 @@ test("Local files: an HTML file opens rendered in a sandbox, its Source stays ed
     await page.getByTestId("html-file-link-open").click();
     await expect(page.locator(`[data-testid="local-tab"][data-path="${other}"]`)).toHaveAttribute("aria-selected", "true");
     await expect(inside.locator("#other")).toHaveText("The other page");
+    // a link that goes down and back up stays in the folder: it is offered as the file it names there
+    await page.locator(`[data-testid="local-tab"][data-path="${file}"]`).click();
+    await inside.locator("#norm").click();
+    await expect(page.getByTestId("html-file-link-open")).toHaveText(path.join(dir, "other.html"));
+    await page.getByTestId("html-file-link-open").click();
+    await expect(inside.locator("#sibling")).toHaveText("The sibling page");
 
     // Source: the file as text in the editor; the preview shows the saved page until it is saved
     await page.locator(`[data-testid="local-tab"][data-path="${file}"]`).click();
@@ -83,6 +91,47 @@ test("Local files: an HTML file opens rendered in a sandbox, its Source stays ed
     await expect(page.getByTestId("local-html-unsaved")).toHaveCount(0);
     await expect(inside.locator("#tail")).toHaveText("edited in the source");
     expect(fs.readFileSync(file, "utf-8")).toContain('<p id="tail">edited in the source');
+    expect(errs).toEqual([]);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("Local files: a closed HTML file opens rendered again; a Markdown file keeps Edit", async ({ page, request }) => {
+  await request.post("/e2e/reset-ui-state");
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "waw-local-html-close-"));
+  try {
+    const html = path.join(base, "page.htm");
+    const md = path.join(base, "notes.md");
+    fs.writeFileSync(html, "<!doctype html><html><body><h1 id=\"t\">Reopened</h1></body></html>");
+    fs.writeFileSync(md, "# Notes\n");
+    const { errs } = await login(page);
+    await page.getByTestId("activity-local").click();
+    const open = async (p: string) => {
+      await page.getByTestId("local-open-file").fill(p);
+      await page.getByTestId("local-open-file").press("Enter");
+      await expect(page.locator(`[data-testid="local-tab"][data-path="${p}"]`)).toHaveAttribute("aria-selected", "true");
+    };
+    const close = async (p: string) => {
+      await page.getByRole("button", { name: `Close ${p}` }).click();
+      await expect(page.locator(`[data-testid="local-tab"][data-path="${p}"]`)).toHaveCount(0);
+    };
+    await open(html);
+    await page.getByTestId("local-html-edit").click();
+    await expect(page.getByTestId("local-monaco")).toBeVisible();
+    await close(html);
+    await open(html);
+    await expect(page.getByTestId("local-html-preview")).toHaveClass(/active/);
+    await expect(page.frameLocator('[data-testid="html-file-frame"]').locator("#t")).toHaveText("Reopened");
+    await close(html);
+    // Markdown: the last choice stays for the file
+    await open(md);
+    await expect(page.getByTestId("local-md-body").locator("h1")).toHaveText("Notes");
+    await page.getByTestId("local-md-edit").click();
+    await close(md);
+    await open(md);
+    await expect(page.getByTestId("local-md-edit")).toHaveClass(/active/);
+    await expect(page.getByTestId("local-monaco")).toBeVisible();
     expect(errs).toEqual([]);
   } finally {
     fs.rmSync(base, { recursive: true, force: true });

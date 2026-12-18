@@ -26,7 +26,7 @@ interface Tab { path: string; dirty: boolean; kind: "text" | "image" | "binary";
 const IMAGE = /\.(png|jpe?g|gif|webp|bmp|ico|svg)$/i;
 const HTML = /\.html?$/i;
 
-/** A relative link of an HTML page to a file in the page's folder or below it (null: anything else). */
+/** A relative link of an HTML page to a file in the page's folder or below it, `..` resolved (null: anything else). */
 function linkedLocal(page: string, href: string): string | null {
   const rel = href.split(/[?#]/)[0];
   if (!rel || rel.startsWith("/") || rel.startsWith("\\") || /^[a-z][a-z0-9+.-]*:/i.test(rel)) return null;
@@ -35,8 +35,11 @@ function linkedLocal(page: string, href: string): string | null {
   const out: string[] = [];
   for (const x of parts) {
     if (x === "" || x === ".") continue;
-    if (x === ".." || x.includes("\0") || x.includes("\\")) return null;
-    out.push(x);
+    if (x.includes("\0") || x.includes("\\")) return null;
+    if (x === "..") {
+      if (!out.length) return null; // above the page's folder
+      out.pop();
+    } else out.push(x);
   }
   if (!out.length) return null;
   const dir = parentOfLocal(page);
@@ -195,6 +198,8 @@ export default function LocalEditor({ openRequest, renamed, onActive, onChat, on
     tabsRef.current = rest;
     setTabs(rest);
     model(p)?.dispose();
+    // an HTML file opens rendered again (a Markdown file keeps its last choice)
+    if (HTML.test(p)) setMdPreview((x) => { const n = { ...x }; delete n[p]; return n; });
     base.current.delete(p);
     views.current.delete(p);
     if (activeRef.current === p) {

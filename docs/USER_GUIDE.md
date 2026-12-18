@@ -248,9 +248,10 @@ changed on disk in the meantime is never overwritten silently, and clean tabs fo
 a preview. **HTML files** (`.html`, `.htm`) open rendered (**Preview**), in the same sandbox as HTML answers: the
 page's own styles and scripts run, but it cannot reach this app, your login, your other files or the network, and
 pictures, stylesheets or scripts it loads from elsewhere are not shown. **Source** shows the HTML in the editor to
-change and save; the preview shows the saved file (after a save it shows your edits). A web link in the page is shown
-above it for you to open; a link to a file in the page's folder (or below) is shown as *File link in the page* —
-click it to open that file in a tab. Links outside the page's folder are ignored. Images are shown, Excel workbooks (`.xlsx`, `.xlsm`) are shown as tables — one tab per sheet, a row
+change and save; the preview shows the saved file (after a save it shows your edits). A closed HTML file opens in
+**Preview** again (a Markdown file keeps your last choice). A web link in the page is shown above it for you to open;
+a link to a file in the page's folder (or below) is shown as *File link in the page* — click it to open that file in
+a tab (`sub/../other.html` is `other.html` of the page's folder). Links above the page's folder are ignored. Images are shown, Excel workbooks (`.xlsx`, `.xlsm`) are shown as tables — one tab per sheet, a row
 filter, the first 2000 rows × 200 columns, values only (no formulas or formatting) — and other binary files can be
 downloaded. **Blame:** when the file is in a Git repository, **Blame** in the status bar (or `Ctrl+Alt+B`, or
 right-click → *Git: Blame Current Line*) shows who last changed the cursor's line, when and in which commit — at the

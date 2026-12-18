@@ -22,9 +22,10 @@ changed on disk in the meantime is never overwritten silently, and clean tabs fo
 a preview. <strong>HTML files</strong> (<code>.html</code>, <code>.htm</code>) open rendered (<strong>Preview</strong>), in the same sandbox as HTML answers: the
 page's own styles and scripts run, but it cannot reach this app, your login, your other files or the network, and
 pictures, stylesheets or scripts it loads from elsewhere are not shown. <strong>Source</strong> shows the HTML in the editor to
-change and save; the preview shows the saved file (after a save it shows your edits). A web link in the page is shown
-above it for you to open; a link to a file in the page's folder (or below) is shown as <em>File link in the page</em> —
-click it to open that file in a tab. Links outside the page's folder are ignored. Images are shown, Excel workbooks (<code>.xlsx</code>, <code>.xlsm</code>) are shown as tables — one tab per sheet, a row
+change and save; the preview shows the saved file (after a save it shows your edits). A closed HTML file opens in
+<strong>Preview</strong> again (a Markdown file keeps your last choice). A web link in the page is shown above it for you to open;
+a link to a file in the page's folder (or below) is shown as <em>File link in the page</em> — click it to open that file in
+a tab (<code>sub/../other.html</code> is <code>other.html</code> of the page's folder). Links above the page's folder are ignored. Images are shown, Excel workbooks (<code>.xlsx</code>, <code>.xlsm</code>) are shown as tables — one tab per sheet, a row
 filter, the first 2000 rows × 200 columns, values only (no formulas or formatting) — and other binary files can be
 downloaded. <strong>Blame:</strong> when the file is in a Git repository, <strong>Blame</strong> in the status bar (or <code>Ctrl+Alt+B</code>, or
 right-click → <em>Git: Blame Current Line</em>) shows who last changed the cursor's line, when and in which commit — at the
