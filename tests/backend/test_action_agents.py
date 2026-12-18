@@ -329,16 +329,27 @@ async def test_a_refused_rerun_keeps_the_saved_rewrite(api: Api, monkeypatch):
     assert after["renderings"][0]["job_id"] == kept["renderings"][0]["job_id"]
 
 
-async def test_reruns_are_explicit_and_wait_for_a_running_rewrite(api: Api):
+async def test_reruns_are_explicit_and_wait_for_a_running_rewrite(api: Api, monkeypatch):
     url = await _answer(api)
     r = await api.post(url, json={"format": "markdown", "rerun": True})  # the form it was written in
     assert r.status_code == 409 and r.json()["error"]["code"] == "NOTHING_TO_REWRITE"
-    st = (await api.post(url, json={"format": "html"})).json()
-    job = st["renderings"][0]["job_id"]
-    await api.post(url, json={"format": "markdown"})  # the running rewrite is hidden
-    r = await api.post(url, json={"format": "html", "rerun": True})
-    if (await api.get(url)).json()["renderings"][0]["status"] in ("queued", "running"):
+    jobs = api.c._transport.app.state.ctx.jobs
+    gate, real_run = asyncio.Event(), jobs._run
+
+    async def held(job_id: str) -> None:  # the first rewrite stays queued until released
+        await gate.wait()
+        await real_run(job_id)
+    monkeypatch.setattr(jobs, "_run", held)
+    try:
+        st = (await api.post(url, json={"format": "html"})).json()
+        job = st["renderings"][0]["job_id"]
+        monkeypatch.setattr(jobs, "_run", real_run)
+        await api.post(url, json={"format": "markdown"})  # the running rewrite is hidden
+        r = await api.post(url, json={"format": "html", "rerun": True})
         assert r.status_code == 409 and r.json()["error"]["code"] == "RENDERING_RUNNING"
+        assert (await api.get(url)).json()["renderings"][0]["job_id"] == job
+    finally:
+        gate.set()
     await api.wait_job(job)
     st = (await api.post(url, json={"format": "html", "rerun": True})).json()
     assert st["renderings"][0]["job_id"] != job  # never the kept one
