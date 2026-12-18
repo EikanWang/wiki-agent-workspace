@@ -180,7 +180,7 @@ export default function ChatView({ doc, folderName, threads, sessions, liveJob, 
   const agentFeature = machine || (local && splitLocal(local).machine) ? "machine" : local ? "local" : "chat";
   const send = () => {
     const q = pics.message(text);
-    if (!q || running) return;
+    if (!pics.canSend(text) || running) return;
     const agent = Object.keys(agentCfg).length ? agentCfg : undefined;
     const picks = !!agent && (["provider", "model", "variant", "system_id"] as const).some((k) => k in agent);
     // the team kept in the model picker only because it answers this chat gives way to the agent picker's choice

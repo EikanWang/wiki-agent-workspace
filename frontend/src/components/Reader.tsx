@@ -1012,7 +1012,7 @@ export function SelectionPopover({ anchor, style, sessions, defaultSessionId, de
   }, []);
   const send = async () => {
     const q = pics.message(question);
-    if (!q) return;
+    if (!pics.canSend(question)) return;
     setBusy(true);
     setError(null);
     try {

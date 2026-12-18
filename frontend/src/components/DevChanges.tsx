@@ -418,7 +418,8 @@ function DevFileDiff({ file, layout, devId, targetRef, collapsed, viewed, inComm
   const [sel, setSel] = useState<Sel | null>(null);
   const [composer, setComposer] = useState<Sel | null>(null);
   const [fileComposer, setFileComposer] = useState(false);
-  const [text, setText] = useState("");
+  const [text, setText] = useState(""); // (the lines' question)
+  const [fileText, setFileText] = useState(""); // (the whole file's: a draft of its own, as are its inputs)
   const [busy, setBusy] = useState(false);
   const anchorIdx = useRef<number | null>(null);
   const dragging = useRef(false);
@@ -485,7 +486,9 @@ function DevFileDiff({ file, layout, devId, targetRef, collapsed, viewed, inComm
   };
   const inSel = (i: number) => !!sel && i >= sel.from && i <= sel.to;
   const pics = useComposerInputs();
+  const filePics = useComposerInputs();
   const cancel = () => { setComposer(null); setSel(null); setText(""); pics.clear(); };
+  const cancelFile = () => { setFileComposer(false); setFileText(""); filePics.clear(); };
   const copySide = useRef<"left" | "right" | null>(null);
   const copyText = sel ? linesText(lines.slice(sel.from, sel.to + 1), copySide.current) : null;
   useCopyLines(copyText);
@@ -500,13 +503,13 @@ function DevFileDiff({ file, layout, devId, targetRef, collapsed, viewed, inComm
     quote: newSide.map((l) => l.text).join("\n"), diff: chosen.map((l) => l.raw).join("\n"),
   });
   const send = async (sel: AskSel | null) => {
-    const q = pics.message(text);
-    if (!q) return;
+    const [t, p] = sel ? [text, pics] : [fileText, filePics];
+    if (!p.canSend(t)) return;
     setBusy(true);
     try {
-      await onAsk(q, sel, pics.items);
-      cancel();
-      setFileComposer(false);
+      await onAsk(p.message(t), sel, p.items);
+      if (sel) cancel();
+      else cancelFile();
     } catch (e) {
       onError((e as ApiError).message);
     } finally {
@@ -526,7 +529,7 @@ function DevFileDiff({ file, layout, devId, targetRef, collapsed, viewed, inComm
         <button className="btn small primary" disabled={busy || !pics.canSend(text)} onClick={() => void send(askSel())} title="The answer appears in the agent panel" data-testid="dev-diff-ask">Ask agent</button>
         {onOpen && newSide.length > 0 && <button className="btn small" onClick={() => onOpen(newSide[0].newNo!)} data-testid="dev-diff-open-line">Open in editor</button>}
         <CopyLinesButton text={copyText ?? ""} testId="dev-diff-copy-lines" />
-        <button className="btn small" onClick={cancel}>Cancel</button>
+        <button className="btn small" onClick={cancel} data-testid="dev-diff-cancel">Cancel</button>
       </div>
     </div>
   );
@@ -575,11 +578,11 @@ function DevFileDiff({ file, layout, devId, targetRef, collapsed, viewed, inComm
         <div className="pr-file-level pad">
           <div className="diff-composer" data-testid="dev-diff-file-composer">
             <div className="muted small">All of this file's changes</div>
-            <ComposerInputs pics={pics} />
-            <textarea autoFocus rows={3} value={text} onChange={(e) => setText(e.target.value)} placeholder={`Ask the agent about ${file.path} (${COMPOSER_HINT}; ${INPUTS_HINT})`} onKeyDown={(e) => composerKeyDown(e, () => void send(null), setText, () => setFileComposer(false))} data-testid="dev-diff-file-question" />
+            <ComposerInputs pics={filePics} />
+            <textarea autoFocus rows={3} value={fileText} onChange={(e) => setFileText(e.target.value)} placeholder={`Ask the agent about ${file.path} (${COMPOSER_HINT}; ${INPUTS_HINT})`} onKeyDown={(e) => composerKeyDown(e, () => void send(null), setFileText, cancelFile)} data-testid="dev-diff-file-question" />
             <div className="row">
-              <button className="btn small primary" disabled={busy || !pics.canSend(text)} onClick={() => void send(null)} data-testid="dev-diff-file-send">Ask agent</button>
-              <button className="btn small" onClick={() => { setFileComposer(false); setText(""); pics.clear(); }}>Cancel</button>
+              <button className="btn small primary" disabled={busy || !filePics.canSend(fileText)} onClick={() => void send(null)} data-testid="dev-diff-file-send">Ask agent</button>
+              <button className="btn small" onClick={cancelFile} data-testid="dev-diff-file-cancel">Cancel</button>
             </div>
           </div>
         </div>

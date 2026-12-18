@@ -5,7 +5,7 @@ import { AgentConfig, AgentPicker } from "./AgentPreferences";
 import DiscussionPanel, { useJobStream } from "./DiscussionPanel";
 import { Resizer } from "./Layout";
 import { usePersistentState } from "../persist";
-import { inputsBody } from "./ComposerInputs";
+import { inputsBody, type MixedItem } from "./ComposerInputs";
 
 /** (default_session_id: the session a new discussion in it continues, whose preferences apply to it) */
 interface DiscussionDoc { workspace_id: string; path: string; document_id: string; default_session_id?: string | null }
@@ -31,7 +31,9 @@ export function MaterialAgentPicker({ lookup, materialKey, rev = 0, value, onCha
 }
 export type Started = DiscussionDoc & { thread_id: string; job_id: string };
 /** what starts a discussion about the material: its quote / question / folders / agent (the server adds the material) */
-export type DiscussBody = { quote?: string; question?: string; dirs?: string[]; answer_format?: AnswerFormat; days?: number; agent_config?: AgentConfig };
+export type DiscussBody = { quote?: string; question?: string; dirs?: string[]; answer_format?: AnswerFormat; days?: number; agent_config?: AgentConfig;
+  /** the inputs going with the question (documents and pictures, in order) */
+  items?: MixedItem[] };
 
 const PENDING = ["queued", "running", "waiting_provider_permission", "waiting_for_session"];
 
@@ -113,7 +115,8 @@ export function useInsightsDiscussion(repo: string, key: string | null, sessions
     if (!key) return;
     const own = body.agent_config !== undefined; // (the panel's ask box: its own choice)
     const cfg = own ? body.agent_config : agent;
-    const r = await start({ ...body, agent_config: undefined, ...(cfg && Object.keys(cfg).length ? { agent_config: cfg } : {}), discussion: key });
+    const { items, ...rest } = body;
+    const r = await start({ ...rest, ...inputsBody(items), agent_config: undefined, ...(cfg && Object.keys(cfg).length ? { agent_config: cfg } : {}), discussion: key });
     if (!own) setAgent({});
     setRev((n) => n + 1);
     const d: DiscussionDoc = { workspace_id: r.workspace_id, path: r.path, document_id: r.document_id };
@@ -163,8 +166,8 @@ export function useInsightsDiscussion(repo: string, key: string | null, sessions
           onCancel={async (j) => { await post(`/jobs/${j}/cancel`, undefined, inDoc); }}
           onPermission={async (j, rid, decision) => { await post(`/jobs/${j}/permission-decisions`, { request_id: rid, decision }, inDoc); }}
           onSelectThread={setActive}
-          onAskDocument={(question, _images, answerFormat, agentConfig) => ask({ question, answer_format: answerFormat, agent_config: agentConfig ?? {} })}
-          docId={doc?.document_id ?? null} onRequestReanchor={() => undefined} reanchorArmed={false}
+          onAskDocument={(question, items, answerFormat, agentConfig) => ask({ question, items, answer_format: answerFormat, agent_config: agentConfig ?? {} })}
+          docId={doc?.document_id ?? null} askDraftKey={`ask.material.${repo}.${key}`} onRequestReanchor={() => undefined} reanchorArmed={false}
           onCollapse={() => setOpen(false)} resizer={<Resizer side="left" onResize={resize} onFold={() => setOpen(false)} label="discussions panel"
             other={foldOther ? { ...foldOther, testId: "insights-disc-fold-other" } : undefined} />}
           mode={mode} onModeChange={setMode} />

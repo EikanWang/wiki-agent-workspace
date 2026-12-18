@@ -670,10 +670,10 @@ function ReportViewer({ repo, id, onDiscuss, onDeleted, onRead, agent }: { repo:
       {r.facts && <details className="small muted"><summary>Material</summary><ul>{r.facts.map((f) => <li key={f}>{f}</li>)}</ul></details>}
       {text && <div ref={textRef} className="insights-report-text"><NewThings repo={repo} readKey={`r:${id}`} text={text} read={r.read_new ?? []} onRead={onRead} label={`Report ${r.label}`} /></div>}
       {text && r.status === "done" && (
-        <SelectionAsk container={textRef} within=".insights-report-text" label="Discuss this" sendLabel="Start discussion" pictures={false} optional testId="insights-sel"
+        <SelectionAsk container={textRef} within=".insights-report-text" label="Discuss this" sendLabel="Start discussion" optional testId="insights-sel"
           hint="A new discussion in the panel on the right, with the report as its material"
           extra={<><DiscussFolders repo={repo} dirs={dirs} onChange={setDirs} />{agent}</>}
-          onAsk={async (part, question, _images, format) => { await onDiscuss({ quote: part.quote, question, dirs, answer_format: format }); setDirs([]); }} />
+          onAsk={async (part, question, items, format) => { await onDiscuss({ quote: part.quote, question, items, dirs, answer_format: format }); setDirs([]); }} />
       )}
       {err && <div className="error-text small">{err}</div>}
     </div>
@@ -715,10 +715,10 @@ function ReportsViewer({ repo, ids, onDiscuss, onClose, onRead, agent }: { repo:
           </section>
         ))}
       </div>
-      <SelectionAsk container={textRef} within=".insights-report-text" label="Discuss this" sendLabel="Start discussion" pictures={false} optional testId="insights-sel"
+      <SelectionAsk container={textRef} within=".insights-report-text" label="Discuss this" sendLabel="Start discussion" optional testId="insights-sel"
         hint="A new discussion in the panel on the right, with these reports as its material"
         extra={<><DiscussFolders repo={repo} dirs={dirs} onChange={setDirs} />{agent}</>}
-        onAsk={async (part, question, _images, format) => { await onDiscuss({ quote: part.quote, question, dirs, answer_format: format }); setDirs([]); }} />
+        onAsk={async (part, question, items, format) => { await onDiscuss({ quote: part.quote, question, items, dirs, answer_format: format }); setDirs([]); }} />
     </div>
   );
 }
@@ -796,10 +796,10 @@ function FileViewer({ repo, path, onDiscuss, onRead, focus, onBack, agent }: { r
           : <MarkdownView text={rest.join("\n")} className="insights-md" />}
       </div>
       {!f.failed && (
-        <SelectionAsk container={textRef} within=".insights-report-text" label="Discuss this" sendLabel="Start discussion" pictures={false} optional testId="insights-sel"
+        <SelectionAsk container={textRef} within=".insights-report-text" label="Discuss this" sendLabel="Start discussion" optional testId="insights-sel"
           hint="A new discussion in the panel on the right, with this as its material"
           extra={<><DiscussFolders repo={f.repo ?? repo} dirs={dirs} onChange={setDirs} />{agent}</>}
-          onAsk={async (part, question, _images, format) => { await chat({ quote: part.quote, question, dirs, answer_format: format }); setDirs([]); }} />
+          onAsk={async (part, question, items, format) => { await chat({ quote: part.quote, question, items, dirs, answer_format: format }); setDirs([]); }} />
       )}
     </div>
   );
@@ -1184,10 +1184,10 @@ function Highlights({ repo, tabs, onRan, enabled, onOpenPr, sessions }: { repo: 
           )}
           </div>
           {total > 0 && (
-            <SelectionAsk container={textRef} within=".insights-report-text" label="Discuss this" sendLabel="Start discussion" pictures={false} optional testId="insights-sel"
+            <SelectionAsk container={textRef} within=".insights-report-text" label="Discuss this" sendLabel="Start discussion" optional testId="insights-sel"
               hint="A new discussion in the panel on the right, with the highlights shown as its material"
               extra={<><DiscussFolders repo={repo} dirs={dirs} onChange={setDirs} />{disc.picker}</>}
-              onAsk={async (part, question, _images, format) => { await chat({ quote: part.quote, question, dirs, answer_format: format }); setDirs([]); }} />
+              onAsk={async (part, question, items, format) => { await chat({ quote: part.quote, question, items, dirs, answer_format: format }); setDirs([]); }} />
           )}
         </div>
       </div>} />

@@ -15,6 +15,9 @@ async function login(page: Page) {
   await page.getByTestId("login-token").fill(TOKEN);
   await page.getByTestId("login-token").press("Enter");
   await expect(page.getByTestId("view-document")).toBeVisible({ timeout: 15000 });
+  // (the activity shown is kept for the server: another test may have left another one open)
+  if ((await page.getByTestId("activity-files").getAttribute("aria-pressed")) !== "true") await page.getByTestId("activity-files").click();
+  await expect(page.getByTestId("tree-refresh")).toBeVisible();
 }
 
 async function openOwn(page: Page, ownDocs: OwnDocs, doc: OwnDoc) {
@@ -85,7 +88,7 @@ test("a question and a reply carry documents and pictures in order, repeated or 
   const before = await panel.locator('[data-testid="message-agent"][data-status="completed"]').count();
   await panel.getByTestId("reply-send").click();
   await expect.poll(() => replies.length).toBe(1);
-  expect(replies[0].text).toBeTruthy();
+  expect(replies[0].text).toBe(""); // (inputs alone: no made-up text)
   expect(shape(replies[0].items)).toEqual([["two.png", "image/png", "image"], ["more.md", "text/markdown", "text"]]);
   await expect(panel.getByTestId("mixed-item")).toHaveCount(0);
   await expect(panel.locator('[data-testid="message-agent"][data-status="completed"]')).toHaveCount(before + 1, { timeout: 20000 });

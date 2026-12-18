@@ -7,7 +7,7 @@ import ChatView from "./ChatView";
 import { useJobStream } from "./DiscussionPanel";
 import { COMPOSER_HINT, composerKeyDown } from "./keys";
 import { usePersistentState } from "../persist";
-import { ComposerInputs, INPUTS_HINT, useComposerInputs, inputsBody } from "./ComposerInputs";
+import { ComposerInputs, INPUTS_HINT, inputsBody, titleOf, useComposerInputs } from "./ComposerInputs";
 import { AnswerFormatSwitch } from "./HtmlAnswer";
 import { useConversationFormat } from "../answerFormat";
 
@@ -98,11 +98,11 @@ export default function ChatsPage({ workspaces, target, onTarget, sessions, onRe
   const startNew = async () => {
     const mc = firstModel;
     const q = firstPics.message(first);
-    if (!q || !ws) return;
+    if (!firstPics.canSend(first) || !ws) return;
     setBusy(true);
     setErr(null);
     try {
-      const title = q.replace(/\s+/g, " ").slice(0, 60) + (q.length > 60 ? "…" : "");
+      const title = titleOf(q, firstPics.items);
       const c = await post<{ path: string }>("/chats", { title, scope, about: target?.about || undefined,
         ...(scope === "control_center" ? { sources } : {}) }, { workspace: ws });
       const d = await getIn<OpenDocument>(ws, `/documents/open?path=${encodeURIComponent(c.path)}`);

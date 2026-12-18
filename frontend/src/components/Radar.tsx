@@ -352,9 +352,9 @@ function DigestViewer({ kind, day, read, running, onDiscuss, onTopic, onItems, o
         title="Links open in the reader, where you discuss any part with the agent (Ctrl/⌘-click: the original page)">
         <NewThings repo="AI Radar" readKey={`${kind === "daily" ? "d" : "w"}:${day}`} text={d.text.replace(/^# .*\n/, "")} read={read} onRead={() => undefined}
           save={(names, on) => saveRead(`${kind === "daily" ? "d" : "w"}:${day}`, names, on)} label={kind === "daily" ? `Daily digest ${day}` : `Weekly digest · week of ${day}`} /></div>
-      <SelectionAsk container={textRef} within=".radar-digest-text" label="Discuss this" sendLabel="Start discussion" pictures={false} optional testId="radar-sel"
+      <SelectionAsk container={textRef} within=".radar-digest-text" label="Discuss this" sendLabel="Start discussion" optional testId="radar-sel"
         hint="A new discussion in the panel on the right, with the digest as its material" extra={agent}
-        onAsk={async (part, question, _images, format) => { await onDiscuss({ quote: part.quote, question, answer_format: format }); }} />
+        onAsk={async (part, question, items, format) => { await onDiscuss({ quote: part.quote, question, items, answer_format: format }); }} />
       {err && <div className="error-text small">{err}</div>}
     </div>
   );
@@ -531,9 +531,9 @@ function RadarReportViewer({ id, read, onDiscuss, onRead, onDeleted, agent }: { 
           <NewThings repo="AI Radar" readKey={`r:${id}`} text={text} read={read} onRead={() => undefined} save={(names, on) => saveRead(`r:${id}`, names, on)} label={`Report ${r.label}`} />
         </div>
       )}
-      {r.status === "done" && <SelectionAsk container={textRef} within=".radar-report-text" label="Discuss this" sendLabel="Start discussion" pictures={false} optional testId="radar-report-sel"
+      {r.status === "done" && <SelectionAsk container={textRef} within=".radar-report-text" label="Discuss this" sendLabel="Start discussion" optional testId="radar-report-sel"
         hint="A new discussion in the panel on the right, with the report as its material" extra={agent}
-        onAsk={async (part, question, _images, format) => { await onDiscuss({ quote: part.quote, question, answer_format: format }); }} />}
+        onAsk={async (part, question, items, format) => { await onDiscuss({ quote: part.quote, question, items, answer_format: format }); }} />}
       <TaskAgents configs={r.agent_configs} labels={AGENT_TASKS} />
       {r.facts && r.facts.length > 0 && <details className="small muted"><summary>How it was made</summary><ul>{r.facts.map((f) => <li key={f}>{f}</li>)}</ul></details>}
       {err && <div className="error-text small">{err}</div>}

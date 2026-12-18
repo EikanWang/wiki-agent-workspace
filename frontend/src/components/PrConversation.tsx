@@ -113,9 +113,10 @@ export function AskComment({ quote, label, canAsk, onAsk }: { quote: string; lab
   const [err, setErr] = useState<string | null>(null);
   const pics = useComposerInputs();
   const [askFormat, setAskFormat] = useConversationFormat(null); // (each ask starts a conversation)
+  const close = () => { setText(null); pics.clear(); }; // (Cancel / Escape: the question and its inputs go)
   const send = async () => {
     const q = pics.message(text ?? "");
-    if (!q) return;
+    if (!pics.canSend(text ?? "")) return;
     setBusy(true);
     setErr(null);
     try {
@@ -136,12 +137,12 @@ export function AskComment({ quote, label, canAsk, onAsk }: { quote: string; lab
   return (
     <div className="gh-reply-box ghc-ask-box">
       <ComposerInputs pics={pics} />
-      <textarea autoFocus rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder={`Ask the agent about this comment, e.g. "Is the reviewer right?" (${COMPOSER_HINT}; ${INPUTS_HINT})`} onKeyDown={(e) => composerKeyDown(e, () => void send(), setText, () => setText(null))} data-testid="pr-conv-ask-text" />
+      <textarea autoFocus rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder={`Ask the agent about this comment, e.g. "Is the reviewer right?" (${COMPOSER_HINT}; ${INPUTS_HINT})`} onKeyDown={(e) => composerKeyDown(e, () => void send(), setText, close)} data-testid="pr-conv-ask-text" />
       {err && <div className="small del">{err}</div>}
       <div className="row">
         <AnswerFormatSwitch value={askFormat} onChange={setAskFormat} />
         <button className="btn small primary" disabled={busy || !pics.canSend(text)} onClick={() => void send()} data-testid="pr-conv-ask-send">Ask agent</button>
-        <button className="btn small" onClick={() => setText(null)}>Cancel</button>
+        <button className="btn small" onClick={close} data-testid="ask-cancel">Cancel</button>
       </div>
     </div>
   );
@@ -1144,6 +1145,7 @@ export function CiAsk({ apiBase, canAsk, onAsk, checks, label, compact = false }
   const [err, setErr] = useState<string | null>(null);
   const pics = useComposerInputs();
   const [askFormat, setAskFormat] = useConversationFormat(null); // (each ask starts a conversation)
+  const close = () => { setText(null); pics.clear(); }; // (Cancel / Escape: the note and its inputs go)
   const send = async () => {
     if (pics.busy) return;
     setBusy("Downloading the CI logs…");
@@ -1181,12 +1183,12 @@ export function CiAsk({ apiBase, canAsk, onAsk, checks, label, compact = false }
   return (
     <div className="gh-reply-box ci-ask-box" data-testid="pr-ci-ask-box">
       <ComposerInputs pics={pics} />
-      <textarea autoFocus rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder={`Optional: what to look at, e.g. "only the XPU jobs" (${COMPOSER_HINT}; ${INPUTS_HINT})`} onKeyDown={(e) => composerKeyDown(e, () => void send(), setText, () => setText(null))} data-testid="pr-ci-ask-text" />
+      <textarea autoFocus rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder={`Optional: what to look at, e.g. "only the XPU jobs" (${COMPOSER_HINT}; ${INPUTS_HINT})`} onKeyDown={(e) => composerKeyDown(e, () => void send(), setText, close)} data-testid="pr-ci-ask-text" />
       {err && <div className="small del" role="alert" data-testid="pr-ci-ask-error">{err}</div>}
       <div className="row">
         <AnswerFormatSwitch value={askFormat} onChange={setAskFormat} />
         <button className="btn small primary" disabled={!!busy || pics.busy} onClick={() => void send()} data-testid="pr-ci-ask-send">{busy ?? "Investigate"}</button>
-        <button className="btn small" onClick={() => setText(null)}>Cancel</button>
+        <button className="btn small" onClick={close} data-testid="ask-cancel">Cancel</button>
       </div>
     </div>
   );

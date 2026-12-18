@@ -223,6 +223,7 @@ export function PrFileDiff({ file, layout, threads, drafts, apiBase, canAsk, col
   };
   const inSel = (i: number) => !!sel && i >= sel.from && i <= sel.to;
   const cancel = () => { setComposer(null); setSel(null); setText(""); pics.clear(); };
+  const closeFile = () => { setFileComposer(false); filePics.clear(); }; // (Cancel / Escape)
   const copySide = useRef<"left" | "right" | null>(null);
   const copyText = sel ? linesText(lines.slice(sel.from, sel.to + 1), copySide.current) : null;
   useCopyLines(copyText);
@@ -237,7 +238,7 @@ export function PrFileDiff({ file, layout, threads, drafts, apiBase, canAsk, col
 
   const askFile = async () => {
     const q = filePics.message(fileText);
-    if (!q) return;
+    if (!filePics.canSend(fileText)) return;
     setBusy(true);
     try {
       await onAsk((file.unified || "").slice(0, 20000), `${file.path} (all of this file's changes)`, q, filePics.items, askFormat);
@@ -290,7 +291,7 @@ export function PrFileDiff({ file, layout, threads, drafts, apiBase, canAsk, col
   };
   const ask = async () => {
     const q = pics.message(text);
-    if (!q || !selected.length) return;
+    if (!pics.canSend(text) || !selected.length) return;
     setBusy(true);
     try {
       await onAsk(selected.map((l) => l.raw).join("\n"), label(), q, pics.items, askFormat);
@@ -429,12 +430,12 @@ export function PrFileDiff({ file, layout, threads, drafts, apiBase, canAsk, col
             <div className="diff-composer" data-testid="pr-file-composer">
               <div className="muted small">The whole file: comment on it (published with your review), or ask the agent about its changes</div>
               <ComposerInputs pics={filePics} />
-              <MentionTextarea apiBase={apiBase} autoFocus rows={3} value={fileText} onValue={setFileText} placeholder={`Comment on ${file.path} (${COMPOSER_HINT}; ${INPUTS_HINT} for the agent)`} onKeyDown={(e) => composerKeyDown(e, () => void (filePics.items.length || filePics.busy ? askFile() : addFileComment()), setFileText, () => setFileComposer(false))} data-testid="pr-file-composer-text" />
+              <MentionTextarea apiBase={apiBase} autoFocus rows={3} value={fileText} onValue={setFileText} placeholder={`Comment on ${file.path} (${COMPOSER_HINT}; ${INPUTS_HINT} for the agent)`} onKeyDown={(e) => composerKeyDown(e, () => void (filePics.items.length || filePics.busy ? askFile() : addFileComment()), setFileText, closeFile)} data-testid="pr-file-composer-text" />
               <div className="row">
                 <button className="btn small primary" disabled={busy || !fileText.trim() || filePics.items.length > 0 || filePics.busy} onClick={() => void addFileComment()} title={filePics.items.length ? "Inputs (files, pictures) go to the agent only (Ask agent)" : undefined} data-testid="pr-file-composer-add">Add review comment</button>
                 <button className="btn small" disabled={busy || !filePics.canSend(fileText) || !canAsk} onClick={() => void askFile()} title={canAsk ? "Ask the agent about this file's changes; the answer is in the discussions panel" : "Choose the agent's wiki first"} data-testid="pr-file-composer-ask">Ask agent</button>
                 <AnswerFormatSwitch value={askFormat} onChange={setAskFormat} />
-                <button className="btn small" onClick={() => { setFileComposer(false); filePics.clear(); }}>Cancel</button>
+                <button className="btn small" onClick={closeFile}>Cancel</button>
               </div>
             </div>
           )}
@@ -508,9 +509,10 @@ function ThreadBox({ thread, apiBase, onChanged, onError, canAsk, onAsk }: {
   const [asking, setAsking] = useState<string | null>(null);
   const askPics = useComposerInputs();
   const [askFormat, setAskFormat] = useConversationFormat(null); // (each ask starts a conversation)
+  const closeAsk = () => { setAsking(null); askPics.clear(); }; // (Cancel / Escape: the question and its inputs go)
   const askThread = () => run(async () => {
     const q = askPics.message(asking ?? "");
-    if (!q) return;
+    if (!askPics.canSend(asking ?? "")) return;
     await onAsk(transcript(), `thread on ${where}`, q, askPics.items, askFormat);
     setAsking(null);
     askPics.clear();
@@ -573,11 +575,11 @@ function ThreadBox({ thread, apiBase, onChanged, onError, canAsk, onAsk }: {
           {asking !== null && (
             <div className="gh-reply-box">
               <ComposerInputs pics={askPics} />
-              <textarea autoFocus rows={2} value={asking} onChange={(e) => setAsking(e.target.value)} placeholder={`Ask the agent about this thread, e.g. "Is the reviewer right?" (${COMPOSER_HINT}; ${INPUTS_HINT})`} onKeyDown={(e) => composerKeyDown(e, () => void askThread(), (v) => setAsking(v), () => setAsking(null))} data-testid="gh-ask-text" />
+              <textarea autoFocus rows={2} value={asking} onChange={(e) => setAsking(e.target.value)} placeholder={`Ask the agent about this thread, e.g. "Is the reviewer right?" (${COMPOSER_HINT}; ${INPUTS_HINT})`} onKeyDown={(e) => composerKeyDown(e, () => void askThread(), (v) => setAsking(v), closeAsk)} data-testid="gh-ask-text" />
               <div className="row">
                 <AnswerFormatSwitch value={askFormat} onChange={setAskFormat} />
                 <button className="btn small primary" disabled={busy || !askPics.canSend(asking)} onClick={() => void askThread()} data-testid="gh-ask-send">Ask agent</button>
-                <button className="btn small" onClick={() => setAsking(null)}>Cancel</button>
+                <button className="btn small" onClick={closeAsk} data-testid="ask-cancel">Cancel</button>
               </div>
             </div>
           )}
@@ -636,6 +638,7 @@ export function DraftBox({ draft, apiBase, onChanged, onError, canAsk = false, o
   const where = draft.subject === "pr" ? "the pull request" : draft.subject === "file" ? draft.path : `${draft.path} ${draft.side === "LEFT" ? "L" : "R"}${draft.start_line ? `${draft.start_line}–` : ""}${draft.line}`;
   const askPics = useComposerInputs();
   const [askFormat, setAskFormat] = useConversationFormat(null); // (each ask starts a conversation)
+  const closeAsk = () => { setAsking(null); askPics.clear(); }; // (Cancel / Escape: the question and its inputs go)
   const ask = () => onAsk && run(async () => {
     const q = askPics.message(asking ?? "");
     await onAsk(`${draft.line_text ? draft.line_text + "\n\n" : ""}Suggested review comment (by the agent): ${text}`, `suggested comment on ${where}`, q, askPics.items, askFormat);
@@ -705,11 +708,11 @@ export function DraftBox({ draft, apiBase, onChanged, onError, canAsk = false, o
           {asking !== null && (
             <div className="gh-reply-box">
               <ComposerInputs pics={askPics} />
-              <textarea autoFocus rows={2} value={asking} onChange={(e) => setAsking(e.target.value)} placeholder={`e.g. "Is this really a bug? Show me where." (${COMPOSER_HINT}; ${INPUTS_HINT})`} onKeyDown={(e) => composerKeyDown(e, () => void ask(), (v) => setAsking(v), () => setAsking(null))} data-testid="pr-draft-ask-text" />
+              <textarea autoFocus rows={2} value={asking} onChange={(e) => setAsking(e.target.value)} placeholder={`e.g. "Is this really a bug? Show me where." (${COMPOSER_HINT}; ${INPUTS_HINT})`} onKeyDown={(e) => composerKeyDown(e, () => void ask(), (v) => setAsking(v), closeAsk)} data-testid="pr-draft-ask-text" />
               <div className="row">
                 <AnswerFormatSwitch value={askFormat} onChange={setAskFormat} />
                 <button className="btn small primary" disabled={busy || !askPics.canSend(asking)} onClick={() => void ask()} data-testid="pr-draft-ask-send">Ask agent</button>
-                <button className="btn small" onClick={() => setAsking(null)}>Cancel</button>
+                <button className="btn small" onClick={closeAsk} data-testid="ask-cancel">Cancel</button>
               </div>
             </div>
           )}

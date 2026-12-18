@@ -149,7 +149,7 @@ export default function SelectionAsk({ container, onAsk, hint, testId = "sel-ask
   };
   const send = () => {
     const question = pics.message(q);
-    if (!pick || (!question && !optional) || busy || pics.busy) return;
+    if (!pick || (!pics.canSend(q) && !optional) || busy || pics.busy) return;
     setBusy(true);
     setErr(null);
     onAsk(pick, question, pics.items, format)

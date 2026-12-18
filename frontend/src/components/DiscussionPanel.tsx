@@ -130,6 +130,7 @@ export default function DiscussionPanel({
   onPermission,
   onSelectThread,
   docId,
+  askDraftKey,
   onRequestReanchor,
   reanchorArmed,
   onCollapse,
@@ -159,6 +160,9 @@ export default function DiscussionPanel({
   onPermission: (jobId: string, requestId: string, decision: string) => Promise<void>;
   onSelectThread: (id: string | null) => void;
   docId: string | null;
+  /** where the ask box keeps its unsent question and inputs (default: per document); a material whose document is
+   * made by its first question needs its own (the same before and after) */
+  askDraftKey?: string;
   /** the agent preferences (agent_prefs feature) the composers' agent picker shows: "discussion", "chat", "local",
    * "machine", "development" (a diff comment's thread: "diff") */
   agentFeature?: string;
@@ -187,7 +191,7 @@ export default function DiscussionPanel({
   context?: string;
 }) {
   const [focusAsk, setFocusAsk] = useState(0); // bumped by "＋ New question": focus the box
-  const askBox = onAskDocument ? <AskDocument onAsk={onAskDocument} format={docFormat} focusKey={focusAsk} draftKey={`ask.${docId ?? ""}`} agentFeature={agentFeature} agentProject={agentProject} sessionId={defaultSessionId} /> : null;
+  const askBox = onAskDocument ? <AskDocument onAsk={onAskDocument} format={docFormat} focusKey={focusAsk} draftKey={askDraftKey ?? `ask.${docId ?? ""}`} agentFeature={agentFeature} agentProject={agentProject} sessionId={defaultSessionId} /> : null;
   const [text, setText] = usePersistentState(`reply.${thread?.id ?? ""}`, ""); // an unsent reply survives a reload
   const replyRef = useRef<HTMLTextAreaElement>(null);
   const pics = useComposerInputs(`reply.${thread?.id ?? ""}`); // (its inputs too, while the page is open)
@@ -290,7 +294,7 @@ export default function DiscussionPanel({
 
   const send = async () => {
     const q = pics.message(text);
-    if (!q) return;
+    if (!pics.canSend(text)) return;
     setBusy(true);
     setError(null);
     try {
@@ -758,7 +762,7 @@ function FlatPanel({ threads, sessions, sessionsById, defaultSessionId, liveJob,
   const pics = useComposerInputs(`reply.${targetId ?? ""}`);
   const send = async () => {
     const q = pics.message(text);
-    if (!q || !target) return;
+    if (!pics.canSend(text) || !target) return;
     setBusy(true);
     setError(null);
     try {
@@ -898,7 +902,7 @@ function AskDocument({ onAsk, format, focusKey = 0, draftKey = "ask", agentFeatu
   const what = format === "pdf" ? "this PDF" : format === "image" ? "this image" : "this document";
   const send = async () => {
     const question = pics.message(q);
-    if (!question || busy) return;
+    if (!pics.canSend(q) || busy) return;
     setBusy(true);
     setError(null);
     try {

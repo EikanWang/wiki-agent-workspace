@@ -211,7 +211,7 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
 
   const send = async () => {
     const body = pics.message(text);
-    if (!body || running) return;
+    if (!pics.canSend(text) || running) return;
     setBusy(true);
     setErr(null);
     try {

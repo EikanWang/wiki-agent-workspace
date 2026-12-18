@@ -8,7 +8,7 @@ import ModelChoice, { ModelChoiceValue } from "./ModelChoice";
 import { AgentPicker, type AgentConfig } from "./AgentPreferences";
 import { COMPOSER_HINT, composerKeyDown } from "./keys";
 import { usePersistentState } from "../persist";
-import { ComposerInputs, INPUTS_HINT, useComposerInputs, inputsBody } from "./ComposerInputs";
+import { ComposerInputs, INPUTS_HINT, inputsBody, titleOf, useComposerInputs } from "./ComposerInputs";
 import { utc8 } from "../time";
 import { AnswerFormatSwitch } from "./HtmlAnswer";
 import { useConversationFormat } from "../answerFormat";
@@ -97,11 +97,11 @@ export default function TrendChat({ repo, tabs, sessions, base, intro }: { repo:
   const [firstFormat, setFirstFormat] = useConversationFormat(null);
   const startNew = async () => {
     const q = firstPics.message(first);
-    if (!q) return;
+    if (!firstPics.canSend(first)) return;
     setBusy(true);
     setErr(null);
     try {
-      const title = q.replace(/\s+/g, " ").slice(0, 60) + (q.length > 60 ? "…" : "");
+      const title = titleOf(q, firstPics.items);
       const c = await post<TrendChatItem>(chatsUrl, { title });
       const d = await getIn<OpenDocument>(c.workspace_id, `/documents/open?path=${encodeURIComponent(c.path)}`);
       const r = await post<{ job_id: string }>(`/documents/${d.document_id}/threads`,

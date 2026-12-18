@@ -4,8 +4,8 @@
    into the composer's text box are added too. A composer with a draft key keeps its unsent inputs per draft (a
    discussion, a chat, …) while the page is open, like its text. */
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
-import { MixedInputs, isImage, type MixedItem } from "./studio/MixedInputs";
-import { MessageImages, picturesOnly } from "./Pictures";
+import { MixedInputs, type MixedItem } from "./studio/MixedInputs";
+import { MessageImages } from "./Pictures";
 import type { SentInput } from "../api";
 
 export type { MixedItem };
@@ -19,9 +19,11 @@ const write = (key: string, items: MixedItem[]) => {
   listeners.forEach((f) => f());
 };
 
-/** The text sent when a message has only inputs (the server wants some text). */
-export const inputsOnly = (items: MixedItem[]) =>
-  items.every(isImage) ? picturesOnly(items.length) : `Please look at the attached input${items.length > 1 ? "s" : ""}.`;
+/** A title for what is sent (e.g. a new chat's): the text, else the names of its inputs. */
+export function titleOf(text: string, items: MixedItem[], max = 60) {
+  const t = (text.trim() || items.map((i) => i.name).join(", ")).replace(/\s+/g, " ");
+  return t.slice(0, max) + (t.length > max ? "…" : "");
+}
 
 /** The part of a request body that carries a message's inputs. */
 export const inputsBody = (items?: MixedItem[] | null) => (items?.length ? { items } : {});
@@ -47,8 +49,8 @@ export function useComposerInputs(draftKey?: string) {
   }, [key, items]);
   return {
     key, items, busy, set, clear, onBusy,
-    /** The text to send with `text` typed ("" while there is nothing to send, or files are still being read). */
-    message: (text: string) => (busy ? "" : text.trim() || (items.length ? inputsOnly(items) : "")),
+    /** The text to send with `text` typed (it may be empty when inputs go alone: see canSend). */
+    message: (text: string) => text.trim(),
     /** Whether a message with `text` can be sent now. */
     canSend: (text: string) => !busy && (!!text.trim() || items.length > 0),
   };

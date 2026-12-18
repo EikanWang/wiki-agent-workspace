@@ -1435,7 +1435,7 @@ function DiscussComposer({ box, files, onCancel, onSend, session }: {
   const [err, setErr] = useState<string | null>(null);
   const send = async () => {
     const q = pics.message(text);
-    if (!q || busy) return;
+    if (!pics.canSend(text) || busy) return;
     setBusy(true);
     setErr(null);
     try {

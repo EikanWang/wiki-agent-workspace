@@ -8,7 +8,7 @@ import ModelChoice, { ModelChoiceValue } from "./ModelChoice";
 import { AgentPicker, type AgentConfig } from "./AgentPreferences";
 import { COMPOSER_HINT, composerKeyDown } from "./keys";
 import { usePersistentState, writePersistentState } from "../persist";
-import { ComposerInputs, INPUTS_HINT, useComposerInputs, inputsBody } from "./ComposerInputs";
+import { ComposerInputs, INPUTS_HINT, inputsBody, titleOf, useComposerInputs } from "./ComposerInputs";
 import { utc8 } from "../time";
 import SessionPicker from "./SessionPicker";
 import type { LocalQuote } from "./LocalEditor";
@@ -162,12 +162,12 @@ export default function LocalChat({ target, drive, sessions, workspaces, onClose
   const [firstFormat, setFirstFormat] = useConversationFormat(null);
   const startNew = async () => {
     const typed = firstPics.message(first);
-    if (!typed) return;
+    if (!firstPics.canSend(first)) return;
     const q = withQuote(quote, typed);
     setBusy(true);
     setErr(null);
     try {
-      const title = typed.replace(/\s+/g, " ").slice(0, 60) + (typed.length > 60 ? "…" : "");
+      const title = titleOf(typed, firstPics.items);
       const c = drive
         ? await post<LocalChatItem>(base, { title, wiki: wiki || undefined, mode })
         : await post<LocalChatItem>("/local/chats", { path: target.path, title, wiki: wiki || undefined });

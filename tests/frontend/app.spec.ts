@@ -6965,7 +6965,11 @@ test("pictures: pasted into a discussion reply or a new chat, they go to the age
   fs.rmSync(lastFiles, { force: true });
   await page.getByTestId("chat-first").press("Enter");
   const chat = page.getByTestId("chat-view");
-  await expect(chat.locator('[data-testid="message-agent"][data-status="completed"]')).toContainText("attached picture", { timeout: 20000 });
+  await expect(chat.locator('[data-testid="message-agent"][data-status="completed"]')).toHaveCount(1, { timeout: 20000 });
+  // (no made-up text: the message is its picture; the chat is named after it)
+  await expect(chat.getByTestId("chat-title")).toHaveText("only.png");
+  await expect(chat.locator('[data-testid="message-user"]').getByTestId("msg-input-name")).toHaveText(["only.png"]);
+  await expect(chat.locator('[data-testid="message-user"]')).not.toContainText("Please look");
   await expect(chat.locator('[data-testid="message-user"]').getByTestId("msg-image")).toHaveCount(1);
   expect(sentPngs()).toHaveLength(1);
   // and in the chat's composer

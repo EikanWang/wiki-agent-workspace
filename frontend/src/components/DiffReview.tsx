@@ -146,6 +146,7 @@ export default function DiffReview({
   const [composer, setComposer] = useState<Range | null>(null); // confirmed selection with the comment box open
   const [question, setQuestion] = useState("");
   const pics = useComposerInputs();
+  const closeComposer = () => { setComposer(null); setRange(null); pics.clear(); }; // (Cancel / Escape)
   const [sessionChoice, setSessionChoice] = useState<string>("__default__");
   const [agent, setAgent] = useState<AgentConfig>({}); // the agent of "Ask now" (this question only)
   const composerDocSession = useDocSession(composer && sessionChoice === "__default__" ? composer.file : null);
@@ -251,7 +252,7 @@ export default function DiffReview({
 
   const send = async (mode: "now" | "review" = "now") => {
     const q = pics.message(question);
-    if (!composer || !q) return;
+    if (!composer || !pics.canSend(question)) return;
     const sel = selectedLines(composer);
     if (!sel.length) return;
     const kinds = new Set(sel.map((l) => l.kind));
@@ -362,7 +363,7 @@ export default function DiffReview({
           <code className="diff-sel-preview">{sel.map((l) => l.text).join("\n").slice(0, 160)}{sel.map((l) => l.text).join("\n").length > 160 ? "…" : ""}</code>
         </div>
         <ComposerInputs pics={pics} />
-        <textarea autoFocus rows={3} value={question} onChange={(e) => setQuestion(e.target.value)} placeholder={`Your comment or question about this change (${COMPOSER_HINT}; ${INPUTS_HINT} for "Ask now")`} data-testid="diff-comment-input" onKeyDown={(e) => composerKeyDown(e, () => void send(pics.items.length || pics.busy ? "now" : "review"), setQuestion, () => { setComposer(null); setRange(null); })} />
+        <textarea autoFocus rows={3} value={question} onChange={(e) => setQuestion(e.target.value)} placeholder={`Your comment or question about this change (${COMPOSER_HINT}; ${INPUTS_HINT} for "Ask now")`} data-testid="diff-comment-input" onKeyDown={(e) => composerKeyDown(e, () => void send(pics.items.length || pics.busy ? "now" : "review"), setQuestion, closeComposer)} />
         <div className="row">
           <select value={sessionChoice} onChange={(e) => setSessionChoice(e.target.value)}>
             <option value="__default__">{defaultProvider ? `Document session (${defaultProvider})` : "No agent provider configured"}</option>
@@ -374,7 +375,7 @@ export default function DiffReview({
           <button className="btn primary small" disabled={busy || !question.trim() || !file.commentable || pics.items.length > 0 || pics.busy} onClick={() => void send("review")} data-testid="diff-comment-stash" title={pics.items.length ? "Inputs (files, pictures) can only be sent with \"Ask now\"" : "Stash this comment in the pending review; submit all comments at once later"}>Add to review</button>
           <button className="btn small" disabled={busy || !pics.canSend(question) || !file.commentable} onClick={() => void send("now")} data-testid="diff-comment-send" title="Start a discussion for this comment right away">Ask now</button>
           <CopyLinesButton text={copyText ?? ""} testId="diff-copy-lines" />
-          <button className="btn small" onClick={() => { setComposer(null); setRange(null); pics.clear(); }}>Cancel</button>
+          <button className="btn small" onClick={closeComposer}>Cancel</button>
         </div>
         {/* "Ask now" only: stashed comments run with the agent chosen in the review tray */}
         <AgentPicker feature="diff" sessionId={sessionChoice === "__default__" ? composerDocSession : sessionChoice === "new" ? null : sessionChoice}
@@ -550,13 +551,14 @@ function FileDiff({ file, lines, comments: allComments, pending, lastReview, col
   const [askBusy, setAskBusy] = useState(false);
   const [askErr, setAskErr] = useState<string | null>(null);
   const askPics = useComposerInputs();
+  const closeAsk = () => { setAsking(null); askPics.clear(); }; // (Cancel / Escape: the question and its inputs go)
   const [askAgent, setAskAgent] = useState<AgentConfig>({});
   const askDocSession = useDocSession(asking !== null ? file.path : null);
   const askOpen = asking !== null;
   useEffect(() => { if (!askOpen) setAskAgent({}); }, [askOpen]);
   const ask = async () => {
     const q = askPics.message(asking ?? "");
-    if (!q) return;
+    if (!askPics.canSend(asking ?? "")) return;
     setAskBusy(true);
     setAskErr(null);
     try {
@@ -646,11 +648,11 @@ function FileDiff({ file, lines, comments: allComments, pending, lastReview, col
       {asking !== null && (
         <div className="diff-file-ask" data-testid="diff-ask-file-box">
           <ComposerInputs pics={askPics} />
-          <textarea autoFocus rows={2} value={asking} onChange={(e) => setAsking(e.target.value)} placeholder={`Ask the agent about the changes of ${file.path}, e.g. "Is anything lost?" (${COMPOSER_HINT}; ${INPUTS_HINT})`} onKeyDown={(e) => composerKeyDown(e, () => void ask(), (v) => setAsking(v), () => setAsking(null))} data-testid="diff-ask-file-text" />
+          <textarea autoFocus rows={2} value={asking} onChange={(e) => setAsking(e.target.value)} placeholder={`Ask the agent about the changes of ${file.path}, e.g. "Is anything lost?" (${COMPOSER_HINT}; ${INPUTS_HINT})`} onKeyDown={(e) => composerKeyDown(e, () => void ask(), (v) => setAsking(v), closeAsk)} data-testid="diff-ask-file-text" />
           {askErr && <div className="small del">{askErr}</div>}
           <div className="row">
             <button className="btn small primary" disabled={askBusy || !askPics.canSend(asking)} onClick={() => void ask()} data-testid="diff-ask-file-send">Ask agent</button>
-            <button className="btn small" onClick={() => setAsking(null)}>Cancel</button>
+            <button className="btn small" onClick={closeAsk} data-testid="ask-cancel">Cancel</button>
           </div>
           <AgentPicker feature="diff" sessionId={askDocSession} value={askAgent} onChange={setAskAgent} disabled={askBusy} />
         </div>
@@ -764,7 +766,7 @@ function InlineThread({ comment, decision, onOpen, onChanged, testId = "diff-com
   const [agent, setAgent] = useState<AgentConfig>({}); // this reply's agent (over the discussion's session)
   const send = async () => {
     const text = pics.message(reply);
-    if (!text) return;
+    if (!pics.canSend(reply)) return;
     setBusy(true);
     setErr(null);
     try {
