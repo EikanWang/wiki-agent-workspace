@@ -50,6 +50,11 @@ backend/app/
   anchors.py       anchor resolution algorithm (attached/moved/ambiguous/orphaned) + offset validation
   annotations.py   ThreadService: threads, messages, retry, reanchor, context relocation; prompt building;
                    /jobs routes (SSE, cancel, permission decisions)
+  message_inputs.py the ordered inputs of a discussion message (`items` on thread / message / dev ask / diff
+                   comment: Designer's wire shape, checked by studio/mixed_inputs.py): kept as files with the
+                   discussion (i-<message>-<nn>.<ext>, order in i-<message>.json), documents in full in the turn's
+                   prompt and pictures attached, both named in order; sent again by a retry; listed as `items` of
+                   each message (thread_dict, diff comments). The legacy `images` field stays as it was
   html_answers.py  HTML answers, the form next to Markdown. The form of a turn: the request's (body field
                    answer_format on thread / message / retry / dev ask / Insights and Radar discussions, else the
                    older header X-Answer-Format → AppContext.answer_format), which becomes the conversation's

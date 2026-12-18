@@ -20,7 +20,7 @@ from .agent_prefs import AgentConfig
 from .discussion_evidence import saved_links
 from .studio import discussions as studio_discussions
 from . import anchors as anchoring
-from . import html_answers
+from . import html_answers, message_inputs
 from .renderings import forms_of
 from .db import iso, new_id, utcnow
 from .deps import AppContext, require_auth, require_auth_mutating
@@ -299,6 +299,15 @@ def message_images(snapshots_dir: Path | None, thread_id: str) -> dict[str, list
     return out
 
 
+def pasted_of(snapshots_dir: Path | None, thread_id: str, message_id: str) -> list[tuple[bytes, str]]:
+    """The pictures pasted with a message, as decode_pasted gives them (a retry sends them again)."""
+    if snapshots_dir is None:
+        return []
+    d = attachments_dir(snapshots_dir, thread_id)
+    names = sorted(message_images(snapshots_dir, thread_id).get(message_id, []), key=lambda n: int(n.rsplit("-", 1)[1].split(".")[0]))
+    return [((d / n).read_bytes(), n.rsplit(".", 1)[1]) for n in names if (d / n).is_file()]
+
+
 # ---------------------------------------------------------------------- service
 
 
@@ -337,6 +346,7 @@ def answer_systems(s: Session, messages: list[Message]) -> dict[str, dict[str, A
 def thread_dict(s: Session, t: Thread, messages: list[Message], jobs_by_message: dict[str, Job], snapshots_dir: Path | None = None) -> dict[str, Any]:
     """A discussion for the API."""
     images = message_images(snapshots_dir, t.id)
+    inputs = message_inputs.records(snapshots_dir, t.id)
     forms = forms_of(s, messages)
     models = turn_models(s, messages)
     systems_ = answer_systems(s, messages)
@@ -359,6 +369,8 @@ def thread_dict(s: Session, t: Thread, messages: list[Message], jobs_by_message:
                 "error_code": (jobs_by_message[m.id].error_code if m.id in jobs_by_message else None),
                 "error_message": (jobs_by_message[m.id].error_message if m.id in jobs_by_message else None),
                 "images": images.get(m.id, []),
+                # the message's inputs in order (message_inputs.view): [{name, mediaType, kind, size, attachment}]
+                "items": message_inputs.view(inputs.get(m.id) or []),
                 "turn_model": models.get(m.job_id) if m.role == "agent" else None,
                 "agent_system": systems_.get(m.job_id) if m.role == "agent" and m.job_id else None,
                 # the agent configuration the answer actually ran with (agent_prefs), for its receipt
@@ -467,6 +479,8 @@ class ThreadService:
         chat_form: str | None = None  # (a side question's chat's answer form)
         image: tuple[bytes, str] | None = decode_image(body.image) if body.image else None
         pasted = decode_pasted(body.images)
+        items = message_inputs.parse(body.items, body.images)
+        message_inputs.need_text(body.question, items, "question")
         if body.target is not None:
             # a page / slide / area / picture of a laid-out document (or a picture in the text view): no text anchor
             target = {"kind": body.target.kind, "page": body.target.page, "unit": body.target.unit,
@@ -535,7 +549,7 @@ class ThreadService:
             workflow = None
         else:
             try:
-                workflow = await self._answerer(doc, sys_id, body.pr_review, bool(image or pasted))
+                workflow = await self._answerer(doc, sys_id, body.pr_review, bool(image or pasted or items))
             except ApiError:
                 if not soft:
                     raise
@@ -580,6 +594,7 @@ class ThreadService:
             s.flush()
             s.add(Message(id=user_msg_id, thread_id=thread_id, session_id=sess.id, role="user", content=body.question, status="completed"))
             s.add(Message(id=agent_msg_id, thread_id=thread_id, session_id=sess.id, role="agent", content="", status="queued"))
+        body.question = body.question or message_inputs.NO_TEXT  # (the prompt's: the message shows its own text)
         attach = image_attachments(self.docs, doc.path)
         if target is not None:
             if image is not None:
@@ -662,11 +677,13 @@ class ThreadService:
             prompt = build_prompt(question=body.question, quote=body.quote, document_path=doc.path, sha256=sha, heading=heading,
                                   prior=None, versions=self.docs.list_versions(doc_id), whole_document=body.whole_document, target=target,
                                   extra=self._extra(doc.path), root=str(self.docs.root), links=self._links(doc.path))
+        section, item_files = self._save_items(thread_id, user_msg_id, items)
+        prompt = message_inputs.with_section(prompt, section)
         fmt = html_answers.effective(asked, structured=body.pr_review or bool(dev_extra.get("_handoff")))
         prompt = html_answers.with_format(prompt, fmt)
         context = {"document_id": doc_id, "document_path": doc.path, "sha256": sha, "quote": body.quote,
                    "attachments": attach, "answer_format": fmt, **self._skill_ctx(doc), **dev_extra, "_ref_folders": self._refs(doc.path), **self._web_search(doc.path)}
-        context["attachments"] = [*context.get("attachments", []), *save_pasted(self.docs.snapshots_dir, thread_id, user_msg_id, pasted)]
+        context["attachments"] = [*context.get("attachments", []), *save_pasted(self.docs.snapshots_dir, thread_id, user_msg_id, pasted), *item_files]
         context |= self._instructions_ctx(doc, context)
         context |= self._skills_choice_ctx(doc, context)
         context |= self._agent_ctx(feature, action, eff, sess, sys_id, fresh=base is None or base.id != sess.id)
@@ -690,18 +707,28 @@ class ThreadService:
 
     # ------------------------------------------------------------------ reply
     async def add_message(self, thread_id: str, body: "MessageIn", *, feature: str | None = None,
-                          same_session: str | None = None) -> dict[str, Any]:
+                          same_session: str | None = None, again_of: str | None = None) -> dict[str, Any]:
         """A reply. `same_session` (a retry): the session the failed answer ran in, in place of the discussion's last
-        (not an explicit choice: the discussion's team still goes on)."""
+        (not an explicit choice: the discussion's team still goes on). `again_of` (a retry): the user message whose
+        items and pasted pictures go with this one again (in place of the body's)."""
         with self.ctx.db.read() as s:
             t = s.get(Thread, thread_id)
             if t is None:
                 raise not_found("thread not found", "THREAD_NOT_FOUND")
             doc = s.get(Document, t.document_id)
-            said = [{"role": m.role, "content": m.content} for m in s.query(Message).filter_by(thread_id=thread_id).order_by(Message.created_at).all() if m.status == "completed"]
+            said = [{"role": m.role, "content": m.content, "id": m.id} for m in s.query(Message).filter_by(thread_id=thread_id).order_by(Message.created_at).all() if m.status == "completed"]
         assert doc is not None
+        recs = message_inputs.records(self.docs.snapshots_dir, thread_id)
+        said = [{"role": m["role"], "content": (m["content"] or (message_inputs.NO_TEXT if recs.get(m["id"]) else "")) + message_inputs.history_note(recs.get(m["id"]) or [])
+                 if m["role"] == "user" else m["content"]} for m in said]
         prior = html_answers.trim_prior(said)  # (an HTML answer's page is for the user: the agent gets its summary)
-        pasted = decode_pasted(body.images)
+        if again_of is not None:
+            items = message_inputs.load(self.docs.snapshots_dir, thread_id, again_of)
+            pasted = pasted_of(self.docs.snapshots_dir, thread_id, again_of)
+        else:
+            pasted = decode_pasted(body.images)
+            items = message_inputs.parse(body.items, body.images)
+        message_inputs.need_text(body.text, items, "text")
         # a discussion the shared team dispatch answered (a PR review's, a diff question's team) goes on as that task
         shared_prev = self._shared_team_of(thread_id)
         feature = feature or (shared_prev[1] if shared_prev else None) or self._agent_feature(doc, thread=t)
@@ -747,7 +774,7 @@ class ThreadService:
             workflow = None
         else:
             try:
-                workflow = await self._answerer(doc, sys_id, False, bool(pasted or body.chat_action))
+                workflow = await self._answerer(doc, sys_id, False, bool(pasted or items or body.chat_action))
             except ApiError:
                 if not soft:
                     raise
@@ -800,6 +827,8 @@ class ThreadService:
                 tt.updated_at = utcnow()
                 if keep:
                     tt.answer_format = keep
+        if items:  # (the prompt's text: the message shows its own)
+            body.text, shown = body.text or message_inputs.NO_TEXT, shown or message_inputs.NO_TEXT
         dev_extra: dict[str, Any] = {}
         if is_dev_path(doc.path):
             dctx = dict(body.dev_context or {})
@@ -881,6 +910,9 @@ class ThreadService:
             # the agent's own conversation already holds this discussion: send just the new message
             prompt = followup_prompt(shown if is_chat_path(doc.path) or local or trend else body.text, doc.path)
             context["followup"] = True
+        section, item_files = self._save_items(thread_id, user_msg_id, items)
+        prompt = message_inputs.with_section(prompt, section)
+        context["attachments"] = [*context["attachments"], *item_files]
         fmt = html_answers.effective(asked, structured=body.chat_action is not None or bool(dev_extra.get("_handoff")))
         prompt = html_answers.with_format(prompt, fmt, said)
         context["answer_format"] = fmt
@@ -1028,6 +1060,11 @@ class ThreadService:
         if fresh:
             out["_agent_new"] = True
         return out
+
+    def _save_items(self, thread_id: str, message_id: str, items: list[dict[str, Any]]) -> tuple[str, list[str]]:
+        """Keep a message's items with its discussion: (its turn's prompt section, the paths of its pictures)."""
+        recs = message_inputs.save(self.docs.snapshots_dir, thread_id, message_id, items)
+        return message_inputs.prompt_section(self.docs.snapshots_dir, thread_id, recs, items) if recs else ("", [])
 
     async def _answerer(self, doc, sid, pr_review, non_text):
         if not sid:
@@ -1453,7 +1490,7 @@ class ThreadService:
                                                                target_workspace=again.get("workspace"), session_id=session_id, answer_format=answer_format,
                                                                agent_config=agent_config), same_session=same)
         return await self.add_message(thread_id, MessageIn(text=user.content, session_id=session_id, answer_format=answer_format, agent_config=agent_config),
-                                      same_session=same)
+                                      same_session=same, again_of=user.id)
 
     def _job_context(self, job_id: str | None) -> dict[str, Any]:
         if not job_id:
@@ -1553,7 +1590,8 @@ class ThreadCreateIn(BaseModel):
     start: int = Field(0, ge=0)
     end: int = Field(0, ge=0)
     heading: str | None = None
-    question: str = Field(min_length=1, max_length=100000)
+    # the message (empty: a message of its items only)
+    question: str = Field("", max_length=100000)
     session_id: str | None = None  # app session id, or "new"
     # A discussion about the document as a whole (no passage): used for PDFs and other formats without text anchors.
     whole_document: bool = False
@@ -1573,6 +1611,9 @@ class ThreadCreateIn(BaseModel):
     side_message_id: str | None = Field(None, max_length=64)
     # pictures pasted into the composer (data:image/…;base64 URLs): they go with this message
     images: list[Annotated[str, Field(max_length=17_000_000)]] = Field(default_factory=list, max_length=MAX_PASTED_IMAGES)
+    # the message's inputs in their order (message_inputs, Designer's wire shape): [{name, mediaType, text}] UTF-8
+    # documents and [{name, mediaType, data_url}] pictures; checked by studio.mixed_inputs.parse_items
+    items: Any = None
     # the form of the answer: "html" asks for a page shown in the conversation when the answer has a shape
     # (html_answers); it stays the conversation's form. None: the conversation's form, else the account's default
     answer_format: Literal["markdown", "html"] | None = None
@@ -1581,7 +1622,7 @@ class ThreadCreateIn(BaseModel):
 class MessageIn(BaseModel):
     model_choice: ModelChoiceIn | None = None  # continue with another model / reasoning level
     agent_config: AgentConfig | None = None  # this message's agent action (see ThreadCreateIn)
-    text: str = Field(min_length=1, max_length=100000)
+    text: str = Field("", max_length=100000)  # (empty: a message of its items only)
     session_id: str | None = None
     # folder chats: turn the conversation into wiki content — distill (into target_path) or update the source pages;
     # `text` is then an optional note for the agent ("-" for none)
@@ -1593,6 +1634,9 @@ class MessageIn(BaseModel):
     dev_context: dict[str, Any] | None = None
     # pictures pasted into the composer (data:image/…;base64 URLs): they go with this message
     images: list[Annotated[str, Field(max_length=17_000_000)]] = Field(default_factory=list, max_length=MAX_PASTED_IMAGES)
+    # the message's inputs in their order (message_inputs, Designer's wire shape): [{name, mediaType, text}] UTF-8
+    # documents and [{name, mediaType, data_url}] pictures; checked by studio.mixed_inputs.parse_items
+    items: Any = None
     # the form of the answer: "html" asks for a page shown in the conversation when the answer has a shape
     # (html_answers); it stays the conversation's form. None: the conversation's form, else the account's default
     answer_format: Literal["markdown", "html"] | None = None
@@ -1654,7 +1698,7 @@ def get_attachment(thread_id: str, name: str, ctx: AppContext = Depends(require_
     """An image stored with a discussion (page render, area crop, picture): shown as a thumbnail in the panel."""
     from fastapi.responses import FileResponse
 
-    pasted = _PASTED.fullmatch(name) is not None
+    pasted = _PASTED.fullmatch(name) is not None or message_inputs.is_file(name)
     if not pasted and not re.fullmatch(r"[a-z]+\.(png|jpg|gif|webp)", name):
         raise not_found("attachment not found", "ATTACHMENT_NOT_FOUND")
     with ctx.db.read() as s:
@@ -1664,6 +1708,10 @@ def get_attachment(thread_id: str, name: str, ctx: AppContext = Depends(require_
     p = attachments_dir(ctx.documents.snapshots_dir, thread_id) / name
     if not p.is_file():
         raise not_found("attachment not found", "ATTACHMENT_NOT_FOUND")
+    if name.endswith(".txt"):  # a document sent with a message: shown as text, never run
+        return FileResponse(p, media_type="text/plain; charset=utf-8", headers={
+            "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox"})
     return FileResponse(p, headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"})
 
 

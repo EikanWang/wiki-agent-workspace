@@ -67,7 +67,7 @@ class CodeAnchorIn(BaseModel):
 
 
 class AskIn(BaseModel):
-    text: str = Field(min_length=1, max_length=100_000)
+    text: str = Field("", max_length=100_000)  # (empty: a message of its items only)
     kind: str = Field("ask", max_length=20)
     thread_id: str | None = Field(None, max_length=36)  # continue this conversation thread; default: a new one
     context: dict[str, Any] | None = None
@@ -78,6 +78,8 @@ class AskIn(BaseModel):
     image: str | None = Field(None, max_length=17_000_000)
     # pictures pasted into the composer (data:image/…;base64 URLs), shown with the message
     images: list[Annotated[str, Field(max_length=17_000_000)]] = Field(default_factory=list, max_length=6)
+    # the message's inputs in their order (annotations.MessageIn.items)
+    items: Any = None
     answer_format: Literal["markdown", "html"] | None = None  # the form of the answers (annotations.MessageIn)
     # the agent of this turn (agent_prefs "development"): provider / model / reasoning level / extra instructions
     agent_config: AgentConfig | None = None
@@ -427,7 +429,7 @@ async def ask(ctx: AppContext, dev_id: str, body: AskIn) -> dict[str, Any]:
             raise not_found("thread not found", "THREAD_NOT_FOUND")
         out = await svc.add_message(body.thread_id, MessageIn(text=body.text, session_id=body.session_id, dev_kind=body.kind,
                                                                dev_context=body.context, model_choice=body.model_choice, images=body.images,
-                                                               answer_format=body.answer_format, agent_config=action or None),
+                                                               items=body.items, answer_format=body.answer_format, agent_config=action or None),
                                     feature=FEATURE)
         out["thread_id"] = body.thread_id
         out.setdefault("agent_config", _turn_config(ctx, out.get("job_id"), action, out.get("session_id")))
@@ -459,7 +461,7 @@ async def ask(ctx: AppContext, dev_id: str, body: AskIn) -> dict[str, Any]:
     out = await svc.create_thread(doc.id, ThreadCreateIn(version_sha256=sha, question=body.text, whole_document=True,
                                                          session_id=session_id,
                                                          dev_kind=body.kind, dev_context=context, model_choice=body.model_choice,
-                                                         images=body.images, answer_format=body.answer_format,
+                                                         images=body.images, items=body.items, answer_format=body.answer_format,
                                                          agent_config=action or None), feature=FEATURE)
     out.setdefault("agent_config", _turn_config(ctx, out.get("job_id"), action, out.get("session_id")))
     if body.anchor is not None:
