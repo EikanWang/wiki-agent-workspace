@@ -16,13 +16,13 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from .deps import AppContext, require_auth, require_auth_mutating
-from .errors import ApiError, bad_request, conflict, not_found
+from .errors import ApiError, bad_request, conflict, forbidden, not_found
 from .kv import kv_get, kv_put
 from .remotefs import MAX_REMOTE_RAW, Remote, gather_roots, split
 
@@ -394,6 +394,24 @@ async def sheet(path: str = Query(...), ctx: AppContext = Depends(require_auth))
         return {"sheets": await run_in_threadpool(read)}
     except Exception as e:  # noqa: BLE001 - a damaged or unusual workbook
         raise bad_request(f"could not read the workbook: {e}", "BAD_WORKBOOK") from e
+
+
+@router.get("/local/html-view")
+async def html_view(request: Request, path: str = Query(...), ctx: AppContext = Depends(require_auth)):
+    """An .html / .htm file, rendered for the editor's sandboxed Preview frame like the wiki's /html-view (html_answers.py):
+    its own inline scripts and styles run, with no access to the app, its cookies, the network or other files."""
+    from . import html_answers
+
+    # in a frame of the app only (as a tab of its own the page could navigate itself anywhere)
+    dest = request.headers.get("sec-fetch-dest")
+    if dest and dest != "iframe":
+        raise forbidden("an HTML file is shown in the editor's Preview only", "PAGE_NOT_FRAMED")
+    if not path.lower().endswith((".html", ".htm")):
+        raise not_found("not an HTML file", "FILE_NOT_FOUND")
+    _, data = await _bytes_of(ctx, path, MAX_TEXT)
+    headers = {"Content-Security-Policy": html_answers.CSP, "X-Frame-Options": "SAMEORIGIN", "X-Content-Type-Options": "nosniff",
+               "Cache-Control": "private, no-cache", "Referrer-Policy": "no-referrer", "Content-Disposition": "inline"}
+    return Response(content=html_answers.compose(data.decode("utf-8", errors="replace")), media_type="text/html; charset=utf-8", headers=headers)
 
 
 @router.get("/local/raw")

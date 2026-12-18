@@ -239,17 +239,22 @@ function PageCard({ src, html }: { src: string; html: string }) {
  * An HTML file of a wiki folder (a distilled page, …) as a page: in the same sandbox as the pages of answers (served by
  * /html-view with their rules), filling the reader and scrolling itself. A relative link opens that file of the folder
  * (`onOpen`), an absolute one goes where a link of an answer goes, a web link is shown for the user to open.
+ * `resolveLocal` (Local files, whose pages are not trusted): a file link is shown for the user to open — only one that
+ * `resolveLocal` turns into a file next to the page —, nothing else the page sends opens or copies anything.
  */
-export function HtmlFileView({ src, title, onOpen }: { src: string; title: string; onOpen: (href: string) => void }) {
+export function HtmlFileView({ src, title, onOpen, resolveLocal }: { src: string; title: string; onOpen: (href: string) => void; resolveLocal?: (href: string) => string | null }) {
   const openRef = useRefOpen();
   const frame = useRef<HTMLIFrameElement>(null);
   const [link, setLink] = useState<string | null>(null);
+  const [file, setFile] = useState<string | null>(null);
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
       const d = e.data as { waw?: unknown; href?: unknown; text?: unknown } | null;
       if (!e.source || e.source !== frame.current?.contentWindow || !d || typeof d !== "object") return;
       if (d.waw === "link" && typeof d.href === "string" && d.href.length <= 2000 && /^(https?:\/\/|mailto:)[^\s]+$/i.test(d.href)) setLink(d.href);
-      else if (d.waw === "open" && typeof d.href === "string" && d.href.length <= 4000) {
+      else if (resolveLocal) {
+        if (d.waw === "open" && typeof d.href === "string" && d.href.length <= 4000) setFile(resolveLocal(d.href));
+      } else if (d.waw === "open" && typeof d.href === "string" && d.href.length <= 4000) {
         if (d.href.startsWith("/") || /^[a-z][a-z0-9+.-]*:/i.test(d.href)) {
           if (openRef && isRefHref(d.href)) openRef(d.href);
         } else onOpen(d.href);
@@ -259,9 +264,17 @@ export function HtmlFileView({ src, title, onOpen }: { src: string; title: strin
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [openRef, onOpen]);
+  }, [openRef, onOpen, resolveLocal]);
   return (
     <div className="html-file-view" data-testid="html-file-view">
+      {file && (
+        <div className="html-answer-link small" data-testid="html-file-link">
+          <span className="muted">File link in the page:</span>
+          <button type="button" className="link-btn mono" title={`Open ${file}`} onClick={() => { setFile(null); onOpen(file); }} data-testid="html-file-link-open">{file}</button>
+          <span className="spacer" />
+          <button type="button" className="icon-btn" onClick={() => setFile(null)} aria-label="Dismiss the link" title="Dismiss">×</button>
+        </div>
+      )}
       {link && (
         <div className="html-answer-link small" data-testid="html-answer-link">
           <span className="muted">Link in the page:</span>

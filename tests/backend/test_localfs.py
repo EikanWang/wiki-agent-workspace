@@ -35,6 +35,29 @@ async def test_local_files_browse_edit(api, tmp_path: Path):
     assert (await api.get("/api/v1/local/raw", params={"path": str(d / "m.py")})).headers["content-disposition"].startswith("attachment")
 
 
+async def test_local_html_view_is_sandboxed_and_framed_only(api, tmp_path: Path):
+    from backend.app import html_answers
+
+    d = tmp_path / "site"
+    d.mkdir()
+    (d / "index.html").write_text("<!doctype html><html><head><title>T</title></head><body><p>Hi</p><script>x=1</script></body></html>")
+    (d / "notes.txt").write_text("<p>no</p>")
+    frame = {"sec-fetch-dest": "iframe"}
+    v = await api.get("/api/v1/local/html-view", params={"path": str(d / "index.html")}, headers=frame)
+    assert v.status_code == 200 and v.headers["content-type"].startswith("text/html")
+    assert v.headers["content-security-policy"] == html_answers.CSP and "allow-same-origin" not in html_answers.CSP
+    assert v.headers["x-frame-options"] == "SAMEORIGIN" and v.headers["referrer-policy"] == "no-referrer"
+    assert "<p>Hi</p>" in v.text and v.text.index("<head>") < v.text.index("<style>") < v.text.index("<title>")
+    top = await api.get("/api/v1/local/html-view", params={"path": str(d / "index.html")}, headers={"sec-fetch-dest": "document"})
+    assert top.status_code == 403 and top.json()["error"]["code"] == "PAGE_NOT_FRAMED"
+    assert (await api.get("/api/v1/local/html-view", params={"path": str(d / "notes.txt")}, headers=frame)).status_code == 404
+    assert (await api.get("/api/v1/local/html-view", params={"path": str(d / "gone.html")}, headers=frame)).status_code == 404
+    assert (await api.get("/api/v1/local/html-view", params={"path": "rel/x.html"}, headers=frame)).status_code == 400
+    # the raw file is still a download, never a page of the app's origin
+    raw = await api.get("/api/v1/local/raw", params={"path": str(d / "index.html")})
+    assert raw.headers["content-disposition"].startswith("attachment") and raw.headers["content-type"] == "application/octet-stream"
+
+
 def _blame_repo(d: Path) -> None:
     import subprocess
 

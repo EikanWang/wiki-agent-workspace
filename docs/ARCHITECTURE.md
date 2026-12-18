@@ -158,7 +158,7 @@ backend/app/
                    a new agent session (annotations._session_where); /machines/{name}/chats
   localfs.py       Local files: browse / edit any absolute path of the server user (kv local_roots), or
                    `<machine>:/path` through remotefs; conditional writes (409 FILE_CHANGED), atomic, mode kept;
-                   /local/…
+                   /local/… (/local/html-view: an .html file for the editor's sandboxed Preview)
   remotefs.py      the same operations on a machine: one `sh -c <script> _ <args…>` per command over the shared
                    ssh connection (POSIX tools, GNU find)
   monitor.py       Agents monitor: OpenCode / Codex / Claude Code sessions read from the providers' own stores
@@ -917,6 +917,12 @@ copied on release or with Ctrl+Shift+C. OSC 52 queries are ignored, so programs 
   reader's Rendered view (`HtmlFileView`): `GET /html-view?path=` (documents.py) serves the file through
   `compose()` with the same CSP and the same frame-only rule; `open` with a relative link opens that file of the
   folder, `prompt` only copies the text. The Source view is the file as text (selection, discussions, editing).
+  An `.html` / `.htm` file in Local files (server or machine) opens in the same `HtmlFileView` in the editor's
+  Preview (its Source is the Monaco tab): `GET /local/html-view?path=` (localfs.py) serves the saved file through
+  `compose()` with the same CSP and frame-only rule. Local pages are untrusted, so the frame gets fewer powers
+  (`resolveLocal`): `link` is shown as for answers; `open` is resolved only to a file in the page's folder or below
+  it (no absolute paths, schemes or `..`) and shown for the user to click — the page never opens a file by itself;
+  `prompt`, `select` and `height` are ignored. `/local/raw` still serves HTML as an attachment, never as a page.
 
 ## Development workflow
 

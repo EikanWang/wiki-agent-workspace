@@ -19,7 +19,12 @@ to the list, the box below opens a file by its path; open folders stay there for
 <strong>New file</strong> / <strong>New folder</strong>, a file or folder for <strong>Rename / move</strong> and <strong>Delete</strong>. Files open in tabs in VS Code's
 editor (Monaco): syntax highlighting, find / replace, outline (<code>Ctrl+Shift+O</code>), <code>Ctrl/⌘+S</code> saves — a file that
 changed on disk in the meantime is never overwritten silently, and clean tabs follow changes on disk. Markdown has
-a preview, images are shown, Excel workbooks (<code>.xlsx</code>, <code>.xlsm</code>) are shown as tables — one tab per sheet, a row
+a preview. <strong>HTML files</strong> (<code>.html</code>, <code>.htm</code>) open rendered (<strong>Preview</strong>), in the same sandbox as HTML answers: the
+page's own styles and scripts run, but it cannot reach this app, your login, your other files or the network, and
+pictures, stylesheets or scripts it loads from elsewhere are not shown. <strong>Source</strong> shows the HTML in the editor to
+change and save; the preview shows the saved file (after a save it shows your edits). A web link in the page is shown
+above it for you to open; a link to a file in the page's folder (or below) is shown as <em>File link in the page</em> —
+click it to open that file in a tab. Links outside the page's folder are ignored. Images are shown, Excel workbooks (<code>.xlsx</code>, <code>.xlsm</code>) are shown as tables — one tab per sheet, a row
 filter, the first 2000 rows × 200 columns, values only (no formulas or formatting) — and other binary files can be
 downloaded. <strong>Blame:</strong> when the file is in a Git repository, <strong>Blame</strong> in the status bar (or <code>Ctrl+Alt+B</code>, or
 right-click → <em>Git: Blame Current Line</em>) shows who last changed the cursor's line, when and in which commit — at the

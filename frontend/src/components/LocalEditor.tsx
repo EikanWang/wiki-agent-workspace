@@ -6,22 +6,42 @@ import { ApiError, get, post, put } from "../api";
 import { langFor, outline, registerLanguages } from "./webide/languages";
 import { renderMarkdown } from "../markdown";
 import SheetView from "./SheetView";
-import { onMachine, splitLocal } from "../localPath";
+import { HtmlFileView } from "./HtmlAnswer";
+import { onMachine, parentOfLocal, splitLocal } from "../localPath";
 import { attachBlame, blameStatus, cachedRepo, type BlameHandle, type BlameInfo, type BlameState } from "./webide/blame";
 
 /**
  * The editor of Local files: tabs over Monaco (VS Code's editor) for any file on the server or on a machine
  * (`machine:/path`) — syntax highlighting,
  * find/replace, outline (Ctrl+Shift+O), conditional saves (Ctrl+S; a file changed on disk is never overwritten
- * silently), clean tabs follow changes on disk; Markdown with a preview; images shown; other binaries downloadable.
+ * silently), clean tabs follow changes on disk; Markdown with a preview; HTML rendered in the sandbox of HTML answers
+ * (its saved version); images shown; other binaries downloadable.
  */
 
 /** a part of a file the user selected to ask the agent about (lines: 1-based, when known) */
 export interface LocalQuote { text: string; lines: [number, number] | null }
 
-interface Tab { path: string; dirty: boolean; kind: "text" | "image" | "binary"; stale: "changed" | "deleted" | null; readonly: boolean; note?: string }
+interface Tab { path: string; dirty: boolean; kind: "text" | "image" | "binary"; stale: "changed" | "deleted" | null; readonly: boolean; note?: string; sha?: string }
 
 const IMAGE = /\.(png|jpe?g|gif|webp|bmp|ico|svg)$/i;
+const HTML = /\.html?$/i;
+
+/** A relative link of an HTML page to a file in the page's folder or below it (null: anything else). */
+function linkedLocal(page: string, href: string): string | null {
+  const rel = href.split(/[?#]/)[0];
+  if (!rel || rel.startsWith("/") || rel.startsWith("\\") || /^[a-z][a-z0-9+.-]*:/i.test(rel)) return null;
+  let parts: string[];
+  try { parts = decodeURIComponent(rel).split("/"); } catch { return null; }
+  const out: string[] = [];
+  for (const x of parts) {
+    if (x === "" || x === ".") continue;
+    if (x === ".." || x.includes("\0") || x.includes("\\")) return null;
+    out.push(x);
+  }
+  if (!out.length) return null;
+  const dir = parentOfLocal(page);
+  return dir.endsWith("/") ? dir + out.join("/") : `${dir}/${out.join("/")}`;
+}
 const isDark = () => window.matchMedia?.("(prefers-color-scheme: dark)").matches;
 const raw = (p: string) => `/api/v1/local/raw?path=${encodeURIComponent(p)}`;
 
@@ -110,7 +130,7 @@ export default function LocalEditor({ openRequest, renamed, onActive, onChat, on
             setTabs((ts) => ts.map((t) => (t.path === p && t.dirty !== dirty ? { ...t, dirty } : t)));
             if (activeRef.current === p) setMdText(m.getValue());
           });
-          tab = { path: p, dirty: false, kind: "text", stale: null, readonly: !f.writable };
+          tab = { path: p, dirty: false, kind: "text", stale: null, readonly: !f.writable, sha: f.sha256! };
         }
       }
       tabsRef.current = [...tabsRef.current, tab];
@@ -129,7 +149,7 @@ export default function LocalEditor({ openRequest, renamed, onActive, onChat, on
     try {
       const r = await put<{ sha256: string }>("/local/file", { path: p, text, base_sha256: b.sha });
       base.current.set(p, { sha: r.sha256, version });
-      setTabs((ts) => ts.map((x) => (x.path === p ? { ...x, dirty: m.getAlternativeVersionId() !== version, stale: null } : x)));
+      setTabs((ts) => ts.map((x) => (x.path === p ? { ...x, dirty: m.getAlternativeVersionId() !== version, stale: null, sha: r.sha256 } : x)));
     } catch (e) {
       const ae = e as ApiError;
       if (ae.code === "FILE_CHANGED") {
@@ -138,7 +158,7 @@ export default function LocalEditor({ openRequest, renamed, onActive, onChat, on
           if (cur === null) {
             const r = await put<{ sha256: string }>("/local/file", { path: p, text, create: true });
             base.current.set(p, { sha: r.sha256, version });
-            setTabs((ts) => ts.map((x) => (x.path === p ? { ...x, dirty: false, stale: null } : x)));
+            setTabs((ts) => ts.map((x) => (x.path === p ? { ...x, dirty: false, stale: null, sha: r.sha256 } : x)));
             return;
           }
           base.current.set(p, { sha: cur, version: b.version });
@@ -162,7 +182,7 @@ export default function LocalEditor({ openRequest, renamed, onActive, onChat, on
         m.pushStackElement();
       }
       base.current.set(p, { sha: f.sha256, version: m.getAlternativeVersionId() });
-      setTabs((ts) => ts.map((x) => (x.path === p ? { ...x, dirty: false, stale: null } : x)));
+      setTabs((ts) => ts.map((x) => (x.path === p ? { ...x, dirty: false, stale: null, sha: f.sha256 } : x)));
     } catch (e) {
       if ((e as ApiError).code === "FILE_NOT_FOUND") setTabs((ts) => ts.map((x) => (x.path === p ? { ...x, stale: "deleted" } : x)));
     }
@@ -312,12 +332,13 @@ export default function LocalEditor({ openRequest, renamed, onActive, onChat, on
     setSel({ text, lines, x: r.right - o.left, y: r.bottom - o.top + 4 });
   };
   const isMd = !!tab && tab.kind === "text" && ["markdown", "mdx"].includes(langFor(tab.path));
-  const preview = isMd && mdPreview[tab!.path] !== false; // Markdown opens in preview
+  const isHtml = !!tab && tab.kind === "text" && HTML.test(tab.path);
+  const preview = (isMd || isHtml) && mdPreview[tab!.path] !== false; // Markdown and HTML open in preview
   const html = useMemo(() => {
-    if (!preview || !tab) return "";
+    if (!preview || !isMd || !tab) return "";
     const { machine, path } = splitLocal(tab.path);
     return renderMarkdown(mdText, path, { imageUrl: (p) => raw(onMachine(machine, "/" + p)) });
-  }, [preview, mdText, tab]);
+  }, [preview, isMd, mdText, tab]);
   const showEditor = !!tab && tab.kind === "text" && !preview;
   return (
     <div className="local-editor webide" data-testid="local-editor" ref={root}
@@ -338,10 +359,13 @@ export default function LocalEditor({ openRequest, renamed, onActive, onChat, on
           <span className="webide-crumbs-path mono" title={tab.path}>{tab.path}</span>
           <span className="spacer" />
           {tab.readonly && tab.kind === "text" && <span className="chip">read-only</span>}
-          {isMd && (
+          {(isMd || isHtml) && (
             <span className="mode-switch" role="tablist">
-              <button role="tab" className={preview ? "active" : ""} onClick={() => setMdPreview((x) => ({ ...x, [tab.path]: true }))} data-testid="local-md-preview">Preview</button>
-              <button role="tab" className={!preview ? "active" : ""} onClick={() => setMdPreview((x) => ({ ...x, [tab.path]: false }))} data-testid="local-md-edit">Edit</button>
+              <button role="tab" className={preview ? "active" : ""} onClick={() => setMdPreview((x) => ({ ...x, [tab.path]: true }))}
+                title={isHtml ? "The saved page, rendered in a sandbox: its scripts run with no access to the app, your files or the network" : undefined}
+                data-testid={isHtml ? "local-html-preview" : "local-md-preview"}>Preview</button>
+              <button role="tab" className={!preview ? "active" : ""} onClick={() => setMdPreview((x) => ({ ...x, [tab.path]: false }))}
+                data-testid={isHtml ? "local-html-edit" : "local-md-edit"}>{isHtml ? "Source" : "Edit"}</button>
             </span>
           )}
           {onChat && <button className="btn small" onClick={() => onChat(tab.path)} title="Chat with the agent about this file" data-testid="local-chat-file">💬 Chat about this file</button>}
@@ -357,7 +381,14 @@ export default function LocalEditor({ openRequest, renamed, onActive, onChat, on
       )}
       {err && <div className="banner warn small" role="alert">{err} <button className="icon-btn small" onClick={() => setErr(null)}>×</button></div>}
       <div className="webide-editor" ref={host} style={{ display: showEditor ? undefined : "none" }} data-testid="local-monaco" />
-      {preview && (
+      {tab && preview && isHtml && tab.dirty && (
+        <div className="banner small" data-testid="local-html-unsaved">The preview shows the saved page: save (<kbd>Ctrl+S</kbd>) to see your edits.</div>
+      )}
+      {tab && preview && isHtml && (
+        <HtmlFileView key={`${tab.path}:${tab.sha ?? ""}`} title={tab.path} onOpen={(p) => void openFile(p)} resolveLocal={(href) => linkedLocal(tab.path, href)}
+          src={`/api/v1/local/html-view?path=${encodeURIComponent(tab.path)}&v=${(tab.sha ?? "").slice(0, 12)}`} />
+      )}
+      {preview && isMd && (
         <div className="webide-md-scroll local-md" onMouseUp={() => setTimeout(previewSelection, 0)} onScroll={() => setSel(null)} onClick={(e) => {
           const a = (e.target as HTMLElement).closest("a") as HTMLAnchorElement | null;
           if (a?.dataset.internal !== undefined) { e.preventDefault(); void openFile(onMachine(splitLocal(tab!.path).machine, "/" + a.dataset.internal)); }
@@ -365,7 +396,7 @@ export default function LocalEditor({ openRequest, renamed, onActive, onChat, on
           <article className="markdown-body webide-md-body" dangerouslySetInnerHTML={{ __html: html }} data-testid="local-md-body" />
         </div>
       )}
-      {canAsk && sel && (showEditor || preview) && (
+      {canAsk && sel && (showEditor || (preview && isMd)) && (
         <button className="btn small primary local-ask-sel" style={{ left: Math.max(8, Math.min(sel.x, (root.current?.clientWidth ?? 400) - 230)), top: sel.y }}
           onMouseDown={(e) => e.preventDefault()} onClick={() => { onAsk!(tab!.path, { text: sel.text, lines: sel.lines }); setSel(null); }}
           title="Chat with the agent about the selected part of this file" data-testid="local-ask-selection">

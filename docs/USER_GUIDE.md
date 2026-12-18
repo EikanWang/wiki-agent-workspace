@@ -245,7 +245,12 @@ to the list, the box below opens a file by its path; open folders stay there for
 **New file** / **New folder**, a file or folder for **Rename / move** and **Delete**. Files open in tabs in VS Code's
 editor (Monaco): syntax highlighting, find / replace, outline (`Ctrl+Shift+O`), `Ctrl/⌘+S` saves — a file that
 changed on disk in the meantime is never overwritten silently, and clean tabs follow changes on disk. Markdown has
-a preview, images are shown, Excel workbooks (`.xlsx`, `.xlsm`) are shown as tables — one tab per sheet, a row
+a preview. **HTML files** (`.html`, `.htm`) open rendered (**Preview**), in the same sandbox as HTML answers: the
+page's own styles and scripts run, but it cannot reach this app, your login, your other files or the network, and
+pictures, stylesheets or scripts it loads from elsewhere are not shown. **Source** shows the HTML in the editor to
+change and save; the preview shows the saved file (after a save it shows your edits). A web link in the page is shown
+above it for you to open; a link to a file in the page's folder (or below) is shown as *File link in the page* —
+click it to open that file in a tab. Links outside the page's folder are ignored. Images are shown, Excel workbooks (`.xlsx`, `.xlsm`) are shown as tables — one tab per sheet, a row
 filter, the first 2000 rows × 200 columns, values only (no formulas or formatting) — and other binary files can be
 downloaded. **Blame:** when the file is in a Git repository, **Blame** in the status bar (or `Ctrl+Alt+B`, or
 right-click → *Git: Blame Current Line*) shows who last changed the cursor's line, when and in which commit — at the
