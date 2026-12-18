@@ -3103,7 +3103,7 @@ Open **Runs & history** and switch between the two runs. Check `outputs.value` i
 
 #### Give each agent a separate job
 
-In **Agent Studio → Teams**, select **Writer and critic** and click **+ New**. Keep the template's review link. On **Design**, click each box and replace **Instructions** with the corresponding text. Keep both agents read-only for this writing task.
+In **Agent Studio → Teams**, select **Writer and critic** and click **+ New**. Keep the template's review link. On **Design**, click each box and replace **Instructions** with the corresponding text. Select **read only** for Writer and verify that Critic has it selected too.
 
 **Writer**
 
@@ -3136,11 +3136,21 @@ Rewrite: “Checkout is 30% faster.” Evidence: the receipt page now uses
 
 #### Inspect the draft before review
 
-When the run says **waiting**, read the Writer step. Expand **What it was given** at the approval prompt to see the context going to the Critic. Check that the original evidence and the draft are present. If essential evidence is missing, stop the run and correct the brief.
+When the run says **waiting**, expand **What it was given** at the approval prompt. This shows the Writer's draft. The Critic receives that draft for review and can miss facts from the original task. Supply the source facts directly in **A note for it (optional)** on each review turn:
 
-![The waiting state before the Critic runs, with the Writer step below the graph](guide/images/claims-review.png)
+```text
+Evidence: the receipt page now uses 20 KB less JavaScript. No checkout timings were measured.
+```
 
-Select **Approve** to let the Critic take its turn. This permission applies to the next agent turn. Publication remains your decision. If the Critic requests a rewrite, inspect the next draft and approve the next review turn when ready.
+![The Writer's draft and the source facts entered in the approval note for Critic](guide/images/claims-review.png)
+
+Select **Approve** to let the Critic take its turn. This permission applies to the next agent turn. Publication remains your decision. Look for **asks for a revision** or **approves** on the Critic step. If the Critic requests a rewrite, inspect the next draft and supply the evidence again before approving another turn.
+
+In this scripted example, the Writer drops the speed claim but still says the change affects all of checkout. The Critic asks for a narrower claim. The Writer changes “Checkout” to “The receipt page” and the Critic approves the revision.
+
+![Four steps from the first draft through a revision request, a corrected draft and approval](guide/images/claims-verdict.png)
+
+**Check the final sentence yourself.** A run can finish when the review rounds run out. If the final Writer step comes after the last Critic verdict, the new wording has not been reviewed. Compare it with the evidence before publishing.
 
 | Candidate copy | Editorial decision |
 | --- | --- |
@@ -3148,7 +3158,7 @@ Select **Approve** to let the Critic take its turn. This permission applies to t
 | “Checkout downloads 20 KB less JavaScript.” | Revise. The evidence covers only the receipt page. |
 | “The receipt page now loads 20 KB less JavaScript.” | Accept if the release evidence confirms that figure. |
 
-**Try a second brief.** Remove the 20 KB figure and say only that the receipt page's JavaScript bundle got smaller. Start another run. If a number reappears, check the Writer and Critic instructions and the supplied evidence before using the copy. For performance claims, [compare actual request timings](#check-a-checkout-latency-budget) before choosing wording.
+**Try a second brief.** Remove the 20 KB figure from both the task and the approval note. Say only that the receipt page's JavaScript bundle got smaller. Start another run. If a number reappears, check the Writer and Critic instructions and the supplied evidence before using the copy. For performance claims, [compare actual request timings](#check-a-checkout-latency-budget) before choosing wording.
 
 ### Coordinate checkout tests before QA sign-off
 

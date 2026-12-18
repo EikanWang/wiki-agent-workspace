@@ -15,7 +15,8 @@ function filterTopics() {
     }
     section.hidden = !found;
   }
-  statusLine.textContent = count ? `${count} ${count === 1 ? 'guide' : 'guides'}` : 'No matches. Try a shorter name.';
+  const noun = count === 1 ? 'guide' : 'guides';
+  statusLine.textContent = count ? `${count} ${query ? 'matching ' : ''}${noun}` : 'No matches. Try a shorter name.';
 }
 input.addEventListener('input', filterTopics);
 window.addEventListener('pageshow', filterTopics);

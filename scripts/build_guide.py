@@ -93,8 +93,9 @@ def build(output):
                 if token.tag == 'h4':
                     token.tag = 'h2'
                     if token.type == 'heading_open':
-                        label = escape(part[number + 1].content)
-                        outline.append(f'<li><a href="#{token.attrGet("id")}">{label}</a></li>')
+                        heading = part[number + 1].content
+                        keywords.append(heading)
+                        outline.append(f'<li><a href="#{token.attrGet("id")}">{escape(heading)}</a></li>')
                 bold = False
                 for child in token.children or []:
                     if child.type == 'link_open':
@@ -107,7 +108,7 @@ def build(output):
                         bold = True
                     elif child.type == 'strong_close':
                         bold = False
-                    elif bold:
+                    elif bold or child.type == 'code_inline':
                         keywords.append(child.content)
             tag = 'h2' if path == parent else 'li'
             labels = escape(' '.join(dict.fromkeys(keywords)))
@@ -127,7 +128,7 @@ def build(output):
     pages['index.html'] = page('User guide', '''<h1>Find a feature</h1>
 <p>Each guide starts with a practical example. Select any screenshot to see it full size.
 Screenshots show a sample workspace.</p>
-<label hidden>Search by feature or control name
+<label hidden>Search by feature, heading or control name
 <input type="search" placeholder="Try Upload, New chat or Diff review"></label>
 <p role="status"></p>
 <div class="topics">

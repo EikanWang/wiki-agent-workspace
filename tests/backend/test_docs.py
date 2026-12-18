@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import tomllib
 
@@ -20,6 +21,29 @@ def test_html_feature_guides_are_current(tmp_path):
         assert page.read_bytes() == (guide / page.name).read_bytes(), "Run scripts/build_guide.py"
         if page.name != "index.html":
             assert "<strong>Example:" in page.read_text("utf-8"), page.name
+
+
+async def test_guide_checkout_timing_project(api):
+    """Import the exact downloadable document, then run the examples in the guide."""
+    from test_studio_routes import Http, init
+
+    await init(api)
+    studio = Http(api)
+    document = json.loads((ROOT / "docs/guide/checkout-timing.json").read_text("utf-8"))
+    imported = await studio.ok("post", "/imports", {
+        "document": document, "name": "Timing exercise", "requestId": studio.key("import"),
+    })
+    project = imported["project"]
+    revision = imported["revisions"][document["root"]["revision"]]
+    for payment, expected in [(142, 242), (177, 277), (150, 250)]:
+        values = {"catalog_ms": 42, "pricing_ms": 58, "payment_ms": payment}
+        inputs = {port: await studio.input(project, port, "Integer", v) for port, v in values.items()}
+        run = await studio.ok("post", "/runs", {
+            "project": project, "revision": revision, "inputs": inputs, "requestId": studio.key("run"),
+        }, wait="true")
+        assert run["status"] == "completed"
+        result = await studio.ok("get", f"/runs/{run['run']}")
+        assert result["outputs"]["outputs"] == {"value": expected}
 
 
 def test_relative_links_in_docs_resolve():
