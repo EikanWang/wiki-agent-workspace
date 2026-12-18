@@ -220,3 +220,37 @@ test("Quick Reply hands a command to the conversation only once the input being 
   await expect(stage.locator('[data-testid="mixed-item"][data-name="half.txt"]').getByTestId("mixed-item-text")).toContainText("still writing");
   expect(errs).toEqual([]);
 });
+
+test("a picture pasted (Ctrl+V) into the conversation's box goes with the text; one removed before sending stays behind", async ({ page }) => {
+  const { errs, stage, open, prompts } = await session(page, "monpic");
+  await open();
+  const tag = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  const text = `what is in this picture? ${tag}`;
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
+  const input = stage.getByTestId("mon-input");
+  await input.fill(text);
+  await paste(input, [file(`one-${tag}.png`, "image/png", png)]);
+  await paste(input, [file(`two-${tag}.png`, "image/png", png)]);
+  await expect(stage.getByTestId("mixed-item")).toHaveCount(2);
+  await expect(input).toHaveValue(text);
+  await stage.getByTestId("mixed-item-remove").last().click();
+  await expectOrder(stage, [`one-${tag}.png`]);
+  const filesLog = path.join(agentState(), "opencode_last_files");
+  const logged = () => fs.existsSync(filesLog) ? fs.readFileSync(filesLog, "utf-8").split("\n").filter(Boolean) : [];
+  const mark = logged().length; // (the fake's file log is shared with other tests: only read, never reset)
+  await stage.getByTestId("mon-send").click();
+  await expect(stage.getByTestId("mon-transcript")).toContainText(`echo: ${text}`, { timeout: 20000 });
+  await expect(stage.getByTestId("mixed-item")).toHaveCount(0);
+  // this session's turn names exactly one picture, the one kept; exactly that file went with the turn
+  const turn = prompts().filter((p) => p.startsWith(text));
+  expect(turn).toHaveLength(1);
+  expect(turn[0]).not.toContain(`two-${tag}`);
+  const sentFiles = [...turn[0].matchAll(/as the file (\S+)\./g)].map((m) => m[1]);
+  expect(sentFiles).toHaveLength(1);
+  expect(path.basename(sentFiles[0])).toBe(`01-one-${tag}.png`);
+  const fresh = logged().slice(mark);
+  expect(fresh.filter((f) => path.dirname(f) === path.dirname(sentFiles[0]))).toEqual(sentFiles);
+  expect(fs.readFileSync(sentFiles[0]).subarray(0, 4).toString("latin1")).toBe("\x89PNG");
+  expect(fs.readFileSync(sentFiles[0]).equals(png)).toBe(true);
+  expect(errs).toEqual([]);
+});

@@ -6117,40 +6117,6 @@ test("Agents: find sessions in folders, add one by id, alarms, a session on stag
   await expect(page.getByTestId("mon-transcript")).not.toContainText("echo: /model");
   await page.getByTestId("mon-ctl-reset").click();
   await expect(page.getByTestId("mon-controls")).toHaveCount(0);
-  // a picture pasted (Ctrl+V) into the box goes with the text
-  const pastePng = (name: string) => page.getByTestId("mon-input").evaluate((el, n) => {
-    const b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
-    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-    const dt = new DataTransfer();
-    dt.items.add(new File([bytes], n, { type: "image/png" }));
-    el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
-  }, name);
-  // (this send's own turn, by its session and unique text; the fake's file log is shared: only read, never reset)
-  const picTag = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-  const picText = `what is in this picture? ${picTag}`;
-  await page.getByTestId("mon-input").fill(picText);
-  await pastePng(`one-${picTag}.png`);
-  await expect(page.getByTestId("mixed-item")).toHaveCount(1);
-  await pastePng(`two-${picTag}.png`);
-  await expect(page.getByTestId("mixed-item")).toHaveCount(2);
-  await expect(page.getByTestId("mon-input")).toHaveValue(picText);
-  await page.getByTestId("mixed-item-remove").last().click();
-  await expect(page.getByTestId("mixed-item")).toHaveCount(1);
-  await page.getByTestId("mon-send").click();
-  await expect(page.getByTestId("mon-transcript")).toContainText(`echo: ${picText}`, { timeout: 20000 });
-  await expect(page.getByTestId("mixed-item")).toHaveCount(0);
-  const picTurns = fs.readFileSync(path.join(agentState, "opencode_turns.jsonl"), "utf-8").trim().split("\n")
-    .map((l) => JSON.parse(l) as { prompt: string; session: string | null })
-    .filter((t) => t.session === native && t.prompt.includes(picText));
-  expect(picTurns).toHaveLength(1);
-  expect(picTurns[0].prompt).not.toContain(`two-${picTag}`);
-  const sentFiles = [...picTurns[0].prompt.matchAll(/attached to this message as the file (\S+)\.$/gm)].map((m) => m[1]);
-  expect(sentFiles).toHaveLength(1);
-  expect(path.basename(sentFiles[0])).toBe(`01-one-${picTag}.png`);
-  const attached = fs.readFileSync(path.join(agentState, "opencode_last_files"), "utf-8").split("\n");
-  expect(attached.filter((f) => f === sentFiles[0])).toHaveLength(1);
-  expect(attached.filter((f) => f.includes(picTag))).toEqual(sentFiles);
-  expect(fs.readFileSync(sentFiles[0]).subarray(0, 4).toString("latin1")).toBe("\x89PNG");
   // the session view folded (the list takes the width) stays folded after a reload
   await page.getByTestId("mon-list-splitter").hover();
   await page.getByTestId("mon-list-splitter-fold-other").click();
@@ -6928,17 +6894,28 @@ test("pictures: pasted into a discussion reply or a new chat, they go to the age
     dt.items.add(new File([bytes], n, { type: "image/png" }));
     el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
   }, name);
-  // the PNG files one send gave the agent: its own turn (named by its pictures' unique names, in order) and the files
-  // passed for them (the fake's file log is shared with other tests: only read, never reset)
-  const sentPngs = (...names: string[]) => {
+  // the fake's file log is shared with other tests: only read (from a mark taken before a send), never reset
+  const filesLog = path.join(agentState, "opencode_last_files");
+  const logged = () => fs.existsSync(filesLog) ? fs.readFileSync(filesLog, "utf-8").split("\n").filter(Boolean) : [];
+  // the files one send gave the agent, exactly and in order: its own turn (found by its pictures' unique names) lists
+  // them; each was passed once since `mark`, and nothing else of the discussion's stored files went with it
+  const sentPngs = (mark: number, ...names: string[]) => {
     const turns = fs.readFileSync(path.join(agentState, "opencode_turns.jsonl"), "utf-8").trim().split("\n")
       .map((l) => (JSON.parse(l) as { prompt: string }).prompt).filter((p) => p.includes(`Input 1: ${names[0]} (`));
     expect(turns).toHaveLength(1);
     const listed = [...turns[0].matchAll(/^Input \d+: (.+) \(image\/png\): the image attached to this turn as the file (\S+)\.$/gm)];
     expect(listed.map((m) => m[1])).toEqual(names);
-    const attached = fs.readFileSync(path.join(agentState, "opencode_last_files"), "utf-8").split("\n");
-    return listed.flatMap((m) => attached.filter((f) => path.basename(f) === m[2]))
-      .filter((f) => fs.readFileSync(f).subarray(0, 4).toString("latin1") === "\x89PNG");
+    const fresh = logged().slice(mark);
+    const paths = listed.map((m) => {
+      const hits = fresh.filter((f) => path.basename(f) === m[2]);
+      expect(hits).toHaveLength(1);
+      return hits[0];
+    });
+    const dir = path.dirname(paths[0]);
+    expect(paths.map(path.dirname)).toEqual(paths.map(() => dir));
+    expect(fresh.filter((f) => path.dirname(f) === dir)).toEqual(paths);
+    for (const p of paths) expect(fs.readFileSync(p).subarray(0, 4).toString("latin1")).toBe("\x89PNG");
+    return paths;
   };
   await login(page);
   // (the sidebar's view and fold are kept by the server: a test running alongside may have left them changed; the
@@ -6964,6 +6941,7 @@ test("pictures: pasted into a discussion reply or a new chat, they go to the age
   await expect(panel.getByTestId("mixed-item")).toHaveCount(2);
   await expect(panel.getByTestId("reply-input")).toHaveValue(reply);
   const before = await panel.locator('[data-testid="message-agent"][data-status="completed"]').count();
+  const replyMark = logged().length;
   await panel.getByTestId("reply-send").click();
   await expect(panel.getByTestId("mixed-item")).toHaveCount(0);
   await expect(panel.locator('[data-testid="message-agent"][data-status="completed"]')).toHaveCount(before + 1, { timeout: 20000 });
@@ -6971,7 +6949,7 @@ test("pictures: pasted into a discussion reply or a new chat, they go to the age
   await expect(asked).toContainText(reply);
   await expect(asked.getByTestId("msg-image")).toHaveCount(2);
   await expect.poll(() => asked.getByTestId("msg-image").first().evaluate((i: HTMLImageElement) => i.naturalWidth)).toBe(1);
-  expect(sentPngs(png("one"), png("two"))).toHaveLength(2);
+  expect(sentPngs(replyMark, png("one"), png("two"))).toHaveLength(2);
   // a click shows the picture in a dialog on the page (no new tab); → goes to the next one, Esc closes
   const tabs = page.context().pages().length;
   await asked.getByTestId("msg-image").first().click();
@@ -6992,6 +6970,7 @@ test("pictures: pasted into a discussion reply or a new chat, they go to the age
   await page.getByTestId("tree-chats-root").click();
   await paste("chat-first", png("only"));
   await expect(page.getByTestId("mixed-item")).toHaveCount(1);
+  const firstMark = logged().length;
   await page.getByTestId("chat-first").press("Enter");
   const chat = page.getByTestId("chat-view");
   await expect(chat.locator('[data-testid="message-agent"][data-status="completed"]')).toHaveCount(1, { timeout: 20000 });
@@ -7000,15 +6979,15 @@ test("pictures: pasted into a discussion reply or a new chat, they go to the age
   await expect(chat.locator('[data-testid="message-user"]').getByTestId("msg-input-name")).toHaveText([png("only")]);
   await expect(chat.locator('[data-testid="message-user"]')).not.toContainText("Please look");
   await expect(chat.locator('[data-testid="message-user"]').getByTestId("msg-image")).toHaveCount(1);
-  expect(sentPngs(png("only"))).toHaveLength(1);
+  expect(sentPngs(firstMark, png("only"))).toHaveLength(1);
   // and in the chat's composer
   await paste("chat-input", png("more"));
   await page.getByTestId("chat-input").fill(`And this one? ${tag}`);
+  const moreMark = logged().length;
   await page.getByTestId("chat-send").click();
   await expect(chat.locator('[data-testid="message-agent"][data-status="completed"]')).toHaveCount(2, { timeout: 20000 });
   await expect(chat.locator('[data-testid="message-user"]').last().getByTestId("msg-image")).toHaveCount(1);
-  expect(sentPngs(png("more"))).toHaveLength(1);
-  expect(sentPngs(png("only"))).toHaveLength(1); // (an earlier message's picture is not attached again)
+  expect(sentPngs(moreMark, png("more"))).toHaveLength(1); // (the earlier message's picture is not attached again)
   await page.getByTestId("chat-archive").click();
   await page.getByTestId("confirm-ok").click();
   expect(errs).toEqual([]);
