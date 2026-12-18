@@ -25,13 +25,16 @@ export function nextStep(item: Item, repo?: Repo) {
   if (!item.actions.length) return "Another operation is in progress. Wait for it to finish.";
   if (item.status === "merged") return;
   const queue = can(item, "queue"), abandon = can(item, "abandon");
-  const refresh = "Choose Refresh to check the current state.";
-  if (item.candidates.length && abandon) return "Inspect every candidate before choosing Abandon" + (code === "candidate_confirmation" ? " again." : ".") + " To identify your PR instead, restore the marker only on your own PR and choose Refresh.";
+  const refresh = can(item, "refresh") ? "Choose Refresh to check the current state." : undefined;
+  if (item.candidates.length && abandon) return "Inspect every candidate before choosing Abandon" + (code === "candidate_confirmation" ? " again." : ".") + " Only an owner can start detachment. A changed set found by Refresh requires two new Abandon requests. To identify your PR instead, restore the marker only on your own PR and choose Refresh.";
+  if (item.observation_data.absent && item.observation_data.remote_head === null && queue && releases(item))
+    return "No PR or branch found. Choose Release to restore verified status" + (can(item, "revise") ? " or Request revision to change the work" : "") + ".";
   if (code === "observation_stale" || code === "observation_changed") {
     const step = queue && item.held_from === "merged" ? "Choose Release to accept the verified merge."
-      : abandon ? "Choose Abandon to confirm detachment." : "Choose Refresh to check again.";
+      : abandon ? "Choose Abandon to confirm detachment." : refresh ? "Choose Refresh to check again." : "Review the current item before continuing.";
     return `Inspect the current observation on GitHub. ${step}`;
   }
+  if (code === "identity_unconfirmed") return "Inspect the PR and its marker on GitHub, then choose Refresh." + (abandon ? " Choose Abandon to start detachment." : "");
   if (item.publication_pending) {
     if (code === "absence_unconfirmed") return "Choose Refresh to check GitHub again.";
     if (code === "branch_only" && abandon) return "Inspect the branch on GitHub. Choose Refresh or confirm the same observation with Abandon.";
@@ -47,7 +50,6 @@ export function nextStep(item: Item, repo?: Repo) {
     if (repo?.paused) return "Refresh can find an existing mission while paused. Resume in Automation to retry the same launch, or choose Release launch if there is none.";
     return "The slot and conflict keys remain reserved. Inspect Studio, then choose Refresh to recover the same attempt. If recovery fails and there is no mission, choose Release launch.";
   }
-  if (code === "identity_unconfirmed") return "Inspect the PR and its marker on GitHub, then choose Refresh." + (abandon ? " Choose Abandon to start detachment." : "");
   if (item.intent && !item.pr_number) return "Wait for the GitHub operation to finish, then refresh the workspace.";
   if (item.intent) return `GitHub: ${ACTION_LABEL[item.intent]} in progress or interrupted. Once the action stops, choose Refresh on this item to reconcile with GitHub before making changes.`;
   if (item.merge_queued) return "Merge pending. Refresh to check whether GitHub has merged the PR.";
@@ -62,12 +64,11 @@ export function nextStep(item: Item, repo?: Repo) {
   if (baseMismatch(item, repo)) return `This PR targets ${item.pr_base || "an unknown base"}. Restore the base to ${repo?.base} on GitHub, then choose Refresh.`;
   if ((issueBlocked(item) || code === "issue_unavailable") && !releases(item)) return "Check the issue location and access on GitHub. Reopen or unlock it if needed, then choose Sync issues in Repositories.";
   if (code === "head_changed" || (item.status === "held" && item.held_from !== "verified" && stale(item))) return "Restore the published head on GitHub and choose Refresh, or close the PR and choose Refresh to abandon it.";
-  if (code === "revision_read_failed") return "Restore the PR and access on GitHub, then choose Refresh.";
+  if (code === "revision_read_failed") return (item.revision_instructions ? "Your revision instructions are saved. " : "") + "Restore the PR and access on GitHub, then choose Refresh.";
   if (code === "finished_read_failed") return "Inspect the PR and choose Refresh.";
-  if (["pr_read_failed", "github_error", "ready_failed", "merge_failed"].includes(code)) return "Resolve the GitHub problem, then choose Refresh.";
+  if (["pr_read_failed", "github_error", "ready_failed", "merge_failed"].includes(code)) return refresh ? "Resolve the GitHub problem, then choose Refresh." : "Check GitHub access and the repository settings.";
   if (queue && releases(item)) {
     if (code === "publication_refused") return "Correct the publication problem, then choose Release to restore verified status.";
-    if (code === "publication_absent" && abandon) return "Choose Release to restore verified status, or Abandon to recheck GitHub and discard the work.";
     if (code === "feedback_changed" || code === "automatic_merge_failed") return "Inspect the PR and choose Refresh before Release.";
     if (code === "pr_restored" || code === "pr_reopened") return "Choose Release to resume work.";
     if (item.held_from === "verified") return item.pr_number ? "Inspect the branch and PR on GitHub. Choose Refresh to check again or Release to restore verified status." : "Check GitHub, then Release to restore verified status.";

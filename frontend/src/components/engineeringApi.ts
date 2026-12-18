@@ -14,12 +14,14 @@ export interface Repo {
   mode: Mode; paused: boolean; concurrency: number; max_attempts: number; labels: string[]; auto_sync: boolean; error: string;
 }
 export interface Candidate { pr_number: number; pr_url: string; pr_state: string; head_sha: string; pr_base: string; marked?: boolean }
+export type Observation = Partial<Candidate> & { candidates?: Candidate[]; absent?: boolean; remote_head?: string | null; payload?: string };
 export interface Item {
+  observation_data: Observation; revision_instructions: string;
   actions: Action[]; observation: string; candidates: Candidate[]; marker: string;
   attempts_left: number; feedback_oversized: number;
   reason_code: string; issue_closed: boolean; feedback_omitted: number;
   launching: boolean; publication_pending: boolean;
-  abandoned_prs: (Candidate & { attempt: number; detail: string })[];
+  abandoned_prs: (Candidate & Observation & { attempt: number; detail: string })[];
   merge_queued?: boolean; pr_base?: string; run_key?: string;
   source: "github" | "manual"; held_from: Status | ""; intent: "publish" | "ready" | "merge" | "";
   published_sha: string; created_at: string; updated_at: string;
@@ -31,7 +33,7 @@ export interface Item {
   pr_url: string; pr_state: string; ci: string; feedback: string; head_sha: string; approved: boolean;
 }
 export interface Team { project_id: string; team_id: string; name: string; description: string; rehearsal?: boolean; provider?: string; project_name?: string }
-export interface State { repos: Repo[]; items: Item[]; teams: Team[]; errors?: string[] }
+export interface State { recovery_failed: boolean; repos: Repo[]; items: Item[]; teams: Team[]; errors?: string[] }
 export type RepoSettings = Partial<Omit<Repo, "id" | "slug" | "error" | "synced_at">>;
 export interface Usage { tokens: number | null; tokens_complete: boolean; cost_usd: number | null; complete: boolean; reasons: string[] }
 export interface Projects { projects: { project_id: string; name: string }[]; live_enabled: boolean; providers: string[] }

@@ -28,10 +28,12 @@ const SECTIONS = [
   { id: "analytics", label: "Analytics" },
 ] as const;
 type Section = (typeof SECTIONS)[number]["id"];
+const recoveryWarning = "Engineering recovery failed. Scheduling and changes are disabled until restart.";
 
 const errText = (e: unknown) => (e instanceof ApiError ? e.message || e.code : e instanceof Error ? e.message : String(e));
 
 function sameItems(items: Item[], snapshot: State | null) {
+  if (snapshot?.recovery_failed) return false;
   const current = new Map(snapshot?.items.map(i => [i.id, i]));
   return items.every(i => JSON.stringify(i) === JSON.stringify(current.get(i.id)));
 }
@@ -79,7 +81,7 @@ function useEngineering(shown: boolean) {
     try {
       const s = await load();
       if (n !== seq.current) return;
-      const snapshot = { repos: s.repos ?? [], items: s.items ?? [], teams: s.teams ?? [], errors: s.errors ?? [] };
+      const snapshot = { recovery_failed: s.recovery_failed, repos: s.repos ?? [], items: s.items ?? [], teams: s.teams ?? [], errors: s.errors ?? [] };
       install(snapshot);
       awaiting.current.clear();
       setUncertain(new Set());
@@ -92,7 +94,7 @@ function useEngineering(shown: boolean) {
       if (n === seq.current) setLoading(false);
     }
   }, [install]);
-  const busyWork = !!state?.items.some((i) => !i.actions.length || active(i.status) || i.intent || i.publication_pending);
+  const busyWork = !state?.recovery_failed && !!state?.items.some((i) => !i.actions.length || active(i.status) || i.intent || i.publication_pending);
   useEffect(() => {
     if (!shown) return;
     void reload();
@@ -132,22 +134,23 @@ export default function EngineeringView({ shown, onOpenStudio }: { shown: boolea
   const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(new Set());
   const busyRef = useRef(new Set<string>());
   const acquire = useCallback((keys: string[]) => {
-    if (keys.some(k => busyRef.current.has(k) || (k.startsWith("item:") && awaiting.current.has(k.slice(5))))) return false;
+    if (latest.current?.recovery_failed || keys.some(k => busyRef.current.has(k) || (k.startsWith("item:") && awaiting.current.has(k.slice(5))))) return false;
     keys.forEach(k => busyRef.current.add(k));
     setBusyKeys(new Set(busyRef.current));
     return true;
-  }, [awaiting]);
+  }, [awaiting, latest]);
   const release = useCallback((keys: string[]) => {
     keys.forEach(k => busyRef.current.delete(k));
     setBusyKeys(new Set(busyRef.current));
   }, []);
   const write = useCallback(async (id: string, fn: () => Promise<Item>) => {
     try {
+      if (latest.current?.recovery_failed) throw new Error(recoveryWarning);
       const item = await fn();
       settle([id], item);
       return item;
     } catch (e) { settle([id]); throw e; }
-  }, [settle]);
+  }, [latest, settle]);
   const withItems = useCallback<Ctx["withItems"]>(async (ids, work) => {
     const keys = ids.map(id => `item:${id}`);
     if (!acquire(keys)) return false;
@@ -230,7 +233,7 @@ export default function EngineeringView({ shown, onOpenStudio }: { shown: boolea
     repos: filter ? state.repos.filter((r) => r.id === filter) : state.repos,
     items: filter ? state.items.filter((i) => i.repo_id === filter) : state.items,
     repoOf: (id: string) => state.repos.find((r) => r.id === id),
-    busy: (k: string) => busyKeys.has(k) || (k.startsWith("item:") && uncertain.has(k.slice(5))),
+    busy: (k: string) => state.recovery_failed || busyKeys.has(k) || (k.startsWith("item:") && uncertain.has(k.slice(5))),
     run, bulk, reload, confirmItems, withItems, go: setSection, onOpenStudio,
   }, [state, filter, busyKeys, uncertain, run, bulk, reload, confirmItems, withItems, setSection, onOpenStudio]);
 
@@ -281,6 +284,9 @@ export default function EngineeringView({ shown, onOpenStudio }: { shown: boolea
             <button className="btn small" onClick={() => void reload()}>Retry</button>
           </div>
         )}
+        {state?.recovery_failed && <div className="eng-notice warn" role="alert" data-testid="eng-recovery-failed">
+          {recoveryWarning}
+        </div>}
         {state?.errors?.map((e, k) => <div key={k} className="eng-notice warn" role="status" data-testid="eng-server-error">{e}</div>)}
         {!ctx ? (!error && <p className="muted" role="status">Loading…</p>) : (
           <>
@@ -352,7 +358,7 @@ function confirmFor(action: Action, item: Item, repo: Repo | undefined, teams: T
     case "abandon": {
       if (item.candidates.length || (disputedIdentity(item) && item.pr_number)) return {
         title: `Detach candidate PRs from ${itemRef(item)}?`, confirmLabel: "Abandon", danger: true,
-        message: [item.detail, ...item.candidates.map(pr => `#${pr.pr_number} ${pr.pr_state}, head ${pr.head_sha}, base ${pr.pr_base}${ownership(pr)}`),
+        message: [item.detail,
           "Inspect every candidate. Engineering rechecks GitHub and detaches only an unchanged, previously observed set. This clears the operation and releases conflict keys without changing GitHub. Dependent items stay blocked. The item stays held and attempts stay counted."].join("\n"),
       };
       const disputed = item.pr_state === "merged";
@@ -364,7 +370,7 @@ function confirmFor(action: Action, item: Item, repo: Repo | undefined, teams: T
       return {
         title: item.publication_pending ? `Abandon unresolved publication of ${itemRef(item)}?` : !item.pr_number ? `Abandon unpublished work on ${itemRef(item)}?` : disputed ? `Abandon disputed merge of PR #${item.pr_number}?` : `Abandon PR #${item.pr_number}?`,
         confirmLabel: "Abandon", danger: true,
-        message: (item.pr_number ? `Last observation: ${item.pr_state}, head ${item.head_sha || "unknown"}, base ${item.pr_base || "unknown"}. ` : item.observation ? `${item.detail}\n\n` : "")
+        message: (item.pr_number && !item.observation_data.pr_number ? `Last observation: ${item.pr_state}, head ${item.head_sha || "unknown"}, base ${item.pr_base || "unknown"}. ` : item.observation ? `${item.detail}\n\n` : "")
           + explanation + (item.pr_number || item.publication_pending ? " A new or changed observation keeps the work on hold. Inspect the result before choosing Abandon again to confirm. Without enough evidence, nothing is abandoned." : "")
           + " Attempt history and the attempt count are kept. Abandoned items stay held. "
           + (limit || (item.issue_closed ? "Reopen the issue on GitHub and sync before starting over." : "The next Queue starts over with a new branch and, after verification and publication, a new PR.")),
@@ -378,6 +384,10 @@ function confirmFor(action: Action, item: Item, repo: Repo | undefined, teams: T
           + (limit || (item.issue_closed ? "Reopen the issue on GitHub and sync before starting over." : "Retry starts the next attempt.")),
       };
     case "refresh":
+      if (missingLaunch(item) && !item.attempt) return {
+        title: "Check launch reservation?", confirmLabel: "Refresh", danger: false,
+        message: "Refresh records that the attempt is unknown. Repair the reservation before checking Studio.",
+      };
       return missingLaunch(item) ? {
         title: `Recover attempt ${item.attempt} of ${itemRef(item)}?`, confirmLabel: "Refresh", danger: false,
         message: "This looks for the mission in Studio. If possible, it retries the same launch with its original inputs and may start the team. It does not use another attempt.",
@@ -414,13 +424,29 @@ function confirmFor(action: Action, item: Item, repo: Repo | undefined, teams: T
   }
 }
 
+function branchEvidence(head: string | null | undefined) {
+  return head === undefined ? "branch not checked" : head === null ? "branch absent" : `branch head ${shortSha(head)}`;
+}
+
+function observationEvidence(item: Item) {
+  const data = item.observation_data;
+  if (!Object.keys(data).length) return "";
+  const prs = data.candidates ?? (data.pr_number ? [data] : []);
+  return ["", `GitHub observation for ${itemRef(item)}:`,
+    ...prs.map(pr => `#${pr.pr_number} ${pr.pr_state}, head ${pr.head_sha}, base ${pr.pr_base}${ownership(pr)} ${pr.pr_url}`),
+    ...(data.absent ? ["No PR found."] : []),
+    branchEvidence(data.remote_head) + (data.remote_head ? ` (${data.remote_head})` : ""),
+    ...(data.payload ? [`Payload digest: ${data.payload}`] : []),
+  ].join("\n");
+}
+
 function mergeConfirmation(item: Item) {
   return (item.reason_code === "merge_description_changed" ? "The title or body was changed on GitHub. The merged commit is the verified one. " : `${item.detail} `)
-    + `Last observation: ${item.pr_state}, head ${item.head_sha || "unknown"}, base ${item.pr_base || "unknown"}. `
+    + (item.observation_data.pr_number ? "" : `Last observation: ${item.pr_state}, head ${item.head_sha || "unknown"}, base ${item.pr_base || "unknown"}. `)
     + `Engineering rechecks PR #${item.pr_number} on GitHub and accepts the verified merge only if the observation is unchanged. Dependent items may start. No new attempt is used.`;
 }
 
-function ownership(pr: Candidate) {
+function ownership(pr: Partial<Candidate>) {
   return pr.marked == null ? "" : pr.marked ? " · marker and branch match" : " · ownership unconfirmed";
 }
 
@@ -431,15 +457,17 @@ function ItemActions({ ctx, item, actions }: { ctx: Ctx; item: Item; actions: Ac
   const invalid = item.publication_pending && !!number && (!/^\d+$/.test(number) || !Number.isSafeInteger(+number) || +number < 1);
   const shown = actions.filter((a) => can(item, a));
   const label = (a: Action) => actionLabel(item, a);
-  if (!shown.length) return null;
+  const data = item.observation_data;
+  if (!shown.length && !Object.keys(data).length) return null;
   const run = async (a: Action) => {
     const { observation } = item;
     const c = confirmFor(a, item, ctx.repoOf(item.repo_id), ctx.state.teams);
+    if (c && (a === "queue" || a === "abandon")) c.message += observationEvidence(item);
     if (c && !(await ctx.confirmItems([item], c))) return;
     const selection = a === "refresh" && item.publication_pending && number ? { pr_number: +number }
       : (a === "queue" || a === "abandon") && observation ? { observation } : {};
     await ctx.run(`item:${item.id}`, () => act(item.id, a, selection), (result): string | Notice => {
-      if (["observation_changed", "observation_stale"].includes(result.reason_code)) return { tone: "warn", text: `${itemRef(item)} · Nothing changed yet. Held: ${result.detail}` };
+      if (["observation_changed", "observation_stale"].includes(result.reason_code)) return { tone: "warn", text: `${itemRef(item)} · Nothing changed yet. ${STATUS_LABEL[result.status]}: ${result.detail}` };
       if (a === "abandon") {
         if (result.reason_code === "abandoned" && !unlanded(result)) return `Abandoned work on ${itemRef(item)}.`;
         return { tone: "warn", text: `Nothing was abandoned. ${result.pr_number ? `Kept PR #${result.pr_number}. ` : ""}${result.detail}`
@@ -453,6 +481,10 @@ function ItemActions({ ctx, item, actions }: { ctx: Ctx; item: Item; actions: Ac
   };
   return (
     <div className="eng-actions">
+      {!!Object.keys(data).length && <div className="small">
+        {data.absent && "No PR found. "}<span title={data.remote_head ?? undefined}>{branchEvidence(data.remote_head)}</span>
+        {data.payload && <div>Payload digest: {data.payload}</div>}
+      </div>}
       {candidates.map(pr => <div className="small" key={pr.pr_number}>
         {githubUrl(pr.pr_url) ? <a href={pr.pr_url} target="_blank" rel="noreferrer">#{pr.pr_number}</a> : `#${pr.pr_number}`} · {pr.pr_state} · head {pr.head_sha} · base {pr.pr_base}{ownership(pr)}
         {item.publication_pending && shown.includes("refresh") && <button className="btn small" disabled={ctx.busy(`item:${item.id}`)} onClick={() => setNumber(String(pr.pr_number))}>Use #{pr.pr_number} for Refresh</button>}
@@ -509,7 +541,7 @@ function attentionOf(repos: Repo[], items: Item[], teams: Team[]): Attention[] {
     const launch = missingLaunch(i) && !i.launching && (!i.run_key || !!i.reason_code);
     if (launch || i.publication_pending || (i.status === "held" && (i.reason_code !== "owner_hold" || i.issue_closed))) {
       const section = launch ? "missions" : i.pr_number || i.publication_pending ? "prs" : "backlog";
-      out.push({ key: `recover:${i.id}`, text: `${slug} ${itemRef(i)}: ${i.detail ? i.detail + " · " : ""}${nextStep(i, repo)}`, tone: "wait", section });
+      out.push({ key: `recover:${i.id}`, text: `${slug} ${itemRef(i)}: ${i.detail ? i.detail + " · " : ""}${nextStep(i, repo) ?? ""}`, tone: "wait", section });
     } else if (i.status === "failed") out.push({ key: `f:${i.id}`, text: `${slug} ${itemRef(i)} failed${i.detail ? `: ${i.detail}` : ""}`, tone: "bad", section: "missions", item: i });
     else if (can(i, "publish")) out.push({ key: `p:${i.id}`, text: `${slug} ${itemRef(i)} is verified and waits to be published.`, tone: "wait", section: "prs", item: i });
     else if (i.status === "review" && ciTone(i.ci) === "bad") out.push({ key: `c:${i.id}`, text: `${slug} PR #${i.pr_number}: checks fail.`, tone: "bad", section: "prs", item: i });
@@ -524,7 +556,7 @@ function Overview({ ctx }: { ctx: Ctx }) {
     return (
       <Empty title="No repository connected yet">
         Connect a GitHub repository to a local checkout to import its issues. Connecting never starts an agent.
-        <div><button className="btn primary" onClick={() => ctx.go("repos")} data-testid="eng-overview-connect">Connect a repository</button></div>
+        <div><button className="btn primary" onClick={() => ctx.go("repos")} disabled={ctx.state.recovery_failed} data-testid="eng-overview-connect">Connect a repository</button></div>
       </Empty>
     );
   }
@@ -591,7 +623,7 @@ function Repositories({ ctx }: { ctx: Ctx }) {
   return (
     <>
       <Part title="Repositories" test="eng-repos"
-        actions={!adding && <button className="btn small primary" onClick={() => setAdding(true)} data-testid="eng-connect-open">Connect repository</button>}>
+        actions={!adding && <button className="btn small primary" onClick={() => setAdding(true)} disabled={ctx.state.recovery_failed} data-testid="eng-connect-open">Connect repository</button>}>
         {adding && <ConnectForm ctx={ctx} onDone={() => setAdding(false)} cancellable={ctx.state.repos.length > 0} />}
         {ctx.repos.length ? <div className="eng-stack">{ctx.repos.map((r) => <RepoCard key={r.id} ctx={ctx} repo={r} />)}</div>
           : !adding && <Empty title="No repository connected" />}
@@ -639,7 +671,7 @@ function ConnectForm({ ctx, onDone, cancellable }: { ctx: Ctx; onDone: () => voi
         {field("base", "Base branch", base, setBase, "Pull requests target this branch")}
       </div>
       <div className="eng-actions">
-        <button className="btn primary" type="submit" disabled={ctx.busy("connect")} data-testid="eng-connect-submit">{ctx.busy("connect") ? "Connecting…" : "Connect"}</button>
+        <button className="btn primary" type="submit" disabled={ctx.busy("connect")} data-testid="eng-connect-submit">{!ctx.state.recovery_failed && ctx.busy("connect") ? "Connecting…" : "Connect"}</button>
         {cancellable && <button className="btn" type="button" onClick={onDone}>Cancel</button>}
       </div>
     </form>
@@ -670,9 +702,9 @@ function RepoCard({ ctx, repo }: { ctx: Ctx; repo: Repo }) {
         </div>
         <div className="eng-actions">
           <button className="btn small" disabled={busy} onClick={() => void ctx.run(`repo:${repo.id}`, () => syncRepo(repo.id), `Synced ${repo.slug}.`)} data-testid={`eng-sync-${repo.id}`}>
-            {busy ? "Working…" : "Sync issues"}</button>
-          <button className="btn small" aria-expanded={editing} onClick={() => setEditing(!editing)} data-testid={`eng-repo-edit-${repo.id}`}>Settings</button>
-          <button className="btn small" aria-expanded={replacing} onClick={() => setReplacing(!replacing)} data-testid={`eng-replace-${repo.id}`}>Replace checkout</button>
+            {!ctx.state.recovery_failed && busy ? "Working…" : "Sync issues"}</button>
+          <button className="btn small" aria-expanded={editing} disabled={ctx.state.recovery_failed} onClick={() => setEditing(!editing)} data-testid={`eng-repo-edit-${repo.id}`}>Settings</button>
+          <button className="btn small" aria-expanded={replacing} disabled={ctx.state.recovery_failed} onClick={() => setReplacing(!replacing)} data-testid={`eng-replace-${repo.id}`}>Replace checkout</button>
           <button className="btn small danger" disabled={busy || inProgress} title={inProgress ? "Wait for runs and GitHub actions to finish" : undefined} onClick={() => void remove()}>Remove repository</button>
         </div>
       </div>
@@ -798,6 +830,7 @@ function Backlog({ ctx }: { ctx: Ctx }) {
         + rehearsals.map((r) => ` ${r.slug}: ${rehearsalWarning}`).join("")
         + queueable.filter((i) => i.held_from === "merged").map((i) => ` ${mergeConfirmation(i)}`).join("")
         + (queueable.some((i) => releases(i) && i.held_from !== "merged") ? " Held verified or review items return to their previous status and automation may resume. Check GitHub first." : "")
+        + queueable.map(observationEvidence).join("")
         + (blocked ? ` ${blocked} wait for prerequisites or a shared conflict key.` : "")
         + (noTeam.length ? ` ${noTeam.join(", ")} has no team yet.` : "")
         + (picked.length > queueable.length ? ` Skipped: ${picked.filter(i => !queueable.includes(i)).map(itemRef).join(", ")}.` : ""),
@@ -818,7 +851,7 @@ function Backlog({ ctx }: { ctx: Ctx }) {
   return (
     <>
       <Part title="Backlog" test="eng-backlog"
-        actions={<button className="btn small primary" aria-expanded={creating} onClick={() => setCreating(!creating)} disabled={!ctx.state.repos.length} data-testid="eng-task-open">New task</button>}>
+        actions={<button className="btn small primary" aria-expanded={creating} onClick={() => setCreating(!creating)} disabled={ctx.state.recovery_failed || !ctx.state.repos.length} data-testid="eng-task-open">New task</button>}>
         {creating && <NewTask ctx={ctx} onDone={() => setCreating(false)} />}
         <div className="eng-filters" role="search" aria-label="Filter the backlog">
           <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search title, text or #number" aria-label="Search the backlog" data-testid="eng-filter-q" />
@@ -848,7 +881,7 @@ function Backlog({ ctx }: { ctx: Ctx }) {
         {picked.length > 0 && (
           <div className="eng-bulk" role="toolbar" aria-label="Selected items" data-testid="eng-bulk">
             <strong>{picked.length} selected</strong>
-            {!!pending.length && <span className="small warn">Waiting for: {pending.map(itemRef).join(", ")}</span>}
+            {!ctx.state.recovery_failed && !!pending.length && <span className="small warn">Waiting for: {pending.map(itemRef).join(", ")}</span>}
             {readOnly && <span className="small warn">Protected from edits: {protectedItems.map(itemRef).join(", ")}</span>}
             {queueable.length < picked.length && <span className="small muted">Cannot queue: {picked.filter(i => !queueable.includes(i)).map(itemRef).join(", ")}</span>}
             {holdable.length < picked.length && <span className="small muted">Cannot hold: {picked.filter(i => !holdable.includes(i)).map(itemRef).join(", ")}</span>}
@@ -866,7 +899,7 @@ function Backlog({ ctx }: { ctx: Ctx }) {
         )}
         {!picked.length && shown.length > 0 && <p className="small muted">Select up to 40 items from one repository for AI triage.</p>}
         {picked.length > 0 && (triageProblem ? <p className="small muted">{triageProblem}</p> :
-          <EngineeringTriage key={JSON.stringify([[...selected], needle, status, prio, label])} repoId={picked[0].repo_id} items={picked} disabled={blockedSelection || readOnly}
+          <EngineeringTriage key={JSON.stringify([[...selected], needle, status, prio, label, ctx.state.recovery_failed])} repoId={picked[0].repo_id} items={picked} disabled={blockedSelection || readOnly}
             names={Object.fromEntries(ctx.items.map((i) => [i.id, i.title]))} withItems={ctx.withItems} />)}
         {!ctx.items.length ? (
           <Empty title="The backlog is empty">{ctx.state.repos.length ? "Sync a repository to import its open issues, or describe a new task." : "Connect a repository first."}</Empty>
@@ -906,7 +939,7 @@ function BacklogRow({ ctx, item, checked, onCheck, open, onOpen }: { ctx: Ctx; i
           </div>
         </td>
         <td data-label="Priority"><PriorityChip p={item.priority} /></td>
-        <td data-label="Status"><StatusChip status={item.status} />{item.attempt > 0 && <span className="small muted"> try {item.attempt}</span>}<ItemNotice item={item} repo={repo} />
+        <td data-label="Status"><StatusChip status={item.status} />{item.attempt > 0 && <span className="small muted"> try {item.attempt}</span>}{!ctx.state.recovery_failed && <ItemNotice item={item} repo={repo} />}
           {detail && (item.reason_code || item.status === "held" || item.publication_pending) && <div className="small">{detail}</div>}</td>
         <td data-label="Order" className="small">
           {item.depends_on.length > 0 && <div>after {item.depends_on.map((d) => { const x = ctx.state.items.find((i) => i.id === d); return x ? itemRef(x) : d; }).join(", ")}</div>}
@@ -1055,7 +1088,7 @@ function NewTask({ ctx, onDone }: { ctx: Ctx; onDone: () => void }) {
         </div>
       )}
       <div className="eng-actions">
-        <button className="btn primary" type="submit" disabled={!ready || ctx.busy("task")} data-testid="eng-task-submit">{ctx.busy("task") ? "Adding…" : "Add task"}</button>
+        <button className="btn primary" type="submit" disabled={!ready || ctx.busy("task")} data-testid="eng-task-submit">{!ctx.state.recovery_failed && ctx.busy("task") ? "Adding…" : "Add task"}</button>
         <button className="btn" type="button" onClick={onDone}>Cancel</button>
       </div>
     </form>
@@ -1133,7 +1166,7 @@ function TeamPicker({ ctx, repo }: { ctx: Ctx; repo: Repo }) {
         </label>
         <div className="eng-actions">
           <button className="btn small primary" disabled={choice === current || ctx.busy(`repo:${repo.id}`)} onClick={() => void save()} data-testid={`eng-team-save-${repo.id}`}>Use this team</button>
-          <button className="btn small" aria-expanded={creating} onClick={() => setCreating(!creating)}>Create a ready-made team</button>
+          <button className="btn small" aria-expanded={creating} disabled={ctx.state.recovery_failed} onClick={() => setCreating(!creating)}>Create a ready-made team</button>
           {repo.project_id && <button className="btn small" onClick={() => ctx.onOpenStudio(repo.project_id, repo.team_id)} data-testid={`eng-team-design-${repo.id}`}>Open in designer</button>}
         </div>
       </div>
@@ -1290,7 +1323,7 @@ function MissionCard({ ctx, item, meter }: { ctx: Ctx; item: Item; meter?: Usage
         <ItemActions ctx={ctx} item={item} actions={["queue", "retry", "hold", "publish", "refresh", "release-launch", "abandon"]} />
         {project && <button className="btn small" onClick={() => ctx.onOpenStudio(project)}>Open in Studio</button>}
       </div>
-      <ItemNotice item={item} repo={repo} />
+      {!ctx.state.recovery_failed && <ItemNotice item={item} repo={repo} />}
       {detail && <p className={item.status === "failed" ? "eng-error" : "small"}>{detail}</p>}
       <div className="small">Tokens: {measured([meter], "tokens")} · Cost: {measured([meter], "cost_usd")}
         {meter?.reasons.map((reason) => <div className="muted" key={reason}>{reason}</div>)}</div>
@@ -1305,10 +1338,12 @@ function MissionCard({ ctx, item, meter }: { ctx: Ctx; item: Item; meter?: Usage
         </li>)}</ol>
         {item.abandoned_prs.map((pr, index) => <div className="small" key={index}>
           Attempt {pr.attempt} · Abandoned PR {githubUrl(pr.pr_url) ? <a href={pr.pr_url} target="_blank" rel="noreferrer">#{pr.pr_number}</a> : `#${pr.pr_number}`} · {pr.pr_state} · head {pr.head_sha} · base {pr.pr_base}{ownership(pr)}
+          <div title={pr.remote_head ?? undefined}>{branchEvidence(pr.remote_head)}</div>
+          {pr.payload && <div>Payload digest: {pr.payload}</div>}
           <div>{pr.detail}</div>
         </div>)}
       </details>}
-      {item.status === "queued" && why.length > 0 && <p className="small warn">Waiting: {why.join("; ")}</p>}
+      {!ctx.state.recovery_failed && item.status === "queued" && why.length > 0 && <p className="small warn">Waiting: {why.join("; ")}</p>}
       <dl className="eng-facts">
         {item.base_sha && <><dt>Base</dt><dd className="mono">{shortSha(item.base_sha)}</dd></>}
         {item.branch && <><dt>Branch</dt><dd className="mono">{item.branch}</dd></>}
@@ -1324,8 +1359,10 @@ function MissionCard({ ctx, item, meter }: { ctx: Ctx; item: Item; meter?: Usage
 // ------------------------------------------------------------------------------------------------------ pull requests
 
 function Feedback({ item }: { item: Item }) {
-  if (!item.feedback && !item.feedback_omitted && !item.feedback_oversized) return null;
+  const pending = (item.status === "queued" || item.status === "held") && item.revision_instructions;
+  if (!pending && !item.feedback && !item.feedback_omitted && !item.feedback_oversized) return null;
   return <div className="small">
+    {pending && <details open><summary>Pending revision instructions</summary><pre className="eng-body">{pending}</pre></details>}
     {item.feedback && <details open><summary>Latest feedback</summary><pre className="eng-body">{item.feedback}</pre></details>}
     {item.feedback_omitted > 0 && <div className="warn">{item.feedback_omitted} feedback observations omitted</div>}
     {item.feedback_oversized > 0 && <div className="warn">{item.feedback_oversized} oversized feedback event{item.feedback_oversized === 1 ? "" : "s"}</div>}
@@ -1392,10 +1429,10 @@ function PrCard({ ctx, item }: { ctx: Ctx; item: Item }) {
         </div>
         <div className="eng-actions">
           <ItemActions ctx={ctx} item={item} actions={["queue", "hold", "retry", "publish", "refresh", "release-launch", "ready", "merge", "abandon"]} />
-          {revisable && <button className="btn small" disabled={ctx.busy(`item:${item.id}`)} aria-expanded={revising} onClick={() => { if (!revising && !feedback) setFeedback(item.feedback); setRevising(!revising); }} data-testid={`eng-revise-open-${item.id}`}>Request revision</button>}
+          {revisable && <button className="btn small" disabled={ctx.busy(`item:${item.id}`)} aria-expanded={revising} onClick={() => { if (!revising && !feedback) setFeedback(item.revision_instructions); setRevising(!revising); }} data-testid={`eng-revise-open-${item.id}`}>Request revision</button>}
         </div>
       </div>
-      <ItemNotice item={item} repo={repo} />
+      {!ctx.state.recovery_failed && <ItemNotice item={item} repo={repo} />}
       {detail && <div className="small">{detail}</div>}
       <Feedback item={item} />
       {revising && revisable && (
