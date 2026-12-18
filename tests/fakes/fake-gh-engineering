@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""A fake GitHub CLI for the Engineering GitHub adapter tests: GitHub is a JSON file ($FAKE_GH_STATE) plus a local
+bare repository (state["remote"]) that stands in for the GitHub repository. Every call is logged in state["calls"]."""
+
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+
+def head_of(st, branch):
+    p = subprocess.run(["git", "--git-dir", st["remote"], "rev-parse", "--verify", "-q", f"refs/heads/{branch}"],
+                       capture_output=True, text=True)
+    return p.stdout.strip() if p.returncode == 0 else None
+
+
+def opt(args, name, default=None):
+    return args[args.index(name) + 1] if name in args else default
+
+
+def fields(args):
+    out = {}
+    for i, a in enumerate(args):
+        if a in ("-f", "-F"):
+            k, _, v = args[i + 1].partition("=")
+            out[k] = int(v) if a == "-F" else v
+    return out
+
+
+def pr_out(st, pr):
+    pr = dict(pr)
+    if pr["state"] != "MERGED":
+        pr["headRefOid"] = head_of(st, pr["headRefName"]) or pr.get("headRefOid") or ""
+    pr.setdefault("commits", [{"oid": pr["headRefOid"], "committedDate": "2026-01-01T00:00:00Z"}])
+    pr.pop("threads", None)
+    return pr
+
+
+def fail(msg, rc=1):
+    sys.stderr.write(msg + "\n")
+    return rc
+
+
+def api(st, args, include):
+    path = next(a for a in args if not a.startswith("-") and (a == "graphql" or "/" in a or a == "rate_limit"))
+    if include:
+        sys.stdout.write("HTTP/2.0 200 OK\nX-Ratelimit-Limit: 5000\nX-Ratelimit-Remaining: 4990\n"
+                         f"X-Ratelimit-Reset: {int(time.time()) + 3600}\nX-Ratelimit-Resource: core\n\n")
+    if path == "rate_limit":
+        print(json.dumps({"resources": {}}))
+        return 0
+    if path == "graphql":
+        n = fields(args)["number"]
+        pr = next(p for p in st["prs"] if p["number"] == n)
+        print(json.dumps({"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": pr.get("threads", [])}}}}}))
+        return 0
+    route, _, query = path.partition("?")
+    q = dict(kv.split("=", 1) for kv in query.split("&") if kv)
+    per, page = int(q.get("per_page", 30)), int(q.get("page", 1))
+    m = re.fullmatch(r"repos/([^/]+/[^/]+)/issues", route)
+    if m:
+        rows = [i for i in st["issues"] if i.get("state", "open") == q.get("state", "open")]
+        print(json.dumps(rows[(page - 1) * per: page * per]))
+        return 0
+    m = re.fullmatch(r"repos/([^/]+/[^/]+)/issues/(\d+)/comments", route)
+    if m:
+        rows = st["comments"].get(m[2], [])
+        print(json.dumps(rows[(page - 1) * per: page * per]))
+        return 0
+    return fail(f"gh: Not Found (HTTP 404) {path}")
+
+
+def pr(st, args):
+    cmd, rest = args[0], args[1:]
+    if cmd == "list":
+        head = opt(rest, "--head")
+        print(json.dumps([pr_out(st, p) for p in st["prs"] if p["headRefName"] == head]))
+        return 0
+    if cmd == "create":
+        head, base = opt(rest, "--head"), opt(rest, "--base")
+        if not head_of(st, head):
+            return fail(f"pull request create failed: GraphQL: Head sha can't be blank, No commits between {base} and {head}")
+        if any(p["headRefName"] == head and p["state"] == "OPEN" for p in st["prs"]):
+            return fail(f"a pull request for branch \"{head}\" into branch \"{base}\" already exists")
+        n = max([p["number"] for p in st["prs"]] + [st.get("next", 100)]) + 1
+        url = f"https://github.com/{st['slug']}/pull/{n}"
+        st["prs"].append({"number": n, "url": url, "state": "OPEN", "isDraft": "--draft" in rest, "title": opt(rest, "--title"),
+                          "body": opt(rest, "--body"), "headRefName": head, "baseRefName": base, "isCrossRepository": False,
+                          "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "reviewDecision": "", "latestReviews": [],
+                          "statusCheckRollup": [], "comments": [], "autoMergeRequest": None})
+        if st.pop("lose_create", False):
+            return fail("HTTP 502: Bad Gateway (https://api.github.com/graphql)")
+        print(url)
+        return 0
+    n = int(rest[0])
+    hit = [p for p in st["prs"] if p["number"] == n]
+    if not hit:
+        return fail(f"GraphQL: Could not resolve to a PullRequest with the number of {n}. (repository.pullRequest)")
+    p = hit[0]
+    if cmd == "view":
+        print(json.dumps(pr_out(st, p)))
+        return 0
+    if cmd == "edit":
+        for flag, key in (("--title", "title"), ("--body", "body"), ("--base", "baseRefName")):
+            if flag in rest:
+                p[key] = opt(rest, flag)
+        print(p["url"])
+        return 0
+    if cmd == "ready":
+        p["isDraft"] = "--undo" in rest
+        return 0
+    if cmd == "merge":
+        if p["state"] != "OPEN" or p["isDraft"]:
+            return fail(f"Pull request #{n} is not mergeable")
+        if st.get("merge_block"):
+            return fail(st["merge_block"])
+        if opt(rest, "--match-head-commit") != head_of(st, p["headRefName"]):
+            return fail("GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)")
+        p["headRefOid"] = head_of(st, p["headRefName"])
+        p["state"] = "MERGED"
+        st.setdefault("merged_with", []).append([n, [a for a in rest if a in ("--squash", "--merge", "--rebase")]])
+        if st.pop("lose_merge", False):
+            return fail("HTTP 502: Bad Gateway (https://api.github.com/graphql)")
+        return 0
+    return fail(f"unknown pr command {cmd}")
+
+
+def main(argv):
+    path = os.environ["FAKE_GH_STATE"]
+    with open(path + ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with open(path) as f:
+            st = json.load(f)
+        st.setdefault("calls", []).append(argv)
+        if argv[:1] == ["api"]:
+            include = "-i" in argv
+            rc = api(st, [a for a in argv[1:] if a != "-i"], include)
+        elif argv[:1] == ["pr"]:
+            rc = pr(st, argv[1:])
+        elif argv[:2] == ["repo", "view"]:
+            print(json.dumps(st.get("repo", {"squashMergeAllowed": True, "mergeCommitAllowed": True, "rebaseMergeAllowed": True})))
+            rc = 0
+        else:
+            rc = fail(f"fake gh: unsupported {argv}")
+        with open(path, "w") as f:
+            json.dump(st, f)
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
