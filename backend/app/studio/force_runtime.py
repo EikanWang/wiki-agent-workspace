@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from pathlib import Path
 from typing import Any
 
 from ..errors import ApiError
@@ -219,6 +220,15 @@ async def _drive(ctx, h, project, mid, aid):
         if state == 'running':
             await runs.drive(h, rid)
         outcome = await asyncio.to_thread(force_runner.outcome, h, rid)
+        if (m.get('engineering') and task and task['id'] == 'verify' and outcome['status'] == 'completed'):
+            # finish() can immediately reopen implementation on REWORK. Check before that transition,
+            # outside the store write lock, even when the worker isn't submitting a PASS.
+            from .. import engineering_force
+            try:
+                await asyncio.to_thread(engineering_force.validate_qa, m, Path(attempt['workspace']), attempt)
+            except ApiError as exc:
+                await asyncio.to_thread(engineering_force._fail, h, project, mid, exc.message)
+                return
     except Exception as exc:
         if not isinstance(exc, ApiError):
             log.exception('Studio mission %s: attempt %s failed', mid, aid)

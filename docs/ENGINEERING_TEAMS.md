@@ -30,11 +30,15 @@ workflows. Without `live_model` its workers are the project's deterministic loca
 rehearsal. With `live_model={"provider": ..., "model": ...}` the engineer and QA are real agent CLIs of this host
 (`provider.host-cli@1`). This is refused unless the host runs live models (`[workflows] live_models`) and that
 provider is enabled. The closing summary is always canned: the team's coordinator makes no decision. Replaying the
-same `request_id` returns the same team.
+same `request_id` returns the same team while it still qualifies. If it was deleted or no longer fits,
+provisioning creates a replacement with a new ID and leaves any edited team alone. Select the replacement
+for repositories that used the old ID.
 
 `teams()` and `provision()` return `project_id`, `project_name`, `team_id`, `name`, `description`,
 `rehearsal` and `provider`. A rehearsal has `rehearsal: true`, an empty provider and a description that
-identifies the simulation. The provider comes from the workers' pinned live models, excluding the coordinator.
+identifies the simulation. Studio resolves every worker slot's override before its pool default. If any slot
+uses a pinned live model, the team is live and `provider` lists all distinct live providers in sorted order,
+separated by a comma and space. The canned coordinator is excluded.
 
 A real engineer must be able to edit files and run `git commit` in its working directory. QA only needs to read
 and run commands. Configure the agent CLI's own permissions accordingly; Studio does not sandbox the CLI.
@@ -55,7 +59,12 @@ a conflict. An older receipt that cannot prove the input also conflicts; inspect
    runs there with `/bin/sh -c` and `WAW_ENGINEERING_ROLE=engineer`. Setup must exit 0 and leave tracked files
    unchanged; build outputs should be git-ignored. If setup fails, the mission is cancelled and reported as failed
    with the last 4,000 bytes of combined output, decoded with replacement. Setup has a 30-minute limit;
-   its process group is stopped and reaped on exit, timeout or cancellation. Git status is limited to 256 KiB
+   a private Linux supervisor stops and reaps descendants, including detached sessions, on exit, timeout or
+   cancellation. It uses `/proc` and the server account's permissions. It cannot guarantee termination of a
+   privileged or uninterruptible process. Reaping has a three-second deadline, the server allows five seconds
+   for supervisor shutdown and drains a pipe left open after supervisor exit for at most two seconds.
+   Server shutdown leaves preparation pending. Setup must be safe to repeat after partial completion.
+   Git status is limited to 256 KiB
    and setup may leave at most 500 untracked files. Ignore generated files if the checkout exceeds these limits.
    Only after successful setup is the mission resumed.
 3. **Engineer handoff.** When the engineer's attempt passes its stage gate, the integration checks that the
@@ -67,9 +76,18 @@ a conflict. An older receipt that cannot prove the input also conflicts; inspect
    the candidate on `waw-force/<mission>/verify`, runs setup (`WAW_ENGINEERING_ROLE=qa`) and records the new
    untracked baseline. It checks the repository, branch, exact HEAD and cleanliness after setup, before each
    dispatch (including resumed turns) and at completion. The handoff and QA attempt record the observed HEAD.
-   A changed revision or edits stop the mission. Inspect the preserved worktree before starting another attempt.
-5. **QA verdict.** QA must give exactly one `Verdict: PASS` line and one `Evidence: <full SHA> <commands>: passed`
-   line. The result may include a count, e.g. `pytest: 3 passed`. Conflicting verdicts, a different SHA,
+   Before cleanup it also checks the physical mission path, directory identity and Git's linked-worktree
+   registration. A redirected or replaced checkout, hidden index entries (`assume-unchanged` or `skip-worktree`),
+   a changed revision or edits stop the mission, even on `REWORK`. Inspect the preserved worktree before retrying.
+5. **QA verdict.** Write exactly one `Verdict: PASS` line and 1–10 `Evidence: <full HEAD SHA> <command>: <result>`
+   lines (1,000 characters total across the evidence values including newlines). Repeat the full candidate SHA
+   on each line. Each command starts with an executable name or path and can include quoted arguments, flags
+   and other revisions. Use one command per line, without unquoted `;`, `&` or `|`. The last colon separates
+   the result, either `passed` or a positive integer followed by `passed`, e.g. `pytest -k "not slow": 3 passed`.
+   Evidence is QA's statement of what ran. Studio does not independently prove execution. Verdicts may use
+   Markdown emphasis or list markers. Quoted and fenced examples do not count. Avoid separate result, status,
+   revision or commit directives and conflicting outcomes such as `Integration tests failed.`
+   Conflicting verdicts, a different SHA,
    truncated output or missing checks cannot authorize publication. A failed run or unclear report on a clean
    checkout gets a freshly prepared retry while attempts remain. `REWORK: <reason>` returns the work to the engineer. Each new engineer
    commit supersedes the previous handoff, so earlier QA results and evidence never count for it.

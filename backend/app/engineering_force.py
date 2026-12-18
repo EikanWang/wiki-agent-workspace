@@ -30,6 +30,7 @@ import logging
 import os
 import re
 import selectors
+import shlex
 import signal
 import subprocess
 import sys
@@ -57,7 +58,7 @@ PREP_ATTEMPT = {"id": "prep", "template": ""}  # a targeted task's worktree does
 BODY_LIMIT = 12000
 SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 COMMIT_LINE = re.compile(r"[-*+]?\s*\**commit\**\s*:\s*`?([0-9a-fA-F]{7,64})`?\.?", re.I)
-VERDICT_LINE = re.compile(r"verdict:\s*(pass|fail)", re.I)
+VERDICT_LINE = re.compile(r"verdict\s*:\s*(pass|fail)", re.I)
 
 
 # ====================================================================== store access
@@ -127,7 +128,8 @@ def _describe(force: dict[str, Any]) -> str:
 
 def _provider(db, lib, force) -> str:
     """Follow the saved workers' immutable pins, excluding the canned coordinator."""
-    templates = {p['template'] for p in force['pools'] if any(s['pool'] == p['id'] for s in force['stages'])}
+    templates = {force_schedule.slot_template(p, n) for p in force['pools']
+                 for n in range(1, int(p['max']) + 1)}
     todo = [t['workflow'] for t in lib['templates'] if t['id'] in templates]
     seen, providers = set(), set()
     while todo:
@@ -208,7 +210,7 @@ def _ancestor(cwd: Path | str, older: str, newer: str) -> bool:
 # Linux: only the private supervisor adopts setup's orphaned grandchildren. Setting PR_SET_CHILD_SUBREAPER
 # on the server itself would interfere with unrelated CLI processes. The supervisor is outside the shell group.
 _SUPERVISE = '''
-import ctypes, os, signal, subprocess, sys
+import ctypes, os, signal, subprocess, sys, time
 if ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) != 0:
     sys.exit('Could not supervise repository setup')
 stopping = False
@@ -223,21 +225,31 @@ while not stopping:
         break
     except subprocess.TimeoutExpired:
         pass
-try:
-    os.killpg(shell.pid, signal.SIGKILL)
-except ProcessLookupError:
-    pass
-rc = shell.wait()
+# Kill direct children, then their children as the kernel reparents them here, even after setsid().
+# No PID can be reused between listing and signalling: this single thread is their only reaper.
+deadline = time.monotonic() + 3
+rc = shell.returncode
 while True:
     try:
-        os.waitpid(-shell.pid, 0)
+        pid, status = os.waitpid(-1, os.WNOHANG)
     except ChildProcessError:
         break
+    if time.monotonic() >= deadline:
+        sys.exit('Repository setup descendants could not be reaped within 3 seconds.')
+    if pid == shell.pid:
+        rc = os.waitstatus_to_exitcode(status)
+    if not pid:
+        with open('/proc/thread-self/children') as children:
+            for child in children.read().split():
+                try:
+                    os.kill(int(child), signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
 sys.exit(rc)
 '''
 
 
-def _stream(ws, args, timeout, *, role=None, cancelled=None):
+def _stream(ws, args, timeout, *, role=None, cancelled=None, index_flags=False):
     """Bound memory while draining the pipe. Keep status whole or refuse it; keep only setup's tail."""
     env = {**os.environ, 'GIT_TERMINAL_PROMPT': '0'}
     if role:
@@ -247,6 +259,7 @@ def _stream(ws, args, timeout, *, role=None, cancelled=None):
         env['LC_ALL'] = 'C'
     buf, err = bytearray(), bytearray()
     deadline = time.monotonic() + timeout
+    drain_deadline = None
     with subprocess.Popen(args, cwd=ws, env=env, start_new_session=True, stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT if role else subprocess.PIPE) as p, \
             selectors.DefaultSelector() as sel:
@@ -257,6 +270,10 @@ def _stream(ws, args, timeout, *, role=None, cancelled=None):
             while sel.get_map() or p.poll() is None:
                 if cancelled and cancelled():
                     raise ApiError(409, 'engineering_setup', 'Repository setup cancelled.')
+                if role and p.poll() is not None:
+                    drain_deadline = drain_deadline or time.monotonic() + 2
+                    if time.monotonic() >= drain_deadline:
+                        raise ApiError(409, 'engineering_setup', 'Repository setup left its output pipe open.')
                 if time.monotonic() >= deadline:
                     raise subprocess.TimeoutExpired(args, timeout, bytes(buf))
                 for key, _ in sel.select(.1):
@@ -268,6 +285,14 @@ def _stream(ws, args, timeout, *, role=None, cancelled=None):
                         del err[:-LOG_TAIL]
                         continue
                     buf.extend(chunk)
+                    if index_flags:
+                        # git ls-files -v -z: lowercase means assume-unchanged; S means skip-worktree.
+                        entries = buf.split(b'\0')
+                        buf = entries.pop()
+                        if any(entry[:1].islower() or entry.startswith(b'S ') for entry in entries):
+                            raise ApiError(409, 'engineering_workspace',
+                                           f'QA checkout kept for inspection at {ws}: index hides tracked files '
+                                           '(assume-unchanged or skip-worktree).')
                     if role:
                         del buf[:-LOG_TAIL]
                     elif len(buf) > STATUS_LIMIT:
@@ -280,7 +305,11 @@ def _stream(ws, args, timeout, *, role=None, cancelled=None):
                     os.killpg(p.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            p.wait()
+            try:
+                p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
     return p.returncode, bytes(err if p.returncode and err else buf)
 
 
@@ -439,12 +468,15 @@ IMPLEMENT_CRITERIA = (
     "clean: uncommitted or untracked files are refused. Do not switch branches, rebase onto other branches or push. "
     "End your reply with a line `Commit: <full SHA of HEAD>` and an `Evidence:` line saying which checks you ran "
     "and their results.")
+QA_FORMAT = (
+    'Write exactly one line `Verdict: PASS` and 1–10 lines `Evidence: <full HEAD SHA> <command>: <result>` '
+    '(at most 1000 characters of evidence total). Repeat the SHA on every line. Give one actual command per '
+    'line, without shell lists. A result is `passed` or a positive count followed by `passed`. '
+    'If anything failed or is incomplete, instead write `REWORK: <what must change>` on its own line.')
 VERIFY_CRITERIA = (
     "Your worktree is checked out at the engineer's commit (see the dependency result). Verify independently "
     "that the commit resolves the issue: read the diff against the base, run the tests and checks. Do not edit, "
-    "commit, stash or leave files: your checkout must stay exactly at that commit. Answer `Verdict: PASS` with an "
-    "single line `Evidence: <full HEAD SHA> <commands run>: passed` or a line of its own "
-    "`REWORK: <what must change>` when the change is wrong or incomplete.")
+    "commit, stash or leave files: your checkout must stay exactly at that commit. " + QA_FORMAT)
 
 
 def _create(db, ctx: Any, repo: dict[str, Any], item: dict[str, Any]) -> str:
@@ -485,7 +517,7 @@ def _create(db, ctx: Any, repo: dict[str, Any], item: dict[str, Any]) -> str:
         tasks = [{"id": IMPLEMENT, "stage": IMPLEMENT, "target": TARGET, "dependsOn": [],
                   "title": f"Implement issue{number}: {title}", "criteria": IMPLEMENT_CRITERIA},
                  {"id": VERIFY, "stage": VERIFY, "target": TARGET, "dependsOn": [IMPLEMENT],
-                  "title": f"Verify the engineer's commit for issue{number}: {title}", "criteria": VERIFY_CRITERIA}]
+                  "title": f"Verify the engineer's commit for issue{number}: {title}. {QA_FORMAT}", "criteria": VERIFY_CRITERIA}]
         m = force_schedule.create(service.new_id(), project, _objective(repo, item, prev), snap, tasks)
         lessons = force_insights.context(db, OWNER, project)
         if lessons:
@@ -542,7 +574,7 @@ def _job(ctx: Any, h: Any, project: str, mid: str, kind: str, token: str) -> Non
         def cancelled():
             nonlocal last
             if stop.is_set():
-                return True
+                raise _Shutdown
             if time.monotonic() - last < .25:
                 return False
             last = time.monotonic()
@@ -554,7 +586,10 @@ def _job(ctx: Any, h: Any, project: str, mid: str, kind: str, token: str) -> Non
                 runtime.wake(ctx, h, project, mid)
         except asyncio.CancelledError:
             stop.set()
-            await worker
+            try:
+                await worker
+            except _Shutdown:
+                pass  # leave the durable preparation pending for the next application lifetime
             raise
         except Exception as exc:
             log.exception("Engineering: %s of mission %s failed", kind, mid)
@@ -562,6 +597,10 @@ def _job(ctx: Any, h: Any, project: str, mid: str, kind: str, token: str) -> Non
         finally:
             jobs.pop(key, None)
     jobs[key] = _spawn(ctx, run())
+
+
+class _Shutdown(Exception):
+    """The application is stopping; no owner decision or setup failure occurred."""
 
 
 def _decide(db, project: str, mid: str, body: dict[str, Any], update: dict[str, Any] | None = None) -> None:
@@ -630,9 +669,36 @@ def _handoff(eng: dict[str, Any], aid: str) -> dict[str, Any] | None:
     return next((x for x in reversed(eng["handoffs"]) if x["engineerAttempt"] == aid), None)
 
 
+def _qa_location(m, ws):
+    """The physical, registered linked worktree that preparation created. Never follow a replacement."""
+    eng = m['engineering']
+    try:
+        root = Path(eng['qaRoot'])
+        expected = root / 'worktrees' / force_runner._wt_name({'id': VERIFY}, Path(eng['path']))
+        if ws == expected and ws.resolve(strict=True) == expected and not (ws / '.git').is_symlink():
+            stat = ws.stat()
+            identity = [stat.st_dev, stat.st_ino]
+            admin = Path(_git(ws, 'rev-parse', '--absolute-git-dir').stdout.rstrip('\n'))
+            if (admin.resolve() == admin and admin.parent == force_runner._common(Path(eng['path'])) / 'worktrees'
+                    and (admin / 'gitdir').read_bytes().rstrip(b'\n') == os.fsencode(ws / '.git')
+                    and _git(ws, 'rev-parse', '--show-toplevel').stdout.rstrip('\n') == str(ws)
+                    and eng.get('qaIdentity', identity) == identity):
+                return identity
+    except (KeyError, OSError, RuntimeError, ApiError):
+        pass
+    raise ApiError(409, 'engineering_workspace', f'QA checkout moved, replaced or unregistered at {ws}; inspect it before retrying.')
+
+
 def _checkout(m, ws, sha, baseline):
     eng = m['engineering']
+    _qa_location(m, ws)
     force_runner._verify(Path(eng['path']), ws, _branch(m, VERIFY))
+    try:
+        rc, remaining = _stream(ws, ['git', 'ls-files', '-v', '-z'], GIT_TIMEOUT, index_flags=True)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ApiError(409, 'engineering_git', f'Cannot inspect QA index: {exc}') from None
+    if rc or remaining:
+        raise ApiError(409, 'engineering_git', 'Cannot inspect QA index.')
     head = _rev(ws, 'HEAD')
     problems = _dirt(ws, baseline)
     if head != sha:
@@ -670,13 +736,28 @@ def _prepare_qa(ctx: Any, h: Any, project: str, mid: str, token: str, cancelled)
     sha, repo = handoff["commit"], Path(eng["path"])
     branch, ws = _branch(m, VERIFY), _worktree(ctx, h, m, VERIFY)
     try:
+        root = force_runner._root(ctx, h, mid)
+        eng.setdefault('qaRoot', str(root))
+        if (ws.resolve() != ws or str(root) != eng['qaRoot'] or
+                (not ws.exists() and ('qaIdentity' in eng or ws.is_symlink()))):
+            raise ApiError(409, 'engineering_workspace', f'QA checkout moved, replaced or unregistered at {ws}; inspect it before retrying.')
         if _rev(repo, f"refs/heads/{_branch(m, IMPLEMENT)}") != sha:
             raise ApiError(409, "engineering_handoff", "The engineer branch moved after its commit was checked.")
         if ws.exists():
             previous = next((x for x in reversed(eng['handoffs']) if 'prepared' in x), {})
-            _checkout(m, ws, previous.get('commit', sha), previous.get('untracked', []))
-            _git(ws, 'clean', '-ffdxq')
-            _git(ws, 'reset', '-q', '--hard', sha)
+            if handoff.get('settingUp'):
+                _checkout(m, ws, sha, _status(ws)[1])  # only setup has had access since the clean checkout
+            else:
+                _checkout(m, ws, previous.get('commit', sha), previous.get('untracked', []))
+            folder = os.open(ws, os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                stat = os.fstat(folder)
+                for command in [('clean', '-ffdxq'), ('reset', '-q', '--hard', sha)]:
+                    if _qa_location(m, ws) != [stat.st_dev, stat.st_ino]:
+                        raise ApiError(409, 'engineering_workspace', f'QA checkout replaced at {ws}; inspect it before retrying.')
+                    _git(f'/proc/self/fd/{folder}', *command)
+            finally:
+                os.close(folder)
         else:
             _git(repo, "worktree", "prune")
             _git(repo, "branch", "-f", branch, sha)
@@ -684,7 +765,16 @@ def _prepare_qa(ctx: Any, h: Any, project: str, mid: str, token: str, cancelled)
             got = Path(force_runner.workspace(ctx, h, m, ver, _latest(ver) or PREP_ATTEMPT))
             if got != ws:
                 raise ApiError(409, "engineering_workspace", f"The QA worktree is {got}, not where expected.")
+        eng['qaIdentity'] = _qa_location(m, ws)
         _checkout(m, ws, sha, [])
+
+        def preparing(db):
+            cur = runtime._load(db, project, mid)
+            state = cur['engineering']
+            state.update(qaRoot=eng['qaRoot'], qaIdentity=eng['qaIdentity'])
+            _handoff(state, aid)['settingUp'] = True
+            runtime._store(db, cur)
+        h.session.write(preparing)
         untracked, text = _setup(ws, eng.get("setup"), "qa", cancelled)
         observed = _checkout(m, ws, sha, untracked)
     except ApiError as exc:
@@ -706,6 +796,7 @@ def _prepare_qa(ctx: Any, h: Any, project: str, mid: str, token: str, cancelled)
         if h_ is None or h_["status"] != "preparing":
             return
         h_.pop('retry', None)
+        h_.pop('settingUp', None)
         h_.update(status="ready", prepared=service.now(), untracked=untracked, log=text, observed=observed,
                   attemptNumber=len(_task(cur, VERIFY)['attempts']) + 1)
         force_schedule._event(cur, f"Engineering: QA checkout prepared at {sha[:12]}; handing over to QA")
@@ -735,25 +826,50 @@ def _reported_commit(text: str) -> str | None:
     return None
 
 
+def _plain(line: str) -> str:
+    line = re.sub(r'^(?:[-+*]|\d+[.)])\s+', '', line)
+    return re.sub(r'(?<!\w)[*_`]+|[*_`]+(?!\w)', '', line).strip()
+
+
 def _verdict(text: str) -> str | None:
-    lines = [line for line in _own(text) if re.search(r'\bverdict\b', line, re.I)]
+    lines = [plain for line in _own(text) if re.match(r'verdict\s*:', plain := _plain(line), re.I)]
     got = VERDICT_LINE.fullmatch(lines[0]) if len(lines) == 1 and '[... output truncated ...]' not in text else None
     return got[1].lower() if got else None
 
 
 def _evidence(text: str, sha: str) -> bool:
-    lines = [match[1] for line in _own(text) if (match := force_stage.EVIDENCE.fullmatch(line))]
-    if len(lines) != 1:
-        return False
-    report = lines[0].strip().lower()
-    if len(report) > force_stage.SHOWN or re.findall(r'\b[0-9a-f]{7,64}\b', report) != [sha]:
-        return False
-    checks, _, result = report.replace(sha, '').rpartition(':')
-    # A revision label and a pass count alone do not identify a check.
-    labels = {'at', 'on', 'for', 'the', 'commit', 'head', 'sha', 'revision', 'candidate', 'ran', 'pass', 'passed'}
-    return bool(set(re.findall('[a-z]+', checks)) - labels
-                and re.fullmatch(r'(?:[1-9]\d*\s+)?pass(?:ed)?\.?', result.strip())
-                and not re.search(r'\b(?:fail\w*|errors?|not|skipped|blocked)\b', checks))
+    reports = []
+    for line in _own(text):
+        match = force_stage.EVIDENCE.fullmatch(line)
+        if not match:
+            # Separate result declarations are not command arguments. Ordinary narrative is allowed.
+            plain = _plain(line)
+            if re.match(r'verdict\s*:', plain, re.I):
+                continue  # _verdict handles every verdict, independently of the checks
+            if (re.match(r'(?:rework|result|status|commit|revision|evidence)\s*:', plain, re.I)
+                    or re.fullmatch(r'(?:[\w ./+-]+[: ]+)?(?:fail(?:ed)?|skipped|blocked|did not pass|0 passed)[.!]?', plain, re.I)):
+                return False
+            continue
+        report = match[1].strip().strip('*').strip()
+        reports.append(report)
+        if len(reports) > 10 or len('\n'.join(reports)) > force_stage.SHOWN:
+            return False
+        fields = report.split(maxsplit=1)
+        if len(fields) != 2 or fields[0].lower() != sha:
+            return False
+        command, _, result = fields[1].rpartition(':')
+        if not re.fullmatch(r'(?:[1-9]\d*\s+)?passed', result.strip(), re.I):
+            return False
+        # Tokenize only to enforce one command. Its flags, quoted arguments and other SHAs are opaque.
+        try:
+            words = shlex.split(command)
+        except ValueError:
+            return False
+        if (not words or not re.fullmatch(r'[\w./+@-]+', words[0]) or SHA.fullmatch(words[0].lower())
+                or words[0].lower() in ('none', 'no', 'n/a', 'ran', 'skipped', 'nothing')
+                or not re.fullmatch(r'''(?:[^'"\\;&|]|\\.|'[^']*'|"(?:[^"\\]|\\.)*")*''', command)):
+            return False
+    return bool(reports)
 
 
 def _check_engineer(ctx: Any, h: Any, m: dict[str, Any], a: dict[str, Any]) -> tuple[str | None, list[str]]:
@@ -787,7 +903,7 @@ def _check_qa(handoff: dict[str, Any], a: dict[str, Any]) -> list[str]:
         out.append("the reply needs exactly one `Verdict: PASS` line" if verdict is None else
                    "the reply says `Verdict: FAIL`; use a `REWORK: <reason>` line to send the work back")
     if not (a.get('gate') or {}).get('evidence') or not _evidence(a.get('output') or '', sha):
-        out.append(f'expected `Evidence: {sha} <commands run>: passed`')
+        out.append(f'expected `Evidence: {sha} <command>: passed` for each check, without conflicting results')
     return out
 
 
@@ -988,8 +1104,7 @@ QA_TEXT = (
     "You are an independent QA engineer. Your working directory is a Git worktree checked out at the engineer's "
     "commit. Do not edit, commit, stash or create files there; build and test outputs must be git-ignored. Read the "
     "issue and the diff against the base (git diff <base>..HEAD), run the tests and checks, and try the change. "
-    "If it resolves the issue, answer with one `Verdict: PASS` line and one line `Evidence: <full HEAD SHA> "
-    "<commands run>: passed`. Otherwise answer with a line of its own `REWORK: <what must change>`.")
+    + QA_FORMAT)
 STAGES = [
     {"id": IMPLEMENT, "title": "Implement and commit the issue", "pool": "engineers", "dependsOn": [],
      "criteria": "A new commit on the task branch resolves the issue; the worktree is clean.",
@@ -1025,7 +1140,8 @@ def _provision(db, project: str, live: dict[str, Any] | None, name: str, request
                                                ("issue-engineer", "Issue engineer", "engineer", ENGINEER_TEXT),
                                                ("independent-qa", "Independent QA", "qa", QA_TEXT))]
         m, e, q = (t["id"] for t in made)
-        force = {"id": fs._free({f["id"] for f in cat["forces"]}, "engineering-issues", "-"),
+        team_id = 'engineering-issues-' + service.new_id()[:12] if replacement else 'engineering-issues'
+        force = {"id": fs._free({f["id"] for f in cat["forces"]}, team_id, "-"),
                  "name": fs._free({f["name"] for f in cat["forces"]}, name, " "), "version": 0, "manager": m,
                  "pools": [{"id": "engineers", "name": "Engineers", "template": e, "min": 0, "max": 1,
                             "concurrency": 1},
@@ -1037,9 +1153,18 @@ def _provision(db, project: str, live: dict[str, Any] | None, name: str, request
         saved = next(f for f in force_catalog._stored(db, project)[1]["forces"] if f["id"] == force["id"])
         return {"project_id": project, "team_id": saved["id"], "name": saved["name"], "description": _describe(saved)}
 
-    ref = service.receipt(db, OWNER, f"{PROVISION_SCOPE}:{project}", request_id,
-                          {"liveModel": live, "name": name}, make)
-    return next(t for t in _teams(db) if t['project_id'] == project and t['team_id'] == ref['team_id'])
+    scope = f'{PROVISION_SCOPE}:{project}'
+    for replacement in (False, True):
+        ref = service.receipt(db, OWNER, scope, request_id, {'liveModel': live, 'name': name}, make)
+        for team in _teams(db):
+            if team['project_id'] == project and team['team_id'] == ref['team_id']:
+                return team
+        if not ref.get('replayed'):
+            break
+        # Only retire the stale provisioning receipt, in the same transaction as its replacement.
+        db.execute('DELETE FROM request_receipt WHERE actor=? AND scope=? AND request_key=?',
+                   (OWNER, scope, request_id))
+    raise service.conflict('Cannot use this team. Check project read, run and approve permissions.', 'engineering_team_unavailable')
 
 
 async def provision(app: Any, project_id: str, live_model: dict[str, Any] | None = None,

@@ -1,7 +1,11 @@
 """Engineering issues through Studio Task Forces (backend/app/engineering_force.py): real store, real mission driver
 and workflow engine, real Git worktrees; only each worker's reply is scripted (it acts in its own worktree)."""
 import asyncio
+import os
+import shlex
+import signal
 import subprocess
+import tracemalloc
 from pathlib import Path
 
 import pytest
@@ -76,7 +80,7 @@ def good_engineer(ws, n, a):
 
 def good_qa(ws, n, a):
     sha = git(ws, "rev-parse", "HEAD")
-    return {"status": "completed", "output": f"Verdict: PASS\nEvidence: ran the tests on {sha}: 3 passed"}
+    return {"status": "completed", "output": f"Verdict: PASS\nEvidence: {sha} pytest: 3 passed"}
 
 
 @pytest.fixture
@@ -142,11 +146,43 @@ async def test_issue_goes_to_engineer_then_independent_qa(env, monkeypatch):
     assert git(qa_ws, "status", "--porcelain") == "?? .setup-stamp"
     assert "Widget crashes on empty input" in m["objective"] and "#7" in m["tasks"][0]["title"]
     assert m['tasks'][1]['attempts'][0]['observedHead'] == m['engineering']['handoffs'][0]['observed'] == res['commit']
-    # A resumed provider turn must check the workspace even after initial run validation.
-    qa = m['tasks'][1]['attempts'][0]
-    git(qa_ws, 'reset', '--hard', base)
-    with pytest.raises(host.Fail, match='expected'):
-        ef.force_runner.check_engineering_dispatch(h, qa['run'])
+    assert ef.QA_FORMAT in m['tasks'][1]['criteria'] and ef.QA_FORMAT in m['tasks'][1]['title']
+
+
+async def test_resumed_qa_dispatch_checks_head_before_provider(env, running_app, monkeypatch):
+    from backend.app.studio.impls.core import ExpressionProvider
+    app, repo, _ = env
+    workers = Workers(monkeypatch, good_engineer, good_qa)
+    drive = force_runtime.runs.drive
+    held = asyncio.Event()
+
+    async def hold_qa(h, rid):
+        if workers.runs.get(rid, ('',))[0] == 'verify':
+            held.set()
+            await asyncio.Future()
+        return await drive(h, rid)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(force_runtime.runs, 'drive', hold_qa)
+        await ef.launch(app.app, repo, item())
+        async with asyncio.timeout(30):
+            while not held.is_set():
+                assert (await ef.inspect_mission(app.app, repo, item()))['status'] == 'running'
+        h, m = mission(app, repo, item())
+        ws = ef._worktree(app.ctx, h, m, 'verify')
+        await app.stop()
+    git(ws, 'reset', '--hard', 'HEAD^')
+    called = []
+    original = ExpressionProvider.answer
+
+    def answer(*args, **kwargs):
+        called.append(True)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(ExpressionProvider, 'answer', answer)
+    again = await running_app()
+    res = await until_done(again, repo, item())
+    assert res['status'] == 'failed' and 'HEAD is' in res['detail'] and not called, res
 
 
 async def test_replay_and_mismatch_fail_closed(env, monkeypatch):
@@ -236,9 +272,11 @@ async def test_clean_qa_retries_prepare_again_and_refuse_ambiguous_evidence(env,
         if n == 1:
             return {'status': 'failed', 'error': 'worker stopped'}
         if n == 2:
-            return {'status': 'completed', 'output': 'Verdict: PASS\nEvidence: 3 failed\nVerdict: FAIL'}
+            report = good_qa(ws, n, a)
+            report['output'] += '\nVerdict: FAIL'
+            return report
         if n == 3:
-            return {'status': 'completed', 'output': f"Verdict: PASS\nEvidence: {git(ws, 'rev-parse', 'HEAD^')} pytest: passed"}
+            return {'status': 'completed', 'output': f"Verdict: PASS\nEvidence: {git(ws, 'rev-parse', 'HEAD')} no checks: passed"}
         return good_qa(ws, n, a)
 
     Workers(monkeypatch, good_engineer, qa)
@@ -246,6 +284,9 @@ async def test_clean_qa_retries_prepare_again_and_refuse_ambiguous_evidence(env,
     res = await until_done(app, repo, item())
     assert res['status'] == 'verified', res
     assert states == [(True, False)] * 4
+    attempts = mission(app, repo, item())[1]['tasks'][1]['attempts']
+    assert 'exactly one' in attempts[1]['revisionNote'] and 'Evidence:' not in attempts[1]['revisionNote']
+    assert 'Evidence:' in attempts[2]['revisionNote'] and 'exactly one' not in attempts[2]['revisionNote']
 
 
 async def test_failed_qa_keeps_worker_edits(env, monkeypatch):
@@ -270,10 +311,70 @@ def test_verdict_and_checks_must_be_unambiguous():
     sha = 'a' * 40
     for text in ('Verdict: PASS if approved', 'Verdict: PASS\nVerdict: FAIL', 'Verdict: PASS\nVerdict: PASS'):
         assert ef._verdict(text) is None
-    for report in ('pytest: passed', sha, sha + ' pytest', sha + ' pytest: failed', sha + ': passed',
-                   'commit ' + sha + ': 3 passed', sha + ' pytest: 0 passed',
+    for report in ('pytest: passed', 'b' * 40 + ' pytest: passed', sha, sha + ' pytest', sha + ' pytest: failed', sha + ': passed',
+                   'commit ' + sha + ': 3 passed', sha + ' pytest: 0 passed', sha + ' no checks: passed',
+                   sha + ' none: passed', sha + ' pytest: 0 passed; lint: passed',
                    sha + ' pytest failed; lint: passed', sha + ' ' + 'b' * 40 + ' pytest: passed'):
         assert not ef._evidence('Evidence: ' + report, sha)
+    text = (f'- **Verdict:** **PASS**\nThis verdict covers the following.\nEvidence: {sha} pytest -k "not slow": 3 passed'
+            f'\nEvidence: {sha} pytest --last-failed: passed\nEvidence: {sha} git diff --check {"b" * 40} HEAD: passed')
+    assert ef._verdict(text) == 'pass' and ef._evidence(text, sha)
+    for contradiction in ('Integration tests failed.', 'Result: FAIL', 'REWORK: broken',
+                          f'Evidence: {sha} lint: 0 passed', f'Evidence: {sha} lint: failed'):
+        assert not ef._evidence(text + '\n' + contradiction, sha)
+
+
+@pytest.mark.parametrize('flag', ['--assume-unchanged', '--skip-worktree'])
+async def test_hidden_index_edit_refuses_verification(env, monkeypatch, flag):
+    app, repo, _ = env
+
+    def qa(ws, n, a):
+        git(ws, 'update-index', flag, 'app.txt')
+        (ws / 'app.txt').write_text('hidden edit')
+        return good_qa(ws, n, a)
+
+    Workers(monkeypatch, good_engineer, qa)
+    await ef.launch(app.app, repo, item())
+    res = await until_done(app, repo, item())
+    assert res['status'] == 'failed' and 'index hides tracked files' in res['detail'], res
+
+
+@pytest.mark.parametrize('redirect', ['symlink', 'copy'])
+async def test_redirected_qa_checkout_is_never_cleaned(env, tmp_path, monkeypatch, redirect):
+    import shutil
+    app, repo, _ = env
+    outside = tmp_path / 'outside'
+
+    def qa(ws, n, a):
+        if n == 1:
+            ws.rename(outside)
+            (outside / 'build/keep').write_text('untouched')
+            if redirect == 'symlink':
+                ws.symlink_to(outside, target_is_directory=True)
+            else:
+                shutil.copytree(outside, ws)
+            return {'status': 'failed', 'error': 'retry'}
+        return good_qa(ws, n, a)
+
+    workers = Workers(monkeypatch, good_engineer, qa)
+    await ef.launch(app.app, repo, item())
+    res = await until_done(app, repo, item())
+    assert (outside / 'build/keep').read_text() == 'untouched'
+    assert res['status'] == 'failed' and 'moved, replaced or unregistered' in res['detail'], res
+    assert workers.counts['verify'] == 1
+
+
+async def test_dirty_rework_stops_before_engineer_restarts(env, monkeypatch):
+    app, repo, _ = env
+
+    def qa(ws, n, a):
+        (ws / 'app.txt').write_text('edit')
+        return {'status': 'completed', 'output': 'REWORK: fix issue'}
+
+    workers = Workers(monkeypatch, good_engineer, qa)
+    await ef.launch(app.app, repo, item())
+    res = await until_done(app, repo, item())
+    assert res['status'] == 'failed' and 'app.txt' in res['detail'] and workers.counts['implement'] == 1
 
 
 async def test_setup_cannot_change_qa_commit(env, monkeypatch):
@@ -307,9 +408,40 @@ def test_setup_stops_process_group(tmp_path, monkeypatch, cancel):
     assert not proc.exists()
 
 
+@pytest.mark.parametrize('mode', ['timeout', 'cancel', 'success'])
+def test_setup_reaps_detached_child_even_with_open_pipe(tmp_path, monkeypatch, mode):
+    repo = make_repo(tmp_path)
+    pid = tmp_path / 'detached'
+    command = f'''setsid sh -c 'echo $$ > "$1"; exec sleep 60' child {shlex.quote(str(pid))} &
+                  while [ ! -s {shlex.quote(str(pid))} ]; do :; done'''
+    monkeypatch.setattr(ef, 'SETUP_TIMEOUT', 2 if mode == 'timeout' else 8)
+    try:
+        if mode == 'success':
+            ef._setup(repo, command, 'qa')
+        else:
+            with pytest.raises(ApiError, match='cancelled' if mode == 'cancel' else 'timed out'):
+                ef._setup(repo, command + '; wait', 'qa', lambda: mode == 'cancel' and pid.exists() and pid.stat().st_size)
+        assert not (Path('/proc') / pid.read_text().strip()).exists()
+    finally:
+        if pid.exists() and pid.read_text().strip() and (Path('/proc') / pid.read_text().strip()).exists():
+            try:
+                os.kill(int(pid.read_text()), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
 def test_setup_bounds_output_and_handles_raw_paths(tmp_path, monkeypatch):
     repo = make_repo(tmp_path)
-    files, tail = ef._setup(repo, r'''head -c 1000000 /dev/zero; printf '\377end'; touch "$(printf '\377')"''', 'qa')
+    tracing = tracemalloc.is_tracing()
+    if not tracing:
+        tracemalloc.start()
+    try:
+        start, peak = tracemalloc.get_traced_memory()
+        files, tail = ef._setup(repo, r'''head -c 16777216 /dev/zero; printf '\377end'; touch "$(printf '\377')"''', 'qa')
+        assert tracemalloc.get_traced_memory()[1] <= max(peak, start + 4 * 1024 * 1024)
+    finally:
+        if not tracing:
+            tracemalloc.stop()
     assert len(tail) <= ef.LOG_TAIL and tail.endswith('�end') and len(files) == 1
     assert not ef._dirt(repo, files)
     (repo / r'\xff').touch()
@@ -433,6 +565,38 @@ async def test_launch_survives_a_restart_before_preparation(env, running_app, mo
     assert await ef.launch(again.app, repo, it) == mid
 
 
+@pytest.mark.parametrize('role', ['engineer', 'qa'])
+async def test_shutdown_during_setup_resumes_preparation(env, running_app, monkeypatch, tmp_path, role):
+    app, repo, _ = env
+    marker = tmp_path / 'setting-up'
+    repo['setup'] = f'''d={shlex.quote(str(tmp_path))}
+        if [ "$WAW_ENGINEERING_ROLE" = {role} ]; then
+            echo start >> "$d/starts"
+            if [ {role} = qa ] && [ ! -e "$d/first" ]; then touch "$d/first"
+            elif [ ! -e "$d/setting-up" ]; then touch partial; echo $$ > "$d/setting-up"; exec sleep 60
+            else rm -f partial; fi
+        fi
+        touch .setup-stamp'''
+
+    def qa(ws, n, a):
+        if role == 'qa' and n == 1:
+            return {'status': 'failed', 'error': 'try again'}
+        return good_qa(ws, n, a)
+
+    Workers(monkeypatch, good_engineer, qa)
+    await ef.launch(app.app, repo, item())
+    async with asyncio.timeout(30):
+        while not marker.exists() or not marker.stat().st_size:
+            res = await ef.inspect_mission(app.app, repo, item())
+            assert res['status'] == 'running', res
+    await app.stop()
+    assert not (Path('/proc') / marker.read_text().strip()).exists()
+    again = await running_app()
+    res = await until_done(again, repo, item())
+    assert res['status'] == 'verified', res
+    assert len((tmp_path / 'starts').read_text().splitlines()) == (3 if role == 'qa' else 2)
+
+
 async def test_live_team_is_refused_while_live_models_are_off(env):
     app, repo, _ = env
     with pytest.raises(ApiError):
@@ -445,3 +609,48 @@ async def test_live_team_names_provider(env, monkeypatch):
     monkeypatch.setattr(hostcli, 'problems', lambda *args: [])
     team = await ef.provision(app.app, repo['project_id'], live_model={'provider': 'codex', 'model': 'gpt-5'})
     assert team['provider'] == 'codex' and team['rehearsal'] is False and team in await ef.teams(app.app)
+
+
+async def test_provider_uses_effective_slot_overrides(env, monkeypatch):
+    from backend.app.studio.impls import hostcli
+    app, repo, rehearsal = env
+    project = repo['project_id']
+    monkeypatch.setattr(hostcli, 'problems', lambda *args: [])
+    live = await ef.provision(app.app, project, {'provider': 'codex', 'model': 'gpt-5'})
+    other = await ef.provision(app.app, project, {'provider': 'opencode', 'model': 'default'})
+
+    def override(db):
+        generation, lib = ef.force_catalog._stored(db, project)
+        pools = {f['id']: f['pools'] for f in lib['forces']}
+        sim, real, mixed = [pools[t['team_id']] for t in (rehearsal, live, other)]
+        sim[0]['overrides'] = {'1': real[0]['template']}
+        mixed[0]['overrides'] = {'1': real[0]['template']}
+        for p, source in zip(real, sim):
+            p['overrides'] = {'1': source['template']}
+        ef.force_catalog.save(db, ef.OWNER, project, {**lib, 'generation': generation})
+
+    ef._host(app.ctx).session.write(override)
+    rows = {t['team_id']: t for t in await ef.teams(app.app)}
+    sim, real, mixed = [rows[t['team_id']] for t in (rehearsal, live, other)]
+    assert sim['provider'] == 'codex' and not sim['rehearsal'] and 'simulated' not in sim['description'].lower()
+    assert real['rehearsal'] and real['provider'] == ''
+    assert mixed['provider'] == 'codex, opencode' and not mixed['rehearsal']
+
+
+@pytest.mark.parametrize('deleted', [True, False])
+async def test_provision_replaces_missing_or_incompatible_team(env, deleted):
+    app, repo, original = env
+    project = repo['project_id']
+
+    def edit(db):
+        generation, lib = ef.force_catalog._stored(db, project)
+        if deleted:
+            lib['forces'].clear()
+        else:
+            lib['forces'][0]['stages'][0]['approval'] = False
+        ef.force_catalog.save(db, ef.OWNER, project, {**lib, 'generation': generation})
+
+    ef._host(app.ctx).session.write(edit)
+    new = await ef.provision(app.app, project)
+    assert new['team_id'] != original['team_id'] and new in await ef.teams(app.app)
+    assert new == await ef.provision(app.app, project)
