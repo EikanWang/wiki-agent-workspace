@@ -896,7 +896,70 @@ sending issue content to the configured agent. A live turn may incur charges. De
 shortened. Inspect each suggestion, especially dependencies and shared conflict keys, before applying
 it. For example, make a UI change depend on its API change if the API must land first. Give two schema
 changes the same conflict key if either can go first but they must not run together. A possible duplicate
-is a hint for you to investigate; applying a suggestion never closes the issue.
+is a hint for you to investigate; applying a suggestion never closes the issue. You can also set these
+yourself: expand an item in **Backlog**, choose its priority, add the items that **Must land first** and
+its **Conflict keys**, then **Save triage**.
+
+**Choose a team.** In **Teams**, pick a saved Task Force for each repository and **Use this team**. Only
+Task Forces that implement and then verify with separate engineer and QA pools are listed
+([requirements](ENGINEERING_TEAMS.md)); **Open in Studio** changes roles, models or workflows. If you
+have none, **Create a ready-made team**: select the **Studio project**, an optional **Team name**
+and the **Team type**, then **Create and use team**. A **Rehearsal (simulated)** team produces canned
+replies and changes no code. Use it to learn the flow. A **Live** team needs a **Provider** and, optionally,
+a **Model**; it calls that provider and may incur charges.
+
+**Run work.** In **Backlog**, **Queue** one item, or tick several and use **Queue N**, **Hold N** or
+**Priority**. Queued items start by priority within the repository's **At once** limit. An item waits
+while a prerequisite has not merged or another unlanded item shares one of its conflict keys; the reason
+is shown on the item. Each attempt works in its own worktree, so your checkout stays untouched. **Hold**
+keeps an item out of the queue. Removing a repository deletes its Engineering settings, backlog and
+history only; the checkout, issues and pull requests stay.
+
+**Follow a mission.** **Missions** shows each item's status, branch, commit, **Attempt history** and the
+**Evidence** of the independent verification. A failed item gives its reason; **Retry** starts the next
+attempt until **Attempts per item** is used up. **Refresh usage** reads the tokens measured so far. A
+value shown as unknown was not measured; it is never counted as zero.
+
+**Publish and merge.** A verified change waits in **Pull Requests** under **Ready to publish**.
+**Publish** pushes the verified commit to its own branch and opens a draft pull request linking the
+issue. **Mark ready for review** takes it out of draft. **Refresh** reads CI, approval and review
+feedback from GitHub. **Request revision** sends your feedback, or the reviewer's, into a new attempt;
+after fresh verification, **Publish** updates the same pull request. **Merge** is offered when the pull
+request is open, its head is the verified commit, CI passed and no feedback is unresolved. A repository
+without CI checks cannot be merged from here. If GitHub queues the merge, the item stays in review until
+GitHub confirms it.
+
+> **Example: A reviewer asks for a change.** Refresh the pull request, open **Request revision**, keep or
+> edit the feedback and **Send revision**. When the item is verified again, **Publish** updates the pull
+> request. The earlier approval no longer counts, because the commit changed.
+
+**When something stops.** Engineering holds an item instead of guessing. If a GitHub action was
+interrupted, check the pull request on GitHub, then **Release** the item and **Publish** again; an
+existing pull request is reused. If the pull request's head is not the published commit, someone else
+pushed to the branch: inspect it before continuing. A pull request closed without merging holds the item
+and does not satisfy items that depend on it.
+
+**Automation.** Each repository has a **Policy**. Every policy includes the previous ones:
+
+| Policy | What runs without you |
+| --- | --- |
+| **Manual** | Nothing. |
+| **Assisted** (default) | Pull request status is refreshed. |
+| **Autonomous development** | Also publishes verified work as a draft pull request and updates it after a verified revision. |
+| **Autonomous maintenance** | Also queues eligible backlog issues, retries failed runs and revises for CI or review feedback, within the attempt limit. |
+| **Fully automated** | Also merges with a current approval and passing checks, under GitHub's protection rules. |
+
+**Eligible labels** limits which issues the last two policies queue (empty: every open issue); local
+tasks are never queued automatically. **Token limit per issue** stops new attempts once an issue has
+used that many tokens across all attempts (0: no limit). With a limit, an issue whose usage cannot be
+measured is held. Dollar costs are not recorded yet: cost shows as unknown once work has run, and it
+cannot be limited.
+**Pause** stops new dispatches while running work continues. **Sync issues on a schedule** only reads
+issues. Start with **Manual** or **Assisted**, one repository and one item, and widen the policy after
+you have reviewed a result.
+
+**Analytics** counts items by status and repository, how many reach merge, attempts per merge, and the
+measured tokens and cost.
 
 ## PR Development
 

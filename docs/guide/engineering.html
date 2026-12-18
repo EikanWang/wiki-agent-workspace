@@ -8,6 +8,7 @@
 <header><a href="index.html">Wiki Agent Workspace / User guide</a></header>
 <main>
 <h1 id="engineering">Engineering</h1>
+<details><summary>On this page</summary><ul><li><a href="#topic-11">Connect and plan</a></li><li><a href="#topic-14">Suggest triage</a></li><li><a href="#topic-17">Choose a team</a></li><li><a href="#topic-20">Run work</a></li><li><a href="#topic-23">Follow a mission</a></li><li><a href="#topic-26">Publish and merge</a></li><li><a href="#topic-34">When something stops</a></li><li><a href="#topic-37">Automation</a></li><li><a href="#topic-94">Eligible labels</a></li><li><a href="#topic-97">Analytics</a></li></ul></details>
 <p>Open <strong>Engineering</strong> as the local owner. Start with a trusted checkout and a single issue. The
 <a href="../ENGINEERING.md">Engineering design</a> describes the full lifecycle and automation policies.</p>
 <blockquote>
@@ -24,7 +25,85 @@ sending issue content to the configured agent. A live turn may incur charges. De
 shortened. Inspect each suggestion, especially dependencies and shared conflict keys, before applying
 it. For example, make a UI change depend on its API change if the API must land first. Give two schema
 changes the same conflict key if either can go first but they must not run together. A possible duplicate
-is a hint for you to investigate; applying a suggestion never closes the issue.</p>
+is a hint for you to investigate; applying a suggestion never closes the issue. You can also set these
+yourself: expand an item in <strong>Backlog</strong>, choose its priority, add the items that <strong>Must land first</strong> and
+its <strong>Conflict keys</strong>, then <strong>Save triage</strong>.</p>
+<p id="topic-17"><strong>Choose a team.</strong> In <strong>Teams</strong>, pick a saved Task Force for each repository and <strong>Use this team</strong>. Only
+Task Forces that implement and then verify with separate engineer and QA pools are listed
+(<a href="../ENGINEERING_TEAMS.md">requirements</a>); <strong>Open in Studio</strong> changes roles, models or workflows. If you
+have none, <strong>Create a ready-made team</strong>: select the <strong>Studio project</strong>, an optional <strong>Team name</strong>
+and the <strong>Team type</strong>, then <strong>Create and use team</strong>. A <strong>Rehearsal (simulated)</strong> team produces canned
+replies and changes no code. Use it to learn the flow. A <strong>Live</strong> team needs a <strong>Provider</strong> and, optionally,
+a <strong>Model</strong>; it calls that provider and may incur charges.</p>
+<p id="topic-20"><strong>Run work.</strong> In <strong>Backlog</strong>, <strong>Queue</strong> one item, or tick several and use <strong>Queue N</strong>, <strong>Hold N</strong> or
+<strong>Priority</strong>. Queued items start by priority within the repository's <strong>At once</strong> limit. An item waits
+while a prerequisite has not merged or another unlanded item shares one of its conflict keys; the reason
+is shown on the item. Each attempt works in its own worktree, so your checkout stays untouched. <strong>Hold</strong>
+keeps an item out of the queue. Removing a repository deletes its Engineering settings, backlog and
+history only; the checkout, issues and pull requests stay.</p>
+<p id="topic-23"><strong>Follow a mission.</strong> <strong>Missions</strong> shows each item's status, branch, commit, <strong>Attempt history</strong> and the
+<strong>Evidence</strong> of the independent verification. A failed item gives its reason; <strong>Retry</strong> starts the next
+attempt until <strong>Attempts per item</strong> is used up. <strong>Refresh usage</strong> reads the tokens measured so far. A
+value shown as unknown was not measured; it is never counted as zero.</p>
+<p id="topic-26"><strong>Publish and merge.</strong> A verified change waits in <strong>Pull Requests</strong> under <strong>Ready to publish</strong>.
+<strong>Publish</strong> pushes the verified commit to its own branch and opens a draft pull request linking the
+issue. <strong>Mark ready for review</strong> takes it out of draft. <strong>Refresh</strong> reads CI, approval and review
+feedback from GitHub. <strong>Request revision</strong> sends your feedback, or the reviewer's, into a new attempt;
+after fresh verification, <strong>Publish</strong> updates the same pull request. <strong>Merge</strong> is offered when the pull
+request is open, its head is the verified commit, CI passed and no feedback is unresolved. A repository
+without CI checks cannot be merged from here. If GitHub queues the merge, the item stays in review until
+GitHub confirms it.</p>
+<blockquote>
+<p><strong>Example: A reviewer asks for a change.</strong> Refresh the pull request, open <strong>Request revision</strong>, keep or
+edit the feedback and <strong>Send revision</strong>. When the item is verified again, <strong>Publish</strong> updates the pull
+request. The earlier approval no longer counts, because the commit changed.</p>
+</blockquote>
+<p id="topic-34"><strong>When something stops.</strong> Engineering holds an item instead of guessing. If a GitHub action was
+interrupted, check the pull request on GitHub, then <strong>Release</strong> the item and <strong>Publish</strong> again; an
+existing pull request is reused. If the pull request's head is not the published commit, someone else
+pushed to the branch: inspect it before continuing. A pull request closed without merging holds the item
+and does not satisfy items that depend on it.</p>
+<p id="topic-37"><strong>Automation.</strong> Each repository has a <strong>Policy</strong>. Every policy includes the previous ones:</p>
+<table>
+<thead>
+<tr>
+<th>Policy</th>
+<th>What runs without you</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Manual</strong></td>
+<td>Nothing.</td>
+</tr>
+<tr>
+<td><strong>Assisted</strong> (default)</td>
+<td>Pull request status is refreshed.</td>
+</tr>
+<tr>
+<td><strong>Autonomous development</strong></td>
+<td>Also publishes verified work as a draft pull request and updates it after a verified revision.</td>
+</tr>
+<tr>
+<td><strong>Autonomous maintenance</strong></td>
+<td>Also queues eligible backlog issues, retries failed runs and revises for CI or review feedback, within the attempt limit.</td>
+</tr>
+<tr>
+<td><strong>Fully automated</strong></td>
+<td>Also merges with a current approval and passing checks, under GitHub's protection rules.</td>
+</tr>
+</tbody>
+</table>
+<p id="topic-94"><strong>Eligible labels</strong> limits which issues the last two policies queue (empty: every open issue); local
+tasks are never queued automatically. <strong>Token limit per issue</strong> stops new attempts once an issue has
+used that many tokens across all attempts (0: no limit). With a limit, an issue whose usage cannot be
+measured is held. Dollar costs are not recorded yet: cost shows as unknown once work has run, and it
+cannot be limited.
+<strong>Pause</strong> stops new dispatches while running work continues. <strong>Sync issues on a schedule</strong> only reads
+issues. Start with <strong>Manual</strong> or <strong>Assisted</strong>, one repository and one item, and widen the policy after
+you have reviewed a result.</p>
+<p id="topic-97"><strong>Analytics</strong> counts items by status and repository, how many reach merge, attempts per merge, and the
+measured tokens and cost.</p>
 <nav><span>← <a href="monitors-saved-github-searches.html">Monitors (saved GitHub searches)</a></span><span><a href="pr-development.html">PR Development</a> →</span></nav>
 </main>
 </html>
