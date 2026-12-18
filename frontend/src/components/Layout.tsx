@@ -72,7 +72,7 @@ export interface Prefs {
   /** the sidebar's list (folders, projects, PRs…) next to the activity bar; folded: only the activity bar shows */
   listOpen: boolean;
   /** what the sidebar shows (activity bar): the file tree or the GitHub review queue */
-  sidebarView: "files" | "sessions" | "reviews" | "development" | "local" | "agents" | "terminal" | "insights" | "radar" | "todos" | "machines" | "agentstudio";
+  sidebarView: "files" | "sessions" | "reviews" | "development" | "local" | "agents" | "terminal" | "insights" | "radar" | "todos" | "machines" | "agentstudio" | "engineering";
   panelOpen: boolean;
   tocOpen: boolean;
   /** the middle column (document / PR) is folded and the discussion panel takes its width */
