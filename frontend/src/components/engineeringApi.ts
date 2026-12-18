@@ -13,14 +13,16 @@ export interface Repo {
   id: string; slug: string; path: string; base: string; project_id: string; team_id: string; setup: string;
   mode: Mode; paused: boolean; concurrency: number; max_attempts: number; labels: string[]; auto_sync: boolean; error: string;
 }
+export interface Candidate { pr_number: number; pr_url: string; pr_state: string; head_sha: string; pr_base: string; marked?: boolean }
 export interface Item {
+  reason_code: string; issue_closed: boolean; feedback_omitted: number;
   launching: boolean; publication_pending: boolean;
-  abandoned_prs: { attempt: number; pr_number: number; pr_url: string; pr_state: string; head_sha: string; pr_base: string; detail: string }[];
+  abandoned_prs: (Candidate & { attempt: number; detail: string })[];
   merge_queued?: boolean; pr_base?: string; run_key?: string;
   source: "github" | "manual"; held_from: Status | ""; intent: "publish" | "ready" | "merge" | "";
   published_sha: string; created_at: string; updated_at: string;
   missions: { attempt: number; run_key: string; project_id?: string; mission_id: string; kind: "run" | "revision"; status: string;
-    authority?: "owner" | "queue" | "retry" | "revise"; candidate?: string; started_at: string; finished_at: string; detail?: string }[];
+    authority?: "owner" | "queue" | "retry" | "revise"; candidate?: string; reselect?: boolean; started_at: string; finished_at: string; detail?: string }[];
   id: string; repo_id: string; title: string; body: string; number: number | null; url: string; labels: string[];
   priority: Priority; depends_on: string[]; conflicts: string[]; status: Status; detail: string; mission_id: string;
   attempt: number; commit: string; branch: string; base_sha: string; evidence: string; pr_number: number | null;
@@ -63,34 +65,34 @@ export const ACTION_LABEL: Record<Action, string> = {
 
 /** Whether the action applies to the item in its current state (the server decides in the end). */
 export const releases = (i: Item) => i.status === "held" && ["verified", "review", "merged"].includes(i.held_from);
-// A later sync may clear the private issue_closed flag without updating the hold reason.
-export const issueBlocked = (i: Item, r?: Repo) => i.status === "closed" || (i.source === "github"
-  && /(^Issue (closed|is closed, locked|location changed)|Its issue was closed on GitHub)/.test(i.detail)
-  && !(r?.synced_at && !r.error && i.updated_at && Date.parse(r.synced_at) > Date.parse(i.updated_at)));
+export const issueBlocked = (i: Item) => i.status === "closed" || i.issue_closed;
+export const disputedIdentity = (i: Item) => ["identity_unconfirmed", "candidate_confirmation"].includes(i.reason_code);
 export const baseMismatch = (i: Item, r?: Repo) => !!(i.pr_number && !done(i.status) && (i.pr_base
-  ? r && i.pr_base !== r.base : i.detail.startsWith("PR targets an unknown base;")));
+  ? r && i.pr_base !== r.base : i.reason_code === "target_changed"));
 export const unlanded = (i: Item) => !done(i.status) && !!(["running", "verified", "review"].includes(i.status)
   || i.publication_pending || i.branch || i.pr_number || i.commit || i.intent);
 export const missingLaunch = (i: Item) => i.status === "running" && !i.mission_id;
 export const verifiedHead = (i: Item) => !!i.commit && i.commit === i.published_sha && i.commit === i.head_sha;
 export function can(item: Item, action: Action, repo?: Repo): boolean {
-  if (item.launching) return false;
+  if (item.launching || item.reason_code === "attempt_unknown") return false;
   if (item.publication_pending) return action === "refresh" || action === "abandon";
-  if (action === "refresh") return missingLaunch(item) ? !!item.run_key : item.status !== "merged" && (item.pr_number != null || item.status === "running");
+  if (action === "refresh") return item.status !== "merged" && (item.pr_number != null || item.status === "running" || item.reason_code === "publication_absent");
+  if (action === "abandon" && disputedIdentity(item) && item.status === "held" && item.held_from !== "merged" && unlanded(item) && (!item.intent || item.intent === "publish")) return true;
   if (item.intent) return false;
   if (action === "release-launch") return missingLaunch(item);
   if (item.merge_queued) return false;
+  if (action === "edit") return true;
   if (item.status === "held" && item.held_from === "merged") return action === "queue";
+  if (item.reason_code === "confirmation_pending" || (item.reason_code === "github_error" && ["closed", "merged"].includes(item.pr_state))) return false;
   if (action === "abandon") return item.status !== "running" && unlanded(item)
     && (!item.pr_number || (item.status === "held" && ["closed", "merged"].includes(item.pr_state)));
-  if (action === "edit") return true;
   if (["closed", "merged"].includes(item.pr_state) || baseMismatch(item, repo)) return false;
   const budget = !repo || item.attempt < repo.max_attempts;
   const review = item.status === "review" && item.pr_number != null && verifiedHead(item);
   switch (action) {
-    case "queue": return releases(item) || (budget && !issueBlocked(item, repo) && ["backlog", "held", "failed"].includes(item.status));
+    case "queue": return releases(item) || (budget && !issueBlocked(item) && ["backlog", "held", "failed"].includes(item.status));
     case "hold": return !done(item.status) && item.status !== "running" && item.status !== "held";
-    case "retry": return budget && !issueBlocked(item, repo) && (item.status === "failed" || (item.status === "held" && item.held_from === "failed"));
+    case "retry": return budget && !issueBlocked(item) && (item.status === "failed" || (item.status === "held" && item.held_from === "failed"));
     case "publish": return item.status === "verified" && !!item.branch;
     case "ready": return review && item.pr_state === "draft";
     case "merge": return review && item.pr_state === "open" && item.ci === "passed" && !item.feedback && (repo?.mode !== "automatic" || item.approved);

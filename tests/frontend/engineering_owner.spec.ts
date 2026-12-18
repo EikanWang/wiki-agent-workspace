@@ -65,7 +65,7 @@ test("Engineering owner connects a checkout, edits, queues and holds a local tas
     const added = page.waitForResponse(`**${api}/repos/${rid}/tasks`);
     await id("task-submit").click();
     const task = await (await added).json();
-    expect(task).toMatchObject({ launching: false, publication_pending: false, abandoned_prs: [] });
+    expect(task).toMatchObject({ launching: false, publication_pending: false, abandoned_prs: [], reason_code: "", issue_closed: false, feedback_omitted: 0 });
     const iid = task.id;
     const invalidChoice = await page.request.post(`${api}/items/${iid}/refresh`, {
       headers: { "X-CSRF-Token": csrf_token, Origin: new URL(page.url()).origin }, data: { pr_number: 1 },
@@ -83,7 +83,10 @@ test("Engineering owner connects a checkout, edits, queues and holds a local tas
     await id(`queue-${iid}`).click();
     await page.getByTestId("confirm-ok").click();
     await expect(row).toContainText("Queued");
+    const held = page.waitForResponse(`**${api}/items/${iid}/hold`);
     await id(`hold-${iid}`).click();
+    expect(await (await held).json()).toMatchObject({ reason_code: "owner_hold", issue_closed: false, feedback_omitted: 0 });
+    await expect(row).toContainText("Held by you");
     await expect(row).toContainText("Held");
     const usage = page.waitForResponse(`**${api}/repos/${rid}/usage`);
     await id("nav-analytics").click();
