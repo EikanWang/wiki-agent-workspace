@@ -391,7 +391,8 @@ export default function DiscussionPanel({
           ))}
           <div ref={bottomRef} />
         </section>
-        <SelectionAsk container={messagesRef} hint={side ? "Added to this side question" : "Added to this discussion"} testId="thread-sel-ask" conversation={() => thread}
+        {/* (one per discussion: an open box, its quote and inputs, never go to another one) */}
+        <SelectionAsk key={thread.id} container={messagesRef} hint={side ? "Added to this side question" : "Added to this discussion"} testId="thread-sel-ask" conversation={() => thread}
           quote={{ label: "Quote in reply", onQuote: (p) => { setText((t) => withQuote(t, p.quote)); focusAtEnd(replyRef); } }}
           extra={<AgentPicker feature={thread.diff ? "diff" : agentFeature} project={agentProject}
             sessionId={sessionChoice === "new" ? null : sessionChoice === "__last__" ? thread.last_session_id : sessionChoice} value={quoteAgent} onChange={setQuoteAgent} />}
@@ -844,7 +845,7 @@ function FlatPanel({ threads, sessions, sessionsById, defaultSessionId, liveJob,
         ) : (
           <div className="muted small">Select text in {side ? "an answer of the chat to ask the first side question" : "the document to start the first discussion"}.</div>
         )}
-        <ComposerInputs pics={pics} />
+        <ComposerInputs pics={pics} disabled={!target} />
         <textarea value={text} onChange={(e) => setText(e.target.value)} disabled={!target} placeholder={target ? `Continue the discussion (${COMPOSER_HINT}; ${INPUTS_HINT})` : "No discussion yet"} onKeyDown={(e) => composerKeyDown(e, () => void send(), setText)} rows={3} data-testid="flat-reply-input" />
         <div className="composer-row">
           <select value={sessionChoice} onChange={(e) => setSessionChoice(e.target.value)} data-testid="flat-reply-session">

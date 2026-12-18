@@ -354,11 +354,13 @@ async def _chat_on(ctx: AppContext, repo: str, ids: list[str], body: ChatIn, mat
         q = (f"Here are the reports of {repo} for {', '.join(label(r) for r in reps)}. Compare them: what changed between them, "
              "what is new in each, and the three things I should look at first, with their links.")
     asked = body.question.strip()
+    # (a default question only for a message of no inputs: inputs sent alone go without a made-up text)
+    inputs = bool(body.items)
     if quote:
         quoted = "\n".join("> " + line for line in quote.splitlines())
-        q = (f"About this part of the {noun if len(reps) == 1 else 'reports'}:\n\n{quoted}\n\n"
-             + (asked or "Explain it: what it is about, why it matters, and what I should look at, with the links."))
-    elif asked:
+        q = (f"About this part of the {noun if len(reps) == 1 else 'reports'}:\n\n{quoted}"
+             + (f"\n\n{asked}" if asked else "" if inputs else "\n\nExplain it: what it is about, why it matters, and what I should look at, with the links."))
+    elif asked or inputs:
         q = asked
     t = await ThreadService(sctx).create_thread(chat["document_id"], ThreadCreateIn(version_sha256=opened["sha256"], question=q,
                                                                                    whole_document=True, chat_brief=brief,

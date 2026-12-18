@@ -35,6 +35,21 @@ async function call(page: Page, method: string, path: string, body?: unknown): P
   }, { method, path, body });
 }
 
+/** Selects `text` inside the first element matching `root` (as a mouse would), for the selection boxes. */
+const selectIn = (page: Page, root: string, text: string) => page.evaluate(({ root, text }) => {
+  const el = document.querySelector(root)!;
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  let n = walker.nextNode() as Text | null;
+  while (n && n.data.indexOf(text) < 0) n = walker.nextNode() as Text | null;
+  const i = n!.data.indexOf(text);
+  const range = document.createRange();
+  range.setStart(n!, i);
+  range.setEnd(n!, i + text.length);
+  window.getSelection()!.removeAllRanges();
+  window.getSelection()!.addRange(range);
+  el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+}, { root, text });
+
 function sentTo(page: Page, re: RegExp) {
   const sent: any[] = [];
   page.on("request", (q) => { if (re.test(new URL(q.url()).pathname) && q.method() === "POST") sent.push(q.postDataJSON()); });
@@ -69,7 +84,9 @@ test("a to-do's ask box keeps its own inputs, sends them alone without made-up t
     ask = await open(one.id, `Inputs one ${tag}`);
     await expect(ask.getByTestId("mixed-item")).toHaveCount(2);
     await expect(ask.getByTestId("ask-document-send")).toBeEnabled(); // (inputs alone can go)
+    const started = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/v1/todos/discuss" && r.request().method() === "POST");
     await ask.getByTestId("ask-document-send").click();
+    const disc0 = await (await started).json();
     await expect.poll(() => sent.length).toBe(1);
     expect(sent[0].discussion).toBe(`todo:${one.id}`);
     expect(sent[0].question ?? "").toBe("");
@@ -77,8 +94,15 @@ test("a to-do's ask box keeps its own inputs, sends them alone without made-up t
     const disc = page.getByTestId("insights-disc");
     const asked = disc.locator('[data-testid="message-user"]').first();
     await expect(asked.getByTestId("msg-input-name")).toHaveText([`one-${tag}.txt`, "one.png"], { timeout: 20000 });
-    await expect(asked).not.toContainText("Please look");
     await expect(asked.getByTestId("msg-image")).toHaveCount(1);
+    // no made-up text either here or from the server (none of its default questions): the message is its inputs
+    for (const text of ["Please look", "Help me follow up", "Explain it"]) await expect(asked).not.toContainText(text);
+    const stored = await page.evaluate(async ({ doc, ws }) =>
+      (await (await fetch(`/api/v1/documents/${doc}/threads`, { headers: { "X-Workspace": ws } })).json()), { doc: disc0.document_id, ws: disc0.workspace_id });
+    const thread = stored.threads.find((t: any) => t.id === disc0.thread_id);
+    expect(thread.messages[0].role).toBe("user");
+    expect(thread.messages[0].content).toBe("");
+    expect(thread.messages[0].items.map((i: any) => i.name)).toEqual([`one-${tag}.txt`, "one.png"]);
     // the discussion made, its ask box (now in the to-do's document) still the to-do's own: empty after the send
     await disc.getByTestId("thread-back").click();
     await expect(disc.getByTestId("ask-document").getByTestId("mixed-item")).toHaveCount(0);
@@ -168,5 +192,98 @@ test("a Diff question box drops its inputs on Cancel and on Escape", async ({ pa
   }
   await line.click();
   await expect(page.getByTestId("diff-composer").getByTestId("mixed-item")).toHaveCount(0);
+  expect(errs).toEqual([]);
+});
+
+test("an open selection box of the highlights does not follow to another day", async ({ page }) => {
+  const errs: string[] = [];
+  page.on("pageerror", (e) => errs.push(String(e)));
+  await login(page);
+  const sent = sentTo(page, /\/highlights\/chat$/);
+  await page.getByTestId("activity-insights").click();
+  await page.locator('[data-testid="insights-repo"][data-repo="pytorch/pytorch"]').click();
+  await page.getByTestId("insights-tab-highlights").click();
+  await page.getByTestId("insights-hl-view-day").click();
+  await page.getByTestId("insights-hl-since").fill("2026-11-08");
+  const days = page.locator(".insights-list").getByTestId("insights-hl-day");
+  await days.locator('xpath=self::*[@data-day="2026-11-10"]').click();
+  await expect(page.getByTestId("insights-hl-day-list")).toHaveAttribute("data-day", "2026-11-10");
+  await selectIn(page, '[data-testid="insights-highlights"] .insights-report-text', "XCCL all-gather");
+  await page.getByTestId("insights-sel-open").click();
+  const box = page.getByTestId("insights-sel");
+  await expect(page.getByTestId("insights-sel-quote")).toHaveText("XCCL all-gather");
+  await choose(box, file("day-one.txt", "text/plain", "for the 10th"));
+  await expect(box.getByTestId("mixed-item")).toHaveCount(1);
+  await page.getByTestId("insights-sel-input").fill("About the 10th?");
+  // another day: the box (its quote, question and inputs) is gone, a new one starts empty
+  await days.locator('xpath=self::*[@data-day="2026-11-09"]').click();
+  await expect(page.getByTestId("insights-hl-day-list")).toHaveAttribute("data-day", "2026-11-09");
+  await expect(page.getByTestId("insights-sel-quote")).toHaveCount(0);
+  await expect(page.getByTestId("insights-sel-input")).toHaveCount(0);
+  const word = (await page.locator('[data-testid="insights-highlights"] [data-testid="insights-hl"]').first().innerText()).trim().split(/\s+/).find((w) => w.length > 3)!;
+  await selectIn(page, '[data-testid="insights-highlights"] .insights-report-text', word);
+  await page.getByTestId("insights-sel-open").click();
+  await expect(page.getByTestId("insights-sel-quote")).toHaveText(word);
+  await expect(page.getByTestId("insights-sel-input")).toHaveValue("");
+  await expect(box.getByTestId("mixed-item")).toHaveCount(0);
+  expect(sent).toEqual([]);
+  expect(errs).toEqual([]);
+});
+
+test("an open selection box of a discussion does not follow to another discussion", async ({ page, ownDocs }) => {
+  const errs: string[] = [];
+  page.on("pageerror", (e) => errs.push(String(e)));
+  await login(page);
+  const doc = await ownDocs.create("Sel switch"); // (its text: "Agent preferences are asked about here.")
+  await ownDocs.open(doc);
+  const open = await (await page.request.get(`/api/v1/documents/open?path=${encodeURIComponent(doc.rel)}`)).json();
+  const text = "Agent preferences are asked about here.";
+  const at = (open.text ?? open.content ?? "").indexOf(text);
+  const ids: string[] = [];
+  for (const quote of ["Agent preferences", "asked about here"]) {
+    const start = Math.max(0, at) + text.indexOf(quote);
+    const r = await call(page, "POST", `/documents/${doc.id}/threads`, { version_sha256: open.sha256, quote, start, end: start + quote.length, question: `What is “${quote}”?` });
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    ids.push(r.body.thread_id);
+  }
+  await page.reload();
+  await expect(page.getByTestId("markdown-body").locator("h1")).toHaveText(doc.heading, { timeout: 15000 });
+  const mark = (id: string) => page.getByTestId("markdown-body").locator(`mark[data-thread-id="${id}"]`).first();
+  const panel = page.getByTestId("discussion-panel");
+  await mark(ids[0]).click();
+  await expect(panel.locator('[data-testid="message-user"]').first()).toContainText("Agent preferences");
+  await expect(panel.locator('[data-testid="message-agent"][data-status="completed"]').first()).toBeVisible({ timeout: 20000 });
+  const word = (await panel.locator(".msg.agent").first().innerText()).trim().split(/\s+/).find((w) => w.length > 3)!;
+  await selectIn(page, '[data-testid="discussion-panel"] .msg.agent', word);
+  await page.getByTestId("thread-sel-ask-open").click();
+  const box = page.getByTestId("thread-sel-ask");
+  await expect(page.getByTestId("thread-sel-ask-quote")).toHaveText(word);
+  await choose(box, file("for-the-first.txt", "text/plain", "about the first"));
+  await expect(box.getByTestId("mixed-item")).toHaveCount(1);
+  // the other discussion opened from the document: the first one's box (quote, inputs) does not come along
+  await mark(ids[1]).click();
+  await expect(panel.locator('[data-testid="message-user"]').first()).toContainText("asked about here");
+  await expect(page.getByTestId("thread-sel-ask-quote")).toHaveCount(0);
+  await expect(page.getByTestId("thread-sel-ask").getByTestId("mixed-item")).toHaveCount(0);
+  expect(errs).toEqual([]);
+});
+
+test("the flat stream's reply inputs cannot be used before there is a discussion", async ({ page, ownDocs }) => {
+  const errs: string[] = [];
+  page.on("pageerror", (e) => errs.push(String(e)));
+  await login(page);
+  const doc = await ownDocs.create("Flat inputs");
+  await ownDocs.open(doc);
+  await page.getByTestId("mode-flat").click();
+  try {
+    const panel = page.getByTestId("discussion-panel");
+    await expect(panel.getByTestId("flat-reply-input")).toBeDisabled();
+    const inputs = panel.getByTestId("mixed-inputs").last();
+    await expect(inputs.getByTestId("mixed-choose")).toBeDisabled();
+    await expect(inputs.getByTestId("mixed-write")).toBeDisabled();
+    await expect(panel.getByTestId("flat-reply-send")).toBeDisabled();
+  } finally {
+    await page.getByTestId("mode-individual").click(); // (the mode is kept: back to the usual one)
+  }
   expect(errs).toEqual([]);
 });

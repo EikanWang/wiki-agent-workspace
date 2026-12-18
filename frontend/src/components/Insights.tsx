@@ -1184,7 +1184,7 @@ function Highlights({ repo, tabs, onRan, enabled, onOpenPr, sessions }: { repo: 
           )}
           </div>
           {total > 0 && (
-            <SelectionAsk container={textRef} within=".insights-report-text" label="Discuss this" sendLabel="Start discussion" optional testId="insights-sel"
+            <SelectionAsk key={discKey ?? ""} container={textRef} within=".insights-report-text" label="Discuss this" sendLabel="Start discussion" optional testId="insights-sel"
               hint="A new discussion in the panel on the right, with the highlights shown as its material"
               extra={<><DiscussFolders repo={repo} dirs={dirs} onChange={setDirs} />{disc.picker}</>}
               onAsk={async (part, question, items, format) => { await chat({ quote: part.quote, question, items, dirs, answer_format: format }); setDirs([]); }} />

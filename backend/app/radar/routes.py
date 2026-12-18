@@ -410,10 +410,13 @@ async def discuss(body: DiscussIn, request: Request, ctx: AppContext = Depends(r
         had = kv_get(ctx, f"context:chat:{rt.id}:{chat['path']}", []) or []
         kv_put(ctx, f"context:chat:{rt.id}:{chat['path']}", list(dict.fromkeys([*had, *dirs])))
     quote, asked = body.quote.strip(), body.question.strip()
+    # (a default question only for a message of no inputs: inputs sent alone go without a made-up text)
+    inputs = bool(body.items)
     if quote:
         quoted = "\n".join("> " + line for line in quote.splitlines())
-        q = f"About this part of it:\n\n{quoted}\n\n" + (asked or "Explain it: what it is about, why it matters, and what I should look at, with the links.")
-    elif asked:
+        q = f"About this part of it:\n\n{quoted}" + (
+            f"\n\n{asked}" if asked else "" if inputs else "\n\nExplain it: what it is about, why it matters, and what I should look at, with the links.")
+    elif asked or inputs:
         q = asked
     sctx = replace(ctx, documents=rt.docs, locks=rt.locks, watcher=rt.watcher, workspace_id=rt.id, workspace_root=rt.root)
     opened = rt.docs.open_document(chat["path"])
