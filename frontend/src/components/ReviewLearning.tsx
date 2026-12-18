@@ -1,10 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, DevWorkspace, del, get, patch, post, put } from "../api";
 import ModelChoice, { ModelChoiceValue } from "./ModelChoice";
 import { confirmAction } from "./Confirm";
 import { writeClipboard } from "../clipboard";
 import { renderGithubMarkdown } from "../markdown";
-import { writePersistentState } from "../persist";
 
 /**
  * Review learning: what you do with the agent's review suggestions (apply, edit, discard with a reason) and the
@@ -106,9 +105,14 @@ export function LearningSettings() {
   const [err, setErr] = useState<string | null>(null);
   const [filter, setFilter] = useState<Lesson["status"] | null>(null);
   const [adding, setAdding] = useState<{ text: string; scope: string } | null>(null);
+  // the latest load wins: an older answer arriving after a newer one (a poll while a change reloaded) would show an
+  // outdated lesson, whose revision the next step would then be refused for
+  const loads = useRef(0);
   const load = useCallback(async () => {
+    const n = ++loads.current;
     try {
       const x = await get<Overview>("/review-learning");
+      if (n !== loads.current) return;
       setO(x);
       setFilter((f) => f ?? (x.proposed ? "proposed" : "active"));
       void refreshLearningSummary();
@@ -277,7 +281,7 @@ function LessonKindRow({ lesson: l, set }: { lesson: Lesson; set: (b: Record<str
         title={locked ? "Its check is recorded in the repository: reset its enforcement to change the kind" : "How this lesson is best enforced. Only a contextual lesson needs the agent's judgement; the others can become a check in the repository."}>
         {KINDS.map(([k, label, hint]) => <option key={k} value={k} title={hint}>{label} — {hint.split(":")[0]}</option>)}
       </select>
-      {!reviewed && l.status !== "proposed" && l.status !== "rejected" && (
+      {!reviewed && !l.suggested_kind && l.status !== "proposed" && l.status !== "rejected" && (
         <button className="link-btn small" onClick={() => void set({ kind })} data-testid="learning-kind-confirm" title="Keep this kind: your decision from now on">Confirm kind</button>
       )}
       {l.suggested_kind && l.suggested_kind !== kind && (
@@ -363,11 +367,17 @@ function EnforcementBox({ lesson: l, run, set }: { lesson: Lesson; run: (fn: () 
       setCopied((e as ApiError).message);
     }
   };
-  const handOff = () => {
-    writePersistentState(`dev.compose.${dev}`, enforcementTask(l));
-    writePersistentState(`dev.kind.${dev}`, "implement");
-    window.dispatchEvent(new CustomEvent("waw:open-dev", { detail: { id: dev } }));
-  };
+  // the workspace opens with the task in its composer (asking first if it holds unsent text); nothing is sent
+  const handOff = () => window.dispatchEvent(new CustomEvent("waw:open-dev", { detail: { id: dev, task: enforcementTask(l) } }));
+  // the lesson changed (another tab, or a refused step reloaded it): a form opened on the old one closes
+  const seen = useRef(l.revision);
+  useEffect(() => {
+    if (seen.current === l.revision) return;
+    seen.current = l.revision;
+    setForm(null);
+    setProof("");
+    setFp(l.false_positives ?? 0);
+  }, [l.revision, l.false_positives]);
   return (
     <div className="learning-enforcement" data-testid="learning-enforcement" data-state={enf}>
       <div className="small"><span className={`chip enforcement ${enf}`} data-testid="learning-enforcement-state">{enf === "candidate" ? "candidate" : enf === "generated" ? "draft ready" : enf}</span> {ENFORCEMENT_TEXT[enf]}</div>

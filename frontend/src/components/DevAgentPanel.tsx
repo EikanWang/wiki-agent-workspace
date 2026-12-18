@@ -10,6 +10,7 @@ import { composerKeyDown } from "./keys";
 import { PASTE_HINT, PictureStrip, picturesOnly, usePictures } from "./Pictures";
 import { AnswerFormatSwitch } from "./HtmlAnswer";
 import { useConversationFormat } from "../answerFormat";
+import { chooseAction } from "./Confirm";
 
 export const DEV_KINDS: { id: string; label: string; hint: string; pr?: boolean }[] = [
   { id: "implement", label: "Implement", hint: "Plan from the wiki, edit, add tests, build and test" },
@@ -25,6 +26,8 @@ export const DEV_KINDS: { id: string; label: string; hint: string; pr?: boolean 
 ];
 
 export interface FileRef { root: string; path: string }
+/** A task handed over from elsewhere: `at` tells one handoff from the next. */
+export interface Handoff { text: string; at: number }
 /** What the web editor has open, for "discuss with … files". */
 export interface EditorFiles { active: FileRef | null; open: FileRef[]; selected: FileRef[] }
 export type FileScope = "none" | "current" | "open" | "selected";
@@ -51,8 +54,9 @@ interface Skill { name: string; description: string; path: string; folder: strin
  * continues the chosen task or starts a new one, with the current file, all open files or the files selected in the
  * explorer as context. The agent gets the skills of every connected folder and project.
  */
-export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {}, onReload, onSessionsChanged, onTurnFinished, files, focusThread, onRevealAnchor, onFold, discussPr, onDiscussionOpened }: {
+export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {}, onReload, onSessionsChanged, onTurnFinished, files, focusThread, onRevealAnchor, onFold, discussPr, onDiscussionOpened, handoff = null, onHandoffTaken }: {
   discussPr: boolean; onDiscussionOpened: () => void;
+  handoff?: Handoff | null; onHandoffTaken?: () => void;
   /** fold the panel (a strip at the right edge shows it again) */
   onFold?: () => void;
   dev: DevWorkspace;
@@ -84,6 +88,32 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
     composer.current?.focus();
     onDiscussionOpened();
   }, [discussPr, onDiscussionOpened, setView, setScope, setKind]);
+  // a handed-over task: a new task of the whole workspace (no thread continued, no editor files, no file anchor);
+  // unsent text in the composer (typed now or kept from before) is never lost: you add the task to it or replace it
+  const textNow = useRef(text);
+  textNow.current = text;
+  const newTask = useRef(false); // keep "new task" while the editor's file or the view changes under it
+  const taken = useRef<number | null>(null);
+  useEffect(() => {
+    if (!handoff || taken.current === handoff.at) return;
+    taken.current = handoff.at;
+    void (async () => {
+      const cur = textNow.current;
+      let next = handoff.text;
+      if (cur.trim() && cur.trim() !== handoff.text.trim()) {
+        const c = await chooseAction({ title: "Unsent message", message: "This workspace's message box holds text you have not sent. Add the handed-over task below it, or replace it?",
+          actions: [{ key: "append", label: "Add below it" }, { key: "replace", label: "Replace it", danger: true }] });
+        if (!c) return onHandoffTaken?.();
+        if (c === "append") next = `${textNow.current.trimEnd()}\n\n${handoff.text}`;
+      }
+      newTask.current = true;
+      setView("all"); setTarget("__new__"); setScope("none"); setKind("implement");
+      setText(next);
+      composer.current?.focus();
+      onHandoffTaken?.();
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [handoff?.at]);
   const activeFile = files?.active ?? null;
   const fileView = view === "file" && !!activeFile;
   const [busy, setBusy] = useState(false);
@@ -113,6 +143,7 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
   }, [threads.length, threads[threads.length - 1]?.messages.length, live?.text.length]);
   useEffect(() => {
     if (!focusThread) return;
+    newTask.current = false;
     setTarget(focusThread.id);
     const ft = threads.find((t) => t.id === focusThread.id);
     const fa = ft ? anchorOf(ft) : null;
@@ -122,7 +153,7 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
 
   const isOfFile = (t: Thread) => { const a = anchorOf(t); return !!a && !!activeFile && a.root === activeFile.root && a.file === activeFile.path; };
   const shown = fileView ? threads.filter(isOfFile) : threads;
-  useEffect(() => { setTarget("__last__"); }, [activeFile?.root, activeFile?.path, view]);
+  useEffect(() => { if (!newTask.current) setTarget("__last__"); }, [activeFile?.root, activeFile?.path, view]);
   const last = shown[shown.length - 1] ?? null;
   const targetThread = target === "__new__" ? null : target === "__last__" ? last : threads.find((t) => t.id === target) ?? last;
   const running = !!pending || (!!live && !["completed", "failed", "cancelled"].includes(live.status));
@@ -167,6 +198,7 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
       pics.clear();
       setJobId(r.job_id);
       if (target === "__new__") setTarget("__last__");
+      newTask.current = false;
       await onReload();
       onSessionsChanged();
     } catch (e) {
@@ -286,7 +318,7 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
           <select value={kind} onChange={(e) => setKind(e.target.value)} title={DEV_KINDS.find((k) => k.id === kind)?.hint} data-testid="dev-kind">
             {kinds.map((k) => <option key={k.id} value={k.id} title={k.hint}>{k.label}</option>)}
           </select>
-          <select value={targetThread ? (target === "__last__" ? "__last__" : targetThread.id) : "__new__"} onChange={(e) => setTarget(e.target.value)} title="Continue a task (the agent keeps its context) or start a new one" data-testid="dev-target">
+          <select value={targetThread ? (target === "__last__" ? "__last__" : targetThread.id) : "__new__"} onChange={(e) => { newTask.current = false; setTarget(e.target.value); }} title="Continue a task (the agent keeps its context) or start a new one" data-testid="dev-target">
             <option value="__new__">{fileView ? `New discussion about ${activeFile!.path.split("/").pop()}` : "New task"}</option>
             {last && <option value="__last__">Continue the latest {fileView ? "discussion" : "task"}</option>}
             {shown.map((t, i) => <option key={t.id} value={t.id}>Continue {label(t, i)}</option>)}

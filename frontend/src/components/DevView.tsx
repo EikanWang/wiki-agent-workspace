@@ -1,7 +1,7 @@
 import { Splitter, followPointer, clearScrollbar, usePane } from "./Split";
 import { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import { AgentSession, ApiError, DevInfo, DevSettings, DevWorkspace, Thread, WorkspaceInfo, del, get, patch, post, subscribeGlobal } from "../api";
-import DevAgentPanel, { CodeAnchor, EditorFiles } from "./DevAgentPanel";
+import DevAgentPanel, { CodeAnchor, EditorFiles, Handoff } from "./DevAgentPanel";
 import DevTerminal from "./DevTerminal";
 import { PrTab, TasksTab } from "./DevTabs";
 import { BenchTab } from "./DevBench";
@@ -20,8 +20,10 @@ const WebIde = lazy(() => import("./webide/WebIde"));
  * A development workspace: the VS Code editor (code-server through the app) on the left, the agent on the right,
  * and below the editor: builds/tests, the worktree's changes (commit, push) and the pull request.
  */
-export default function DevView({ devId, workspaces, sessions, onSessionsChanged, onArchived, onOpenPrReview, projectsFolded, onShowProjects, discussPr, onDiscussionOpened, focus = null }: {
+export default function DevView({ devId, workspaces, sessions, onSessionsChanged, onArchived, onOpenPrReview, projectsFolded, onShowProjects, discussPr, onDiscussionOpened, focus = null, handoff = null, onHandoffTaken }: {
   discussPr: boolean; onDiscussionOpened: () => void;
+  /** a task handed over from elsewhere (an Agent learning enforcement draft): for the agent panel's composer */
+  handoff?: Handoff | null; onHandoffTaken?: () => void;
   /** a task to show in the agent panel (opened from Recent agent sessions) */
   focus?: { id: string; at: number } | null;
   /** the list of workspaces (the sidebar) is folded: » in the toolbar shows it */
@@ -46,6 +48,7 @@ export default function DevView({ devId, workspaces, sessions, onSessionsChanged
   const agentPane = usePane("dev.agent", 380, 240, 1400);
   const agentOpen = !agentPane.folded;
   useEffect(() => { if (discussPr && !agentOpen) agentPane.setFolded(false); }, [discussPr, agentOpen]);
+  useEffect(() => { if (handoff && !agentOpen) agentPane.setFolded(false); }, [handoff, agentOpen]);
   const setAgentOpen = (open: boolean) => { agentPane.setFolded(!open); if (!open) setMainFoldedRaw(false); };
   // the middle (explorer, editor, bottom panel) folded: the agent panel takes the whole width
   const [mainFoldedRaw, setMainFoldedRaw] = usePersistentState(`dev.mainFolded`, false);
@@ -325,7 +328,7 @@ export default function DevView({ devId, workspaces, sessions, onSessionsChanged
         {agentOpen && dev.status === "ready" && (
           <aside className="dev-side" style={{ width: agentPane.size }}>
             <DevAgentPanel dev={dev} sessions={sessions} threads={threads} fileSessions={fileSessions} onReload={loadThreads} onSessionsChanged={onSessionsChanged}
-              discussPr={discussPr} onDiscussionOpened={onDiscussionOpened}
+              discussPr={discussPr} onDiscussionOpened={onDiscussionOpened} handoff={handoff} onHandoffTaken={onHandoffTaken}
               onTurnFinished={() => setRefresh((n) => n + 1)} files={web ? files : null} focusThread={focusThread}
               onRevealAnchor={web ? (a) => setReveal({ anchor: a, at: Date.now() }) : undefined} onFold={() => setAgentOpen(false)} />
           </aside>

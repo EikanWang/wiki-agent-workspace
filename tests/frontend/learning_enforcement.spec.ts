@@ -105,14 +105,14 @@ async function openLearning(page: Page) {
   return page.getByTestId("learning-settings");
 }
 
-test("agent learning: the suggested enforcement kind can be changed before accepting; a newer suggestion and a lesson from before kinds wait for your decision", async ({ page }) => {
+test("agent learning: the suggested enforcement kind can be changed before accepting; undecided kinds (from before kinds, or with a later suggestion) wait for your decision", async ({ page }) => {
   const id = uid();
   const { calls, ready } = fakeLearning(page, [
     lesson(`p-${id}`, { status: "proposed", text: "Never call torch.empty in kernels.", kind: "lint", kind_reviewed: false, enforcement: "candidate", rationale: "Discarded thrice.", revision: "p1" }),
     // stored before enforcement kinds: the backend answers it as an unreviewed prompt lesson
     lesson(`o-${id}`, { text: "Ask why a guard is needed.", kind_reviewed: false, evidence_cases: 0 }),
-    // settled as a prompt; a later distill suggests a test
-    lesson(`n-${id}`, { text: "Kernels need an XPU test.", suggested_kind: "test", revision: "n1" }),
+    // added without a kind (so not decided by you): a later distill suggests a test — it never does for a decided kind
+    lesson(`n-${id}`, { text: "Kernels need an XPU test.", source: "manual", kind_reviewed: false, suggested_kind: "test", revision: "n1" }),
   ]);
   await ready;
   await signIn(page);
@@ -145,9 +145,12 @@ test("agent learning: the suggested enforcement kind can be changed before accep
   expect(calls.at(-1)!.body).toEqual({ kind: "prompt", revision: "r1" });
   // a newer suggestion: dismissed keeps the kind; you may still reclassify it yourself
   const later = box.getByTestId("learning-lesson").filter({ hasText: "Kernels need an XPU test." });
+  await expect(later.getByTestId("learning-kind-row")).toHaveAttribute("data-reviewed", "false");
   await expect(later.getByTestId("learning-kind-suggestion")).toContainText("Behavioural — a test");
+  await expect(later.getByTestId("learning-kind-confirm")).toHaveCount(0); // Keep does that
   await later.getByTestId("learning-kind-dismiss").click();
   await expect(later.getByTestId("learning-kind-suggestion")).toHaveCount(0);
+  await expect(later.getByTestId("learning-kind-row")).toHaveAttribute("data-reviewed", "true");
   expect(calls.at(-1)!.body).toEqual({ kind: "prompt", revision: "n1" });
   await expect(later).toHaveAttribute("data-kind", "prompt");
   await later.getByTestId("learning-kind").selectOption("ci");
@@ -277,24 +280,40 @@ test("agent learning integration: the real backend classifies, drafts with the m
   }
 });
 
-test("agent learning: a changed lesson refuses a stale enforcement change and shows it as it is now", async ({ page }) => {
+test("agent learning: a changed lesson refuses a stale enforcement step, closes the form opened on it, and the next one uses what it is now", async ({ page }) => {
   const id = uid();
-  const lessons = [lesson(`s-${id}`, { text: "Check the CI matrix for XPU.", kind: "ci", enforcement: "candidate", revision: "r1" })];
-  const { ready } = fakeLearning(page, lessons);
+  const lessons = [lesson(`s-${id}`, { text: "Check the CI matrix for XPU.", kind: "ci", enforcement: "warning", false_positives: 1, revision: "r1" })];
+  const { calls, ready } = fakeLearning(page, lessons);
   await ready;
   await signIn(page);
   const box = await openLearning(page);
   const l = box.getByTestId("learning-lesson").filter({ hasText: "Check the CI matrix" });
-  await expect(l).toHaveAttribute("data-enforcement", "candidate");
-  Object.assign(lessons[0], { enforcement: "generated", draft: "## Changed elsewhere", revision: "r9" }); // e.g. in another tab
-  await l.getByTestId("learning-mark-warning").click();
-  await l.getByTestId("learning-proof").fill("https://github.com/e2e-org/enforce/pull/8");
+  await expect(l).toHaveAttribute("data-enforcement", "warning");
+  await l.getByTestId("learning-feedback").click();
+  await expect(l.getByTestId("learning-fp-count")).toHaveValue("1");
+  Object.assign(lessons[0], { false_positives: 3, evidence: "[2026-12-18 feedback] three more in tests/", revision: "r9" }); // e.g. in another tab
+  await l.getByTestId("learning-fp-count").fill("2");
+  await l.getByTestId("learning-proof").fill("one fixed");
   await l.getByTestId("learning-enforce-save").click();
   await expect(box.getByRole("alert")).toContainText("changed meanwhile");
-  await expect(l).toHaveAttribute("data-enforcement", "generated");
+  // shown as it is now; the form filled on the old lesson is gone, so nothing stale can be sent again
+  await expect(l.getByTestId("learning-false-positives")).toContainText("3 false positive(s)");
+  await expect(l.getByTestId("learning-enforcement-evidence")).toContainText("three more in tests/");
+  await expect(l.getByTestId("learning-enforce-form")).toHaveCount(0);
+  await l.getByTestId("learning-feedback").click();
+  await expect(l.getByTestId("learning-fp-count")).toHaveValue("3");
+  await expect(l.getByTestId("learning-proof")).toHaveValue("");
+  await l.getByTestId("learning-fp-count").fill("0");
+  await l.getByTestId("learning-proof").fill("all fixed");
+  await l.getByTestId("learning-enforce-save").click();
+  await expect(l.getByTestId("learning-false-positives")).toContainText("0 false positive(s)");
+  expect(calls.filter((c) => c.url.endsWith("/enforcement")).map((c) => c.body)).toEqual([
+    { action: "feedback", revision: "r1", false_positives: 2, evidence: "one fixed" },
+    { action: "feedback", revision: "r9", false_positives: 0, evidence: "all fixed" },
+  ]);
 });
 
-test("agent learning: hand the draft to a PR Development workspace; its composer has the task and nothing is sent", async ({ page }) => {
+test("agent learning: hand the draft to PR Development as a new workspace task; the folded agent panel opens; unsent text is kept, added to or replaced only when you say", async ({ page }) => {
   const id = uid();
   const repo = `e2e-org/enforce-${id}`;
   const { ready } = fakeLearning(page, [lesson(`h-${id}`, { scope: repo, text: "Every kernel needs an XPU test.", kind: "test", enforcement: "generated",
@@ -307,24 +326,64 @@ test("agent learning: hand the draft to a PR Development workspace; its composer
     const r = await fetch(`/api/v1${url}`, { method: method as string, headers: { "X-CSRF-Token": csrf, "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
     return { status: r.status, body: await r.json().catch(() => null) };
   }, [method, url, body] as const);
-  const made = await call("POST", "/dev/workspaces", { host: "local", source_repo: src, mode: "branch", branch: `enforce/${id}`, github_repo: repo, name: `enforce-${id}` });
+  const made = await call("POST", "/dev/workspaces", { host: "local", source_repo: src, mode: "branch", branch: `enforce/${id}`, github_repo: repo, name: `enforce-${id}`, settings: { editor: "web" } }); // the web editor: its files can go with a task
   expect(made.status).toBe(201);
   const dev = made.body as { id: string };
   try {
-    const box = await openLearning(page);
-    const l = box.getByTestId("learning-lesson").filter({ hasText: "Every kernel needs an XPU test." });
-    await expect(l.getByTestId("learning-draft")).toContainText("Proposed test");
-    await l.getByTestId("learning-handoff").click();
-    await expect(l.getByTestId("learning-handoff-dev")).toHaveValue(dev.id); // the workspace of the lesson's repository
-    await l.getByTestId("learning-handoff-open").click();
+    // the workspace already has a task: the handoff must not continue it
+    expect((await call("POST", `/dev/workspaces/${dev.id}/ask`, { text: `An earlier task ${id}`, kind: "ask" })).status).toBe(201);
+    const conversation = async () => ((await call("GET", `/dev/workspaces/${dev.id}/conversation`)).body as { threads: unknown[] }).threads.length;
+    await expect.poll(conversation).toBe(1);
+    const handOff = async () => {
+      const box = await openLearning(page);
+      const l = box.getByTestId("learning-lesson").filter({ hasText: "Every kernel needs an XPU test." });
+      await expect(l.getByTestId("learning-draft")).toContainText("Proposed test");
+      await l.getByTestId("learning-handoff").click();
+      await expect(l.getByTestId("learning-handoff-dev")).toHaveValue(dev.id); // the workspace of the lesson's repository
+      await l.getByTestId("learning-handoff-open").click();
+    };
+    await handOff();
     const composer = page.locator(".dev-composer textarea");
     await expect(composer).toBeVisible({ timeout: 15000 });
+    await expect(composer).toHaveValue(/^Add enforcement for this review lesson/);
     await expect(composer).toHaveValue(/Every kernel needs an XPU test\./);
     await expect(composer).toHaveValue(/Open a pull request for human review/);
     await expect(composer).toHaveValue(/## Proposed test/);
+    const task = await composer.inputValue();
     await expect(page.getByTestId("dev-kind")).toHaveValue("implement");
+    await expect(page.getByTestId("dev-target")).toHaveValue("__new__"); // not the latest task
+    await expect(page.getByTestId("dev-scope")).toHaveValue("none"); // no editor files
     await expect(page.getByTestId("dev-send")).toBeEnabled(); // yours to send: no turn started
-    await expect(page.getByTestId("dev-send")).toHaveText("Send");
+    expect(await conversation()).toBe(1);
+    // text of your own, not sent, to continue the latest task with the open files; the agent panel folded
+    await composer.fill(`My own note ${id}`);
+    await page.getByTestId("dev-target").selectOption("__last__");
+    await page.getByTestId("dev-scope").selectOption("open");
+    await page.getByTestId("dev-kind").selectOption("ask");
+    await page.getByTestId("dev-view").getByRole("button", { name: "Agent", exact: true }).click();
+    await expect(page.getByTestId("dev-agent-strip")).toBeVisible();
+    // cancel: the panel is shown again, your text stays
+    await handOff();
+    await expect(page.getByTestId("confirm-dialog")).toContainText("text you have not sent");
+    await expect(page.getByTestId("dev-agent-strip")).toHaveCount(0);
+    await page.getByTestId("confirm-cancel").click();
+    await expect(composer).toHaveValue(`My own note ${id}`);
+    await expect(page.getByTestId("dev-target")).toHaveValue("__last__"); // cancelled: nothing changed
+    await expect(page.getByTestId("dev-scope")).toHaveValue("open");
+    // add below it
+    await handOff();
+    await page.getByTestId("confirm-append").click();
+    await expect(composer).toHaveValue(`My own note ${id}\n\n${task}`);
+    await expect(page.getByTestId("dev-target")).toHaveValue("__new__");
+    await expect(page.getByTestId("dev-scope")).toHaveValue("none");
+    await expect(page.getByTestId("dev-kind")).toHaveValue("implement");
+    // replace it
+    await composer.fill(`Another note ${id}`);
+    await handOff();
+    await page.getByTestId("confirm-replace").click();
+    await expect(composer).toHaveValue(task);
+    await expect(page.getByTestId("dev-target")).toHaveValue("__new__");
+    expect(await conversation()).toBe(1);
   } finally {
     await call("DELETE", `/dev/workspaces/${dev.id}?purge=true`);
   }

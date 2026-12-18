@@ -289,16 +289,16 @@ export default function App() {
     else tabSet("waw.devActive", null);
     setView(id ? "development" : "document");
   }, []);
-  // a task handed to a PR Development workspace from elsewhere (an Agent learning enforcement draft): its composer
-  // was filled in; the workspace opens (afresh, so the composer shows it) and nothing is sent until you do
-  const [devOpened, setDevOpened] = useState(0);
+  // a task handed to a PR Development workspace from elsewhere (an Agent learning enforcement draft): the workspace
+  // opens and its agent panel takes the task into the composer once it is there; nothing is sent until you do
+  const [devHandoff, setDevHandoff] = useState<{ id: string; text: string; at: number } | null>(null);
   useEffect(() => {
     const h = (e: Event) => {
-      const id = (e as CustomEvent<{ id: string }>).detail?.id;
-      if (!id) return;
-      setDevOpened((n) => n + 1);
+      const d = (e as CustomEvent<{ id: string; task?: string }>).detail;
+      if (!d?.id) return;
+      if (d.task) setDevHandoff({ id: d.id, text: d.task, at: Date.now() });
       updatePrefs({ sidebarView: "development", listOpen: true });
-      openDev(id);
+      openDev(d.id);
     };
     window.addEventListener("waw:open-dev", h);
     return () => window.removeEventListener("waw:open-dev", h);
@@ -1834,8 +1834,9 @@ export default function App() {
 
         <section className="center dev-center" style={{ display: view === "development" ? undefined : "none" }}>
           {devId && (
-            <DevView key={`${devId}:${devOpened}`} devId={devId} workspaces={workspaces} sessions={sessions} onSessionsChanged={() => void refreshSessions()}
+            <DevView key={devId} devId={devId} workspaces={workspaces} sessions={sessions} onSessionsChanged={() => void refreshSessions()}
               discussPr={discussDev === devId} onDiscussionOpened={() => setDiscussDev(null)} focus={devFocus}
+              handoff={devHandoff?.id === devId ? devHandoff : null} onHandoffTaken={() => setDevHandoff(null)}
               projectsFolded={!sidebarOpen || !listOpen} onShowProjects={() => { updatePrefs({ sidebarOpen: true, listOpen: true, sidebarView: "development" }); }}
               onArchived={() => openDev(null)}
               onOpenPrReview={hub?.available ? (r, n) => { updatePrefs({ sidebarView: "reviews" }); openPr(r, n); } : undefined} />
