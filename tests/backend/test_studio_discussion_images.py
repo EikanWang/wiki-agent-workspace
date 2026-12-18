@@ -807,6 +807,7 @@ async def test_an_answer_whose_result_cannot_be_recorded_reads_as_interrupted_an
     (not pending for ever, the discussion not busy) in the same process, and a retry (a new attempt) answers it."""
     import asyncio
 
+    monkeypatch.setattr(discussion, "LOST", set())  # (this test's lost attempts only)
     h, p, root = await _blank(api, settings)
     start = await _working_copy(h, root)
     t = await _thread(h, root)
@@ -846,3 +847,51 @@ async def test_an_answer_whose_result_cannot_be_recorded_reads_as_interrupted_an
     _, b = await _say(h, t, "And now?", workflow=start)
     assert b["status"] == "done", b
     assert real is discussion._finish
+
+
+async def test_a_project_is_removed_once_its_discussions_answers_are_interrupted_or_lost_but_not_while_live(
+        api, settings, monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(discussion, "LOST", set())
+    h, p, root = await _blank(api, settings)
+    start = await _working_copy(h, root)
+    t = await _thread(h, root)
+    host = _host(api)
+    asked, release = asyncio.Event(), asyncio.Event()
+    real = discussion._ask
+
+    async def held(*a, **k):
+        out = await real(*a, **k)
+        asked.set()
+        await release.wait()
+        return out
+    _queue(REPLY)
+    with monkeypatch.context() as m:
+        m.setattr(discussion, "_ask", held)
+        try:
+            r = await h.ok("post", f"/discussions/threads/{t}/messages",
+                           {"text": "Look", "workflow": start, "model_choice": LIVE}, status=(202,))
+            await asyncio.wait_for(asked.wait(), 60)
+            busy = await api.post(f"{h.base}/projects/{p}/remove", json={"confirm": p})
+            assert busy.status_code == 409 and busy.json()["error"]["code"] == "project_busy", busy.text
+        finally:
+            release.set()
+        _, a = await _wait(h, t, 2)
+    assert a["status"] == "done", a
+    row = _answer_row(api, r["answer"])
+    live = {**service.loads(row["meta"]), "process": discussion.PROCESS, "attempt": "att-1"}
+
+    def pending(meta):
+        def put(db):
+            db.execute("UPDATE copilot_message SET status='pending', meta=? WHERE msg_id=?",
+                       (service.canonical(meta), r["answer"]))
+        host.session.write(put)
+        return host.session.read(discussion.answering, p)
+    assert pending(live) is True
+    assert pending({**live, "process": "another-server"}) is False  # (interrupted: the server restarted)
+    assert pending({k: v for k, v in live.items() if k not in ("process", "attempt")}) is False  # (an earlier version)
+    assert pending(live) is True
+    discussion.LOST.add("att-1")  # (its result could not be recorded)
+    assert host.session.read(discussion.answering, p) is False
+    await h.ok("post", f"/projects/{p}/remove", {"confirm": p})

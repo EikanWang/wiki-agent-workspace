@@ -410,6 +410,13 @@ def _live(meta: dict[str, Any]) -> bool:
     return meta.get("process") == PROCESS and meta.get("attempt") not in LOST
 
 
+def answering(db, project: str) -> bool:
+    """Whether an agent is still answering a discussion of `project` (an interrupted or lost answer is not)."""
+    return any(_live(loads(r[0]) or {}) for r in db.execute(
+        "SELECT m.meta FROM copilot_thread t JOIN copilot_message m USING(thread_id) "
+        "WHERE t.project_id=? AND m.status='pending'", (project,)))
+
+
 def _busy(db, thread_id: str) -> bool:
     return any(_live(loads(r[0]) or {}) for r in db.execute(
         "SELECT meta FROM copilot_message WHERE thread_id=? AND status='pending'", (thread_id,)))
