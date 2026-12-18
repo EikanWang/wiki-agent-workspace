@@ -758,22 +758,28 @@ def work_prompt(m: dict, task: dict, attempt: dict) -> str:
 
 
 # A line a stage gate reads as a control line (`force_stage.check`: after invisible characters and surrounding
-# whitespace are dropped, `REWORK:` or an optionally bulleted `Evidence:`), matched here case-insensitively.
-CONTROL = re.compile(r"(?:[-*+]\s+)?\**(?:Evidence\**\s*:|REWORK\s*:)", re.I)
+# whitespace are dropped, `REWORK:` or an optionally bulleted `Evidence:`), matched here case-insensitively, or as
+# a code fence (``` or ~~~), which hides the lines after it from the gate until it is closed.
+CONTROL = re.compile(r"(?:[-*+]\s+)?\**(?:Evidence\**\s*:|REWORK\s*:)|```|~~~", re.I)
 QUOTED = "Context | "
 
 
+def _control(line: str) -> bool:
+    from .force_stage import INVISIBLE
+    return bool(CONTROL.match(INVISIBLE.sub("", line).strip()))
+
+
 def inert(text: str) -> str:
-    """`text` with every line a gate would read as `Evidence:` or `REWORK:` prefixed by `QUOTED`, so that quoted
-    material (objective, feedback, earlier outputs) is never echoed back as a control line by example. Lines break
-    as the gate breaks them (`str.splitlines`)."""
+    """`text` with every line a gate would read as `Evidence:`, `REWORK:` or a code fence prefixed by `QUOTED`, so
+    that quoted material (objective, feedback, earlier outputs, a cut resource with an unclosed fence) can neither be
+    echoed back as a control line by example nor hide a genuine one. Other lines, code included, are kept as they
+    are. Lines break as the gate breaks them (`str.splitlines`)."""
     if not text:
         return text
-    from .force_stage import INVISIBLE
     lines = text.splitlines(keepends=True)
-    if not any(CONTROL.match(INVISIBLE.sub("", line).strip()) for line in lines):
+    if not any(map(_control, lines)):
         return text
-    return "".join(QUOTED + line if CONTROL.match(INVISIBLE.sub("", line).strip()) else line for line in lines)
+    return "".join(QUOTED + line if _control(line) else line for line in lines)
 
 
 def _inert_part(p: dict) -> dict:
