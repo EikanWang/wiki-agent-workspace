@@ -79,7 +79,40 @@ const CONTROL = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const JSON_DEPTH = 200;
 const XML_DECL = /^\uFEFF?<\?xml\s[^>]*?\bencoding\s*=\s*(["'])([^"']*)\1/;
-const XML_SUBSET = /<!DOCTYPE[^[>]*\[([\s\S]*?)\]\s*>/i;
+/** Whether an XML text's own DTD (the internal subset of its DOCTYPE, which only the prolog may hold) declares an
+ * entity, as the server's parser reads it: comments, processing instructions and quoted literals are skipped, so a
+ * DOCTYPE shown in a comment or CDATA section, or a "]>" inside a comment of the subset, is not mistaken for one. */
+function declaresXmlEntities(text: string): boolean {
+  let i = text.startsWith("\uFEFF") ? 1 : 0;
+  const skipPast = (end: string) => { const k = text.indexOf(end, i); i = k < 0 ? text.length : k + end.length; };
+  const skipQuoted = () => { const q = text[i++]; skipPast(q); };
+  // the prolog: an XML declaration, comments, processing instructions and white space, then perhaps the DOCTYPE
+  for (;;) {
+    while (i < text.length && /\s/.test(text[i])) i++;
+    if (text.startsWith("<!--", i)) { i += 4; skipPast("-->"); }
+    else if (text.startsWith("<?", i)) { i += 2; skipPast("?>"); }
+    else if (text.startsWith("<!DOCTYPE", i)) break;
+    else return false;
+  }
+  i += 9;
+  while (i < text.length && text[i] !== "[") {
+    if (text[i] === ">") return false; // (no internal subset)
+    if (text[i] === '"' || text[i] === "'") skipQuoted(); else i++;
+  }
+  i++;
+  while (i < text.length && text[i] !== "]") {
+    if (text.startsWith("<!--", i)) { i += 4; skipPast("-->"); }
+    else if (text.startsWith("<?", i)) { i += 2; skipPast("?>"); }
+    else if (text.startsWith("<!ENTITY", i)) return true;
+    else if (text.startsWith("<!", i)) {
+      // another markup declaration (ELEMENT, ATTLIST, NOTATION): to its end, past its quoted literals
+      i += 2;
+      while (i < text.length && text[i] !== ">") { if (text[i] === '"' || text[i] === "'") skipQuoted(); else i++; }
+      i++;
+    } else i++;
+  }
+  return false;
+}
 /** How deep a JSON text's arrays and objects nest (brackets inside strings do not count). */
 const jsonDepth = (text: string) => {
   let depth = 0, level = 0, inStr = false, esc = false;
@@ -105,7 +138,7 @@ function docProblem(name: string, mediaType: string, text: string): string | nul
     const enc = XML_DECL.exec(text)?.[2].trim().toLowerCase();
     if (enc && !["utf-8", "utf8", "us-ascii", "ascii"].includes(enc)) return `${name} declares the encoding ${enc}: an XML input is UTF-8.`;
     if ((enc === "us-ascii" || enc === "ascii") && !/^[\x00-\x7f]*$/.test(text.replace(/^\uFEFF/, ""))) return `${name} declares the encoding ${enc} but has non-ASCII characters.`;
-    if (/<!ENTITY/i.test(XML_SUBSET.exec(text)?.[1] ?? "")) return `${name} declares XML entities, which are not accepted.`;
+    if (declaresXmlEntities(text)) return `${name} declares XML entities, which are not accepted.`;
     if (!wellFormedXml(text)) return `${name} is not well-formed XML.`;
   }
   return null;

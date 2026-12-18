@@ -121,3 +121,20 @@ test("documents the server would refuse are refused when they are added, with th
   await entry.getByTestId("mixed-entry-cancel").click();
   expect(errs).toEqual([]);
 });
+
+test("XML entity declarations are found as the parser reads the DTD, not in comments or CDATA", async ({ page }) => {
+  const { errs, dc } = await discussion(page, "mixformats3", "XML entities");
+  const refused = dc.getByTestId("mixed-errors");
+  await choose(dc,
+    file("cdata.xml", "application/xml", '<r><![CDATA[<!DOCTYPE x [<!ENTITY a "b">]>]]></r>'),
+    file("comment.xml", "application/xml", '<!-- <!DOCTYPE x [<!ENTITY a "b">]> --><r/>'),
+    file("subset-comment.xml", "application/xml", '<!DOCTYPE r [<!-- <!ENTITY a "b"> --><!ELEMENT r ANY>]><r/>'),
+    file("after-comment.xml", "application/xml", '<!DOCTYPE r [<!-- ]> --><!ENTITY a "x">]><r>&a;</r>'),
+    file("after-literal.xml", "application/xml", `<!DOCTYPE r [<!ATTLIST r a CDATA "]>"><!ENTITY b 'y'>]><r/>`));
+  await expect(refused.locator("li")).toHaveText([
+    "after-comment.xml declares XML entities, which are not accepted.",
+    "after-literal.xml declares XML entities, which are not accepted."]);
+  await expect.poll(() => kinds(dc)).toEqual([["cdata.xml", "application/xml", "text"], ["comment.xml", "application/xml", "text"],
+    ["subset-comment.xml", "application/xml", "text"]]);
+  expect(errs).toEqual([]);
+});
