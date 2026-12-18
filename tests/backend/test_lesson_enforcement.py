@@ -122,6 +122,18 @@ async def test_drafts_need_an_active_repository_lesson_and_go_stale_with_edits(r
     off = await _lesson(api, kind="test")
     off = (await api.patch(f"{L}/{off['id']}", json={"status": "off"})).json()
     assert (await _step(api, off, "generate")).json()["error"]["code"] == "LESSON_NOT_ACTIVE"
+    # a kind you have not confirmed (e.g. set before classification was reviewed) is not enforced
+    from backend.app.models import ReviewLesson
+
+    unreviewed = await _lesson(api, text="No eval().")
+    with h.ctx.db.write() as s:
+        row = s.get(ReviewLesson, unreviewed["id"])
+        row.kind, row.enforcement = "lint", "candidate"
+    unreviewed = next(x for x in (await api.get("/api/v1/review-learning")).json()["lessons"] if x["id"] == unreviewed["id"])
+    assert unreviewed["kind_reviewed"] is False
+    for action in ("generate", "warning", "blocking", "feedback"):
+        assert (await _step(api, unreviewed, action, evidence="e")).json()["error"]["code"] == "KIND_NOT_REVIEWED", action
+    assert (await _step(api, unreviewed, "reset")).status_code == 200
     # no checkout connected: the draft is written without one, and says so to the model
     lsn = await _lesson(api, kind="lint")
     lsn = (await _step(api, lsn, "generate")).json()
@@ -142,7 +154,7 @@ async def test_drafts_need_an_active_repository_lesson_and_go_stale_with_edits(r
 
     async def model(ctx, prompt, title):
         await api.patch(f"{L}/{lsn['id']}", json={"text": "Edited meanwhile."})
-        return '{"files": [{"path": "t.py", "code": "x"}], "positive": ["a"], "negative": ["b"]}'
+        return '{"tooling": "pytest", "files": [{"path": "t.py", "code": "x"}], "positive": ["a"], "negative": ["b"], "handoff": "h"}'
 
     monkeypatch.setattr(rl, "ask_model", model)
     r = await _step(api, lsn, "generate")
@@ -182,10 +194,30 @@ async def test_the_distiller_suggests_kinds_and_you_approve_them(running_app, wo
     o = by["Use pathlib for paths."]
     assert (o["kind"], o["suggested_kind"], o["enforcement"]) == ("prompt", "lint", "prompt")  # a suggestion: you decide
     assert by["No print()."]["suggested_kind"] is None
-    # a proposed lesson's kind is still the distiller's to adjust; approving it approves the kind, you can override
+    # approving a classified proposal names the revision you saw: a re-distillation that re-classified it since
+    # makes your approval stale; without a revision it is refused (contextual proposals need none, as before)
+    seen = ci["revision"]
     rl.apply_changes(h.ctx, "acme/widgets", [{"op": "classify", "id": ci["id"], "kind": "test"}], [cid])
+    r = await api.patch(f"{L}/{ci['id']}", json={"status": "active", "revision": seen})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "STALE_REVISION"
+    r = await api.patch(f"{L}/{ci['id']}", json={"status": "active"})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "REVISION_REQUIRED"
+    fresh = r.json()["error"]["details"]["revision"]
+    # nor around it: a proposal cannot be switched off (and then on), a rejected one is approved like a proposed one
+    r = await api.patch(f"{L}/{ci['id']}", json={"status": "off"})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "BAD_TRANSITION"
+    rej = (await api.patch(f"{L}/{ci['id']}", json={"status": "rejected", "revision": fresh})).json()
+    assert rej["status"] == "rejected" and rej["kind_reviewed"] is False
+    assert (await api.patch(f"{L}/{ci['id']}", json={"status": "off"})).json()["error"]["code"] == "BAD_TRANSITION"
+    assert (await api.patch(f"{L}/{ci['id']}", json={"status": "active"})).json()["error"]["code"] == "REVISION_REQUIRED"
+    ci = (await api.patch(f"{L}/{ci['id']}", json={"status": "active", "revision": rej["revision"]})).json()
+    assert (ci["status"], ci["kind"], ci["kind_reviewed"], ci["enforcement"]) == ("active", "test", True, "candidate")
+    # a contextual proposal is approved without a revision (as before classification)
+    assert (await api.patch(f"{L}/{naming['id']}", json={"status": "active"})).json()["kind_reviewed"] is True
+    # an approved lesson switched off and on again is no new approval
+    ci = (await api.patch(f"{L}/{ci['id']}", json={"status": "off"})).json()
     ci = (await api.patch(f"{L}/{ci['id']}", json={"status": "active"})).json()
-    assert (ci["kind"], ci["kind_reviewed"], ci["enforcement"]) == ("test", True, "candidate")
+    assert ci["status"] == "active"
     ci = (await api.patch(f"{L}/{ci['id']}", json={"kind": "ci"})).json()
     assert (ci["kind"], ci["enforcement"]) == ("ci", "candidate")
     # accept the suggestion for the older lesson; reviewed lessons get no more suggestions
@@ -202,8 +234,22 @@ async def test_the_distiller_suggests_kinds_and_you_approve_them(running_app, wo
     rl.apply_changes(h.ctx, "acme/widgets", [{"op": "revise", "id": enforced["id"], "text": "No print() outside scripts/.", "cases": [cid]}], [cid])
     rev = next(x for x in (await api.get("/api/v1/review-learning")).json()["lessons"] if x["replaces"] == enforced["id"])
     assert (rev["kind"], rev["enforcement"]) == ("lint", "candidate")
-    r = await api.patch(f"{L}/{rev['id']}", json={"status": "active"})
+    r = await api.patch(f"{L}/{rev['id']}", json={"status": "active", "revision": rev["revision"]})
     assert r.status_code == 409 and r.json()["error"]["code"] == "LESSON_ENFORCED"
+    # not by way of rejecting it first either; the verified lesson stays as it was
+    rev = (await api.patch(f"{L}/{rev['id']}", json={"status": "rejected"})).json()
+    r = await api.patch(f"{L}/{rev['id']}", json={"status": "active", "revision": rev["revision"]})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "LESSON_ENFORCED"
+    st = {x["id"]: x["status"] for x in (await api.get("/api/v1/review-learning")).json()["lessons"]}
+    assert (st[enforced["id"]], st[rev["id"]]) == ("active", "rejected")
+    # the distiller agreeing with a lesson's kind again clears its earlier, now stale suggestion
+    legacy = await _lesson(api, text="Prefer early returns.")
+    rl.apply_changes(h.ctx, "acme/widgets", [{"op": "classify", "id": legacy["id"], "kind": "lint"}], [cid])
+    got = rl.apply_changes(h.ctx, "acme/widgets", [{"op": "classify", "id": legacy["id"], "kind": "prompt"}], [cid])
+    assert got["classified"] == 1
+    legacy = next(x for x in (await api.get("/api/v1/review-learning")).json()["lessons"] if x["id"] == legacy["id"])
+    assert (legacy["kind"], legacy["suggested_kind"], legacy["kind_reviewed"]) == ("prompt", None, False)
+    assert rl.apply_changes(h.ctx, "acme/widgets", [{"op": "classify", "id": legacy["id"], "kind": "prompt"}], [cid])["classified"] == 0
 
 
 def _all(h):
@@ -211,3 +257,33 @@ def _all(h):
 
     with h.ctx.db.read() as s:
         return s.query(ReviewLesson).all()
+
+
+def test_a_draft_answer_is_complete_or_refused():
+    import pytest
+    from types import SimpleNamespace
+
+    from backend.app.errors import ApiError
+
+    lesson = SimpleNamespace(kind="lint", scope="acme/widgets", paths="[]", text="No print().")
+
+    def ans(**kw):
+        return {"tooling": "flake8", "files": [{"path": "a.py", "language": "python", "code": "x = 1"}],
+                "positive": ["print(1)"], "negative": ["log(1)"], "validation": ["run it"], "handoff": "as a warning", **kw}
+
+    md = rl.render_draft(lesson, ans())
+    assert "## Must flag" in md and "1. run it" in md and "as a warning" in md
+    assert "## Validation" in rl.render_draft(lesson, ans(validation=None))  # the fixed steps are always there
+    bad = [ans(positive=[None]), ans(negative=["ok", 3]), ans(positive=[""]), ans(positive="print(1)"), ans(negative=[]),
+           ans(files=[{"path": "a.py", "code": None}]), ans(files=[{"path": None, "code": "x"}]), ans(files=["x"]),
+           ans(files=[{"path": "a.py", "code": "x", "language": 7}]), ans(files=[]), ans(handoff=None), ans(tooling=""),
+           ans(validation=[None]), ans(validation="run it"),
+           # too large: refused as a whole, never cut
+           ans(files=[{"path": f"{i}.py", "code": "x"} for i in range(6)]),
+           ans(files=[{"path": "a.py", "code": "x" * 12001}]), ans(positive=["p"] * 7), ans(negative=["n" * 2001]),
+           ans(tooling="t" * 3001), ans(handoff="h" * 4001), ans(validation=["v" * 1001]),
+           ans(files=[{"path": f"{i}.py", "code": "x" * 12000} for i in range(5)])]  # each part fits, the whole does not
+    for a in bad:
+        with pytest.raises(ApiError) as e:
+            rl.render_draft(lesson, a)
+        assert e.value.status == 502 and e.value.code == "BAD_ANSWER"

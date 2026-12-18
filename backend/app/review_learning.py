@@ -59,6 +59,7 @@ STATUSES = ("proposed", "active", "off", "rejected")
 KINDS = ("prompt", "lint", "test", "ci")
 ENFORCEMENTS = ("prompt", "candidate", "generated", "warning", "blocking")
 ENFORCED = ("warning", "blocking")  # verified outside: the lesson is frozen until you reset it
+UNAPPROVED = ("proposed", "rejected")  # turning one active is approving it (its kind too)
 ACTIONS = ("generate", "warning", "blocking", "reset", "feedback")
 KIND_LABELS = {"lint": "lint rule", "test": "behavioural test", "ci": "CI check"}
 DEFAULT_SETTINGS: dict[str, Any] = {
@@ -602,7 +603,12 @@ def apply_changes(ctx: AppContext, repo: str, changes: Any, case_ids: list[str])
             elif op == "classify" and target is not None and not target.kind_reviewed and target.status != "rejected":
                 # a suggestion only: you decide the kind (a proposed lesson carries it until you approve the lesson)
                 kind = ch.get("kind")
-                if kind not in KINDS or kind == (target.kind or "prompt"):
+                if kind not in KINDS:
+                    continue
+                if kind == (target.kind or "prompt"):  # the distiller now agrees with the kind: an earlier suggestion is stale
+                    if target.kind_suggested is not None:
+                        target.kind_suggested = None
+                        done["classified"] += 1
                     continue
                 if target.status == "proposed":
                     target.kind, target.enforcement, target.kind_suggested = kind, _base_enforcement(kind), None
@@ -906,6 +912,17 @@ def edit_lesson(lesson_id: str, body: LessonEditIn, auth: tuple[AppContext, str]
                    if new is not None and new != cur}
         if changes:
             _not_enforced(r, f"change its {', '.join(sorted(changes))}")
+        approving = "status" in changes and body.status == "active" and r.status in UNAPPROVED
+        if "status" in changes and body.status == "off" and r.status in UNAPPROVED:
+            raise ApiError(409, "BAD_TRANSITION", f"a {r.status} lesson was never approved: accept it (or reject it) instead "
+                           "of switching it off")
+        if approving and body.revision is None and ((r.kind or "prompt") != "prompt" or (kind or "prompt") != "prompt"):
+            # you approve the classification you saw: a re-distillation may have changed it since
+            raise ApiError(409, "REVISION_REQUIRED", "approving a classified lesson needs the revision you saw",
+                           {"revision": lesson_revision(r)})
+        old = s.get(ReviewLesson, r.replaces) if approving and r.replaces else None
+        if old is not None:
+            _not_enforced(old, "replace the lesson it enforces")
         if (changes & {"text", "scope", "paths", "kind"}) and r.enforcement == "generated":
             r.draft = ""  # written for the lesson as it was
             r.enforcement = _base_enforcement(kind or r.kind or "prompt")
@@ -922,15 +939,12 @@ def edit_lesson(lesson_id: str, body: LessonEditIn, auth: tuple[AppContext, str]
         if body.clear_flag:
             r.flagged = None
         if body.status is not None:
-            if body.status == "active" and r.status == "proposed":
+            if approving:
                 r.kind_reviewed = True  # approving a lesson approves its kind
-                if r.replaces:  # an accepted revision replaces its lesson
-                    old = s.get(ReviewLesson, r.replaces)
-                    if old is not None:
-                        _not_enforced(old, "replace the lesson it enforces")
-                        old.status = "off"
-                        r.used_count, r.confirmed_count = old.used_count, old.confirmed_count
-                        r.evidence = json.dumps(_paths(old.evidence) + _paths(r.evidence))
+                if old is not None:  # an accepted revision replaces its lesson
+                    old.status = "off"
+                    r.used_count, r.confirmed_count = old.used_count, old.confirmed_count
+                    r.evidence = json.dumps(_paths(old.evidence) + _paths(r.evidence))
             r.status = body.status
             if body.status != "active":
                 r.flagged = None
@@ -1094,45 +1108,90 @@ def _fence(text: str, lang: str = "") -> str:
     return f"{ticks}{lang}\n{text.rstrip()}\n{ticks}"
 
 
-def _strs(v: Any, n: int, size: int) -> list[str]:
-    return [str(x).strip()[:size] for x in v if str(x).strip()][:n] if isinstance(v, list) else []
+MAX_DRAFT = 60000
+MAX_FILES, MAX_CODE = 5, 12000
+MAX_EXAMPLES, MAX_EXAMPLE = 6, 2000
+MAX_STEPS, MAX_STEP = 10, 1000
+MAX_TOOLING, MAX_HANDOFF = 3000, 4000
+
+
+def _bad(why: str) -> ApiError:
+    return ApiError(502, "BAD_ANSWER", f"the model's draft is unusable: {why} (nothing was stored; try again)")
+
+
+def _text(v: Any, name: str, limit: int, required: bool = True) -> str:
+    """A string field of the model's answer: refused (never cut) when it is missing, not a string or too long."""
+    if v is None and not required:
+        return ""
+    if not isinstance(v, str) or (required and not v.strip()):
+        raise _bad(f"{name} must be a non-empty string")
+    if len(v) > limit:
+        raise _bad(f"{name} is longer than {limit} characters")
+    return v.strip()
+
+
+def _texts(v: Any, name: str, n: int, size: int, required: bool = True) -> list[str]:
+    if v is None and not required:
+        return []
+    if not isinstance(v, list) or (required and not v):
+        raise _bad(f"{name} must be a non-empty list of strings")
+    if len(v) > n:
+        raise _bad(f"{name} has more than {n} entries")
+    return [_text(x, f"each of {name}", size) for x in v]
+
+
+def _lang(v: Any) -> str:
+    if v is not None and not isinstance(v, str):
+        raise _bad("a file's language must be a string")
+    return re.sub(r"[^\w+-]", "", v or "")[:20]
 
 
 def render_draft(lesson: Any, data: Any) -> str:
     """The draft as markdown, around the model's answer; the warning-first handoff and the checks it must pass are
-    always there, whatever the model wrote. Refused when the answer lacks code or examples either way."""
+    always there, whatever the model wrote. An answer that lacks a part, has the wrong types or is too large is
+    refused as a whole: nothing of it is cut or skipped, so a stored draft is always complete."""
     if not isinstance(data, dict):
         raise ApiError(502, "BAD_ANSWER", "the model did not answer with JSON")
-    files = [f for f in (data.get("files") or []) if isinstance(f, dict) and str(f.get("code") or "").strip()][:5] \
-        if isinstance(data.get("files"), list) else []
-    pos, neg = _strs(data.get("positive"), 6, 2000), _strs(data.get("negative"), 6, 2000)
-    if not files or not pos or not neg:
-        raise ApiError(502, "BAD_ANSWER", "the model's draft needs proposed code and examples it must and must not flag")
+    raw = data.get("files")
+    if not isinstance(raw, list) or not raw:
+        raise _bad("files must be a non-empty list")
+    if len(raw) > MAX_FILES:
+        raise _bad(f"more than {MAX_FILES} files")
+    files = []
+    for f in raw:
+        if not isinstance(f, dict):
+            raise _bad("each file must be an object")
+        files.append((_text(f.get("path"), "a file's path", 200), _lang(f.get("language")), _text(f.get("code"), "a file's code", MAX_CODE)))
+    pos = _texts(data.get("positive"), "positive", MAX_EXAMPLES, MAX_EXAMPLE)
+    neg = _texts(data.get("negative"), "negative", MAX_EXAMPLES, MAX_EXAMPLE)
+    steps = _texts(data.get("validation"), "validation", MAX_STEPS, MAX_STEP, required=False)
+    tools = _text(data.get("tooling"), "tooling", MAX_TOOLING)
+    handoff = _text(data.get("handoff"), "handoff", MAX_HANDOFF)
     label = KIND_LABELS[lesson.kind]
-    lang = re.sub(r"[^\w+-]", "", str(files[0].get("language") or ""))[:20]
+    lang = files[0][1]
+    globs = _paths(lesson.paths)
     out = [f"# Enforcement draft: {label}",
            "> Drafted by a read-only model turn. Nothing was run, committed or published: review it, run it yourself "
            "and open the pull request yourself. Land it as a warning first.",
-           f"**Lesson** ({lesson.scope}{', files ' + ', '.join(_paths(lesson.paths)) if _paths(lesson.paths) else ''}): {lesson.text}",
-           "## Existing tooling", str(data.get("tooling") or "").strip()[:3000] or "(the model named none)",
-           f"## Proposed {label}"]
-    for f in files:
-        flang = re.sub(r"[^\w+-]", "", str(f.get("language") or ""))[:20]
-        out += [f"### `{str(f.get('path') or '(new file)').strip()[:200]}`", _fence(str(f["code"])[:12000], flang)]
+           f"**Lesson** ({lesson.scope}{', files ' + ', '.join(globs) if globs else ''}): {lesson.text}",
+           "## Existing tooling", tools, f"## Proposed {label}"]
+    for path, flang, code in files:
+        out += [f"### `{path}`", _fence(code, flang)]
     out.append("## Must flag (positive examples)")
     out += [_fence(x, lang) for x in pos]
     out.append("## Must not flag (negative examples)")
     out += [_fence(x, lang) for x in neg]
-    steps = _strs(data.get("validation"), 10, 1000) + [
-        "Every positive example above is flagged and every negative example passes.",
-        "Run it over the whole repository (or its recent history) and count the false positives before it lands.",
-    ]
+    steps += ["Every positive example above is flagged and every negative example passes.",
+              "Run it over the whole repository (or its recent history) and count the false positives before it lands."]
     out += ["## Validation", "\n".join(f"{i}. {x}" for i, x in enumerate(steps, 1))]
-    out += ["## Pull request handoff (warning first)", str(data.get("handoff") or "").strip()[:4000],
+    out += ["## Pull request handoff (warning first)", handoff,
             "Land it non-blocking (a warning-level rule, a CI step that reports without failing, a test kept out of the "
             "gating set). When it has run clean, record the evidence in Review learning as **Warning**; switch it to "
             "**Blocking** only when it has shown no false positives — then the lesson leaves the review prompt."]
-    return "\n\n".join(x for x in out if x)[:60000]
+    md = "\n\n".join(out)
+    if len(md) > MAX_DRAFT:
+        raise _bad(f"the draft is longer than {MAX_DRAFT} characters")
+    return md
 
 
 def _evidence(cur: str | None, stage: str, add: str | None) -> str:
@@ -1149,6 +1208,8 @@ def _enforceable(r: Any, action: str) -> None:
                        "test or ci first")
     if r.status != "active":
         raise ApiError(409, "LESSON_NOT_ACTIVE", "only an active lesson can be enforced")
+    if not r.kind_reviewed:
+        raise ApiError(409, "KIND_NOT_REVIEWED", "confirm the lesson's kind (set it, or accept the suggestion) before you enforce it")
     if r.scope == "*":
         raise ApiError(409, "SCOPE_REQUIRED", "a check lives in one repository: set the lesson's scope to it first")
     allowed = {"generate": ("candidate", "generated"), "warning": ("candidate", "generated", "blocking"),
