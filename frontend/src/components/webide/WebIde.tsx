@@ -19,7 +19,7 @@ import FileViewer, { viewerKind } from "./FileViewer";
 import { Splitter, usePane } from "../Split";
 import { FilesIcon, ProblemsIcon, SearchIcon } from "../Icons";
 import { NamedFileIcon } from "../FileIcon";
-import { PASTE_HINT, PictureStrip, picturesOnly, usePictures } from "../Pictures";
+import { ComposerInputs, INPUTS_HINT, useComposerInputs, type MixedItem } from "../ComposerInputs";
 import { AnswerFormatSwitch } from "../HtmlAnswer";
 import { type AnswerFormat, useConversationFormat } from "../../answerFormat";
 import { attachBlame, blameStatus, cachedRepo, type BlameHandle, type BlameInfo, type BlameState } from "./blame";
@@ -51,7 +51,7 @@ const NAV_MIN_LINES = 5; // a cursor move this far (by a jump, not typing) is a 
 
 const isDark = () => window.matchMedia?.("(prefers-color-scheme: dark)").matches;
 
-export interface AgentRequest { kind: string; text: string; context: Record<string, unknown>; anchor?: CodeAnchor; threadId?: string; image?: string; modelChoice?: ModelChoiceValue | null; images?: string[]; answerFormat?: AnswerFormat; agentConfig?: AgentConfig }
+export interface AgentRequest { kind: string; text: string; context: Record<string, unknown>; anchor?: CodeAnchor; threadId?: string; image?: string; modelChoice?: ModelChoiceValue | null; items?: MixedItem[]; answerFormat?: AnswerFormat; agentConfig?: AgentConfig }
 
 /** image: a picture that goes with the question (a PDF page / area); label: what it shows */
 interface DiscussBox { anchor: CodeAnchor | null; top: number; left: number; image?: string | null; label?: string }
@@ -512,11 +512,11 @@ export default function WebIde({ dev, completionEnabled, refreshKey, onAsk, thre
   }, [currentAnchor]);
   const openDiscussRef = useRef(openDiscuss);
   openDiscussRef.current = openDiscuss;
-  const sendDiscuss = async (text: string, kind: string, scope: FileScope, modelChoice: ModelChoiceValue | null, images: string[], answerFormat: AnswerFormat, agentConfig?: AgentConfig) => {
+  const sendDiscuss = async (text: string, kind: string, scope: FileScope, modelChoice: ModelChoiceValue | null, items: MixedItem[], answerFormat: AnswerFormat, agentConfig?: AgentConfig) => {
     const anchor = discuss?.anchor ?? undefined;
     await saveAll();
     const filesOf = scopeFiles(scope, filesNow());
-    await askRef.current({ kind, text, anchor, image: discuss?.image ?? undefined, modelChoice, images, answerFormat, agentConfig,
+    await askRef.current({ kind, text, anchor, image: discuss?.image ?? undefined, modelChoice, items, answerFormat, agentConfig,
       context: { ...(anchor ? {} : agentContext(kind)), ...(discuss?.label ? { page: discuss.label } : {}),
         ...(anchor && !anchor.start_line && anchor.quote ? { page_text: anchor.quote } : {}), ...(filesOf.length ? { files: filesOf } : {}) } });
     setDiscuss(null);
@@ -1421,10 +1421,10 @@ function DiscussComposer({ box, files, onCancel, onSend, session }: {
   files: EditorFiles;
   onCancel: () => void;
   /** `answerFormat`: the form of the new discussion's answers */
-  onSend: (text: string, kind: string, scope: FileScope, modelChoice: ModelChoiceValue | null, images: string[], answerFormat: AnswerFormat, agentConfig?: AgentConfig) => Promise<void>;
+  onSend: (text: string, kind: string, scope: FileScope, modelChoice: ModelChoiceValue | null, items: MixedItem[], answerFormat: AnswerFormat, agentConfig?: AgentConfig) => Promise<void>;
 }) {
   const [text, setText] = useState("");
-  const pics = usePictures();
+  const pics = useComposerInputs();
   const [kind, setKind] = useState("ask");
   const [modelChoice, setModelChoice] = useState<ModelChoiceValue | null>(null);
   const [agentCfg, setAgentCfg] = useState<AgentConfig>({});
@@ -1434,12 +1434,12 @@ function DiscussComposer({ box, files, onCancel, onSend, session }: {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const send = async () => {
-    const q = text.trim() || (pics.pictures.length ? picturesOnly(pics.pictures.length) : "");
+    const q = pics.message(text);
     if (!q || busy) return;
     setBusy(true);
     setErr(null);
     try {
-      await onSend(q, kind, scope, modelChoice, pics.urls, answerFormat, agentConfigOf(agentCfg));
+      await onSend(q, kind, scope, modelChoice, pics.items, answerFormat, agentConfigOf(agentCfg));
     } catch (e) {
       setErr((e as ApiError).message);
       setBusy(false);
@@ -1455,9 +1455,8 @@ function DiscussComposer({ box, files, onCancel, onSend, session }: {
       </div>
       {box.image && <img className="webide-discuss-image" src={box.image} alt="" data-testid="webide-discuss-image" />}
       {a && a.quote && <pre className="webide-discuss-quote">{a.quote.split("\n").slice(0, 4).join("\n")}{a.quote.split("\n").length > 4 ? "\n…" : ""}</pre>}
-      <PictureStrip pics={pics} />
-      <textarea autoFocus rows={3} value={text} onChange={(e) => setText(e.target.value)} placeholder={`${a ? "Ask about these lines, or what to change…" : "Ask about these files, or what to change…"} (${PASTE_HINT})`}
-        {...pics.handlers} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }} data-testid="webide-discuss-input" />
+      <ComposerInputs pics={pics} />
+      <textarea autoFocus rows={3} value={text} onChange={(e) => setText(e.target.value)} placeholder={`${a ? "Ask about these lines, or what to change…" : "Ask about these files, or what to change…"} (${INPUTS_HINT})`} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }} data-testid="webide-discuss-input" />
       <div className="row nowrap">
         <select value={kind} onChange={(e) => setKind(e.target.value)} data-testid="webide-discuss-kind">
           {DISCUSS_KINDS.map(([id, l]) => <option key={id} value={id}>{l}</option>)}
@@ -1469,7 +1468,7 @@ function DiscussComposer({ box, files, onCancel, onSend, session }: {
           <option value="selected">{a ? "+ " : ""}Selected files ({files.selected.length})</option>
         </select>
         <span className="spacer" />
-        <button className="btn small primary" disabled={(!text.trim() && !pics.pictures.length) || busy} onClick={() => void send()} data-testid="webide-discuss-send">{busy ? "Sending…" : "Send"}</button>
+        <button className="btn small primary" disabled={!pics.canSend(text) || busy} onClick={() => void send()} data-testid="webide-discuss-send">{busy ? "Sending…" : "Send"}</button>
       </div>
       <div className="row nowrap"><ModelChoice value={modelChoice} onChange={pickers.onModelChoice} session={session ?? null} /><AgentPicker feature="development" sessionId={session?.id} value={agentCfg} onChange={pickers.onAgentConfig} disabled={busy} /><AnswerFormatSwitch value={answerFormat} onChange={setAnswerFormat} /></div>
       {err && <div className="error-text small">{err}</div>}

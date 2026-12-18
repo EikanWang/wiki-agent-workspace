@@ -416,6 +416,10 @@ export function openAgentRun(a: AnswerSystem) {
   window.dispatchEvent(new CustomEvent("waw:open-agent-run", { detail: a }));
 }
 
+/** An input sent with a message (a document or a picture), in the transcript; `attachment`: its file under
+ * /threads/<id>/attachments/. */
+export interface SentInput { name: string; mediaType: string; kind?: "text" | "image" | null; size?: number | null; attachment?: string | null }
+
 export interface Message {
   turn_model?: { model: string | null; variant: string | null; reported: boolean } | null;
   agent_system?: AnswerSystem | null;
@@ -430,6 +434,7 @@ export interface Message {
   error_message: string | null;
   thread_id?: string;
   images?: string[]; // pictures pasted into the composer with this message (names under /threads/<id>/attachments/)
+  items?: SentInput[] | null; // the inputs sent with this message (documents and pictures), in order
   // a completed agent answer: the form it was written in, the form shown, its rewrites in the other form (renderings.py)
   form?: AnswerFormat;
   shown?: AnswerFormat;
@@ -654,7 +659,7 @@ export interface DiffComment {
   last_status: string | null;
   message_count: number;
   last_session_id?: string | null;
-  messages?: { id: string; role: string; content: string; status: string; job_id: string | null; created_at: string | null; thread_id?: string; images?: string[] }[];
+  messages?: { id: string; role: string; content: string; status: string; job_id: string | null; created_at: string | null; thread_id?: string; images?: string[]; items?: SentInput[] | null }[];
 }
 
 export interface DiffResult {

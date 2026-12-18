@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiError } from "../api";
 import { COMPOSER_HINT, composerKeyDown } from "./keys";
-import { PictureStrip, picturesOnly, usePictures } from "./Pictures";
+import { ComposerInputs, useComposerInputs, type MixedItem } from "./ComposerInputs";
 import { AnswerFormatSwitch } from "./HtmlAnswer";
 import { type AnswerFormat, type ConversationRef, useAccountAnswerFormat, useConversationFormat } from "../answerFormat";
 
@@ -57,15 +57,15 @@ export function focusAtEnd(box: React.RefObject<HTMLTextAreaElement | null>) {
 export default function SelectionAsk({ container, onAsk, hint, testId = "sel-ask", within = ".msg.agent", label = "Ask about this", sendLabel = "Ask",
   pictures = true, optional = false, extra, quote, conversation, startFormat, contextOf }: {
   container: React.RefObject<HTMLElement | null>;
-  /** `images`: pictures pasted into the box (data: URLs); `format`: the form of the answer chosen in the box */
-  onAsk: (part: PickedPart, question: string, images: string[], format: AnswerFormat) => Promise<void>;
+  /** `items`: the inputs going with the question (documents and pictures, in order); `format`: the form of the answer chosen in the box */
+  onAsk: (part: PickedPart, question: string, items: MixedItem[], format: AnswerFormat) => Promise<void>;
   hint: string;
   testId?: string;
   /** what a selection must be inside (an agent's answer by default) */
   within?: string;
   label?: string;
   sendLabel?: string;
-  /** pictures can be pasted into the question */
+  /** inputs (documents, pictures) can go with the question */
   pictures?: boolean;
   /** the question may be left empty (a default one is asked) */
   optional?: boolean;
@@ -85,7 +85,7 @@ export default function SelectionAsk({ container, onAsk, hint, testId = "sel-ask
   const [q, setQ] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const pics = usePictures();
+  const pics = useComposerInputs();
   const conv = pick && conversation ? conversation(pick) : null;
   const [convFormat, setConvFormat] = useConversationFormat(conv ?? undefined);
   const account = useAccountAnswerFormat();
@@ -148,11 +148,11 @@ export default function SelectionAsk({ container, onAsk, hint, testId = "sel-ask
     pics.clear();
   };
   const send = () => {
-    const question = q.trim() || (pics.pictures.length ? picturesOnly(pics.pictures.length) : "");
-    if (!pick || (!question && !optional) || busy) return;
+    const question = pics.message(q);
+    if (!pick || (!question && !optional) || busy || pics.busy) return;
     setBusy(true);
     setErr(null);
-    onAsk(pick, question, pics.urls, format)
+    onAsk(pick, question, pics.items, format)
       .then(() => {
         close();
         window.getSelection()?.removeAllRanges();
@@ -164,7 +164,7 @@ export default function SelectionAsk({ container, onAsk, hint, testId = "sel-ask
   if (!pick) return null;
   const w = open ? 360 : barWidth || (quote ? 240 : 120);
   const left = Math.max(8, Math.min(pick.x - w / 2, window.innerWidth - w - 8));
-  const top = Math.max(8, Math.min(pick.y, window.innerHeight - (open ? (pics.pictures.length ? 300 : extra ? 330 : 230) : 40)));
+  const top = Math.max(8, Math.min(pick.y, window.innerHeight - (open ? (pics.items.length ? 340 : extra ? 370 : 270) : 40)));
   return (
     <div ref={box} className={`sel-ask ${open ? "open" : ""} ${pick.over ? "over-page" : ""}`} style={{ left, top, width: open ? w : undefined }} onMouseDown={(e) => !open && e.preventDefault()} data-testid={testId}>
       {!open ? (
@@ -178,17 +178,17 @@ export default function SelectionAsk({ container, onAsk, hint, testId = "sel-ask
       ) : (
         <>
           <blockquote className="sel-ask-quote" data-testid={`${testId}-quote`}>{pick.quote.length > 300 ? `${pick.quote.slice(0, 300)}…` : pick.quote}</blockquote>
-          <PictureStrip pics={pics} />
+          {pictures && <ComposerInputs pics={pics} disabled={busy} />}
           <textarea autoFocus rows={3} value={q} onChange={(e) => setQ(e.target.value)} disabled={busy}
             placeholder={`Your question about this part${optional ? ", or leave it empty to have it explained" : ""} (${COMPOSER_HINT})`}
-            {...(pictures ? pics.handlers : {})} onKeyDown={(e) => composerKeyDown(e, send, setQ, close)} data-testid={`${testId}-input`} />
+            onKeyDown={(e) => composerKeyDown(e, send, setQ, close)} data-testid={`${testId}-input`} />
           {typeof extra === "function" ? extra(pick) : extra}
           <div className="sel-ask-bar">
             <span className="muted small">{hint}</span>
             <span className="spacer" />
             <AnswerFormatSwitch thread={conv ?? undefined} value={format} onChange={conv ? setConvFormat : setDraftFormat} />
             <button className="btn small" onClick={close}>Cancel</button>
-            <button className="btn small primary" disabled={busy || (!optional && !q.trim() && !pics.pictures.length)} onClick={send} data-testid={`${testId}-send`}>{busy ? "Asking…" : sendLabel}</button>
+            <button className="btn small primary" disabled={busy || pics.busy || (!optional && !pics.canSend(q))} onClick={send} data-testid={`${testId}-send`}>{busy ? "Asking…" : sendLabel}</button>
           </div>
           {err && <div className="error-text small" role="alert">{err}</div>}
         </>

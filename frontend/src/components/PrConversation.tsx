@@ -11,7 +11,7 @@ import GhUser, { GhAvatar } from "./GhUser";
 import Octicon from "./Octicons";
 import { GhThread } from "./PrDiff";
 import { loadReviews } from "./ReviewsPanel";
-import { PASTE_HINT, PictureStrip, picturesOnly, usePictures } from "./Pictures";
+import { ComposerInputs, INPUTS_HINT, useComposerInputs, type MixedItem } from "./ComposerInputs";
 import type { PrData } from "./PrView";
 
 /** GitHub's Conversation tab, for the PR Overview: the description and the timeline (comments, reviews with their
@@ -20,7 +20,7 @@ import type { PrData } from "./PrView";
  * participants). */
 
 type Pr = PrData["pr"];
-export type AskFn = (quote: string, label: string, question: string, images?: string[], format?: AnswerFormat) => Promise<void>;
+export type AskFn = (quote: string, label: string, question: string, items?: MixedItem[], format?: AnswerFormat) => Promise<void>;
 
 export interface ConvLine { id: number; path: string; line: number | null; outdated: boolean; body: string; url: string | null; reply: boolean; reply_to?: number | null; author?: string | null; avatar?: string | null; created_at?: string | null; hunk: string }
 interface Label { name: string; color: string | null }
@@ -111,15 +111,15 @@ export function AskComment({ quote, label, canAsk, onAsk }: { quote: string; lab
   const [text, setText] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const pics = usePictures();
+  const pics = useComposerInputs();
   const [askFormat, setAskFormat] = useConversationFormat(null); // (each ask starts a conversation)
   const send = async () => {
-    const q = text?.trim() || (pics.pictures.length ? picturesOnly(pics.pictures.length) : "");
+    const q = pics.message(text ?? "");
     if (!q) return;
     setBusy(true);
     setErr(null);
     try {
-      await onAsk(quote.slice(0, 20000), label, q, pics.urls, askFormat);
+      await onAsk(quote.slice(0, 20000), label, q, pics.items, askFormat);
       setText(null);
       pics.clear();
     } catch (e) {
@@ -135,13 +135,12 @@ export function AskComment({ quote, label, canAsk, onAsk }: { quote: string; lab
   }
   return (
     <div className="gh-reply-box ghc-ask-box">
-      <PictureStrip pics={pics} />
-      <textarea autoFocus rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder={`Ask the agent about this comment, e.g. "Is the reviewer right?" (${COMPOSER_HINT}; ${PASTE_HINT})`}
-        {...pics.handlers} onKeyDown={(e) => composerKeyDown(e, () => void send(), setText, () => setText(null))} data-testid="pr-conv-ask-text" />
+      <ComposerInputs pics={pics} />
+      <textarea autoFocus rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder={`Ask the agent about this comment, e.g. "Is the reviewer right?" (${COMPOSER_HINT}; ${INPUTS_HINT})`} onKeyDown={(e) => composerKeyDown(e, () => void send(), setText, () => setText(null))} data-testid="pr-conv-ask-text" />
       {err && <div className="small del">{err}</div>}
       <div className="row">
         <AnswerFormatSwitch value={askFormat} onChange={setAskFormat} />
-        <button className="btn small primary" disabled={busy || (!text.trim() && !pics.pictures.length)} onClick={() => void send()} data-testid="pr-conv-ask-send">Ask agent</button>
+        <button className="btn small primary" disabled={busy || !pics.canSend(text)} onClick={() => void send()} data-testid="pr-conv-ask-send">Ask agent</button>
         <button className="btn small" onClick={() => setText(null)}>Cancel</button>
       </div>
     </div>
@@ -1143,9 +1142,10 @@ export function CiAsk({ apiBase, canAsk, onAsk, checks, label, compact = false }
   const [text, setText] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const pics = usePictures();
+  const pics = useComposerInputs();
   const [askFormat, setAskFormat] = useConversationFormat(null); // (each ask starts a conversation)
   const send = async () => {
+    if (pics.busy) return;
     setBusy("Downloading the CI logs…");
     setErr(null);
     try {
@@ -1161,7 +1161,7 @@ export function CiAsk({ apiBase, canAsk, onAsk, checks, label, compact = false }
       ].join("\n\n");
       setBusy("Asking the agent…");
       const q = (text ?? "").trim() || "Investigate these CI failures.";
-      await onAsk(quote.slice(0, 20000), `CI: ${label}`, `${q}\n\nRead the full CI logs listed above, find the root cause of each failure, and say whether it is caused by this PR (point at the change), a flaky or known issue, or the CI infrastructure; suggest a fix or a re-run.`, pics.urls, askFormat);
+      await onAsk(quote.slice(0, 20000), `CI: ${label}`, `${q}\n\nRead the full CI logs listed above, find the root cause of each failure, and say whether it is caused by this PR (point at the change), a flaky or known issue, or the CI infrastructure; suggest a fix or a re-run.`, pics.items, askFormat);
       setText(null);
       pics.clear();
     } catch (e) {
@@ -1180,13 +1180,12 @@ export function CiAsk({ apiBase, canAsk, onAsk, checks, label, compact = false }
   }
   return (
     <div className="gh-reply-box ci-ask-box" data-testid="pr-ci-ask-box">
-      <PictureStrip pics={pics} />
-      <textarea autoFocus rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder={`Optional: what to look at, e.g. "only the XPU jobs" (${COMPOSER_HINT}; ${PASTE_HINT})`}
-        {...pics.handlers} onKeyDown={(e) => composerKeyDown(e, () => void send(), setText, () => setText(null))} data-testid="pr-ci-ask-text" />
+      <ComposerInputs pics={pics} />
+      <textarea autoFocus rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder={`Optional: what to look at, e.g. "only the XPU jobs" (${COMPOSER_HINT}; ${INPUTS_HINT})`} onKeyDown={(e) => composerKeyDown(e, () => void send(), setText, () => setText(null))} data-testid="pr-ci-ask-text" />
       {err && <div className="small del" role="alert" data-testid="pr-ci-ask-error">{err}</div>}
       <div className="row">
         <AnswerFormatSwitch value={askFormat} onChange={setAskFormat} />
-        <button className="btn small primary" disabled={!!busy} onClick={() => void send()} data-testid="pr-ci-ask-send">{busy ?? "Investigate"}</button>
+        <button className="btn small primary" disabled={!!busy || pics.busy} onClick={() => void send()} data-testid="pr-ci-ask-send">{busy ?? "Investigate"}</button>
         <button className="btn small" onClick={() => setText(null)}>Cancel</button>
       </div>
     </div>

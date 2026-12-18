@@ -1333,6 +1333,9 @@ body.resizing-v iframe { pointer-events: none; }
 .msg-images { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0; }
 .msg-images img { max-height: 120px; max-width: 220px; object-fit: contain; border: 1px solid var(--border); border-radius: 6px; display: block; background: var(--bg); }
 .msg-image-btn { padding: 0; border: none; background: none; cursor: zoom-in; }
+.composer-inputs { min-width: 0; }
+.composer-inputs .mixed-list { max-height: 180px; }
+.msg-inputs { margin: 4px 0; overflow-wrap: anywhere; }
 .picture-viewer-backdrop { z-index: 90; }
 .picture-viewer { background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 8px 10px 10px; display: flex; flex-direction: column; gap: 6px; max-width: 94vw; max-height: 94vh; }
 .picture-viewer .modal-head { gap: 4px; }

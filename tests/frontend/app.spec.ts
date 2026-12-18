@@ -6930,12 +6930,12 @@ test("pictures: pasted into a discussion reply or a new chat, they go to the age
   await panel.getByTestId("reply-input").fill("Pictures e2e: what is shown here?");
   await paste("reply-input", "one.png");
   await paste("reply-input", "two.png");
-  await expect(panel.getByTestId("composer-picture")).toHaveCount(2);
+  await expect(panel.getByTestId("mixed-item")).toHaveCount(2);
   await expect(panel.getByTestId("reply-input")).toHaveValue("Pictures e2e: what is shown here?");
   fs.rmSync(lastFiles, { force: true });
   const before = await panel.locator('[data-testid="message-agent"][data-status="completed"]').count();
   await panel.getByTestId("reply-send").click();
-  await expect(panel.getByTestId("composer-picture")).toHaveCount(0);
+  await expect(panel.getByTestId("mixed-item")).toHaveCount(0);
   await expect(panel.locator('[data-testid="message-agent"][data-status="completed"]')).toHaveCount(before + 1, { timeout: 20000 });
   const asked = panel.locator('[data-testid="message-user"]').last();
   await expect(asked).toContainText("Pictures e2e: what is shown here?");
@@ -6961,7 +6961,7 @@ test("pictures: pasted into a discussion reply or a new chat, they go to the age
   await root.locator(".tree-root").hover();
   await page.getByTestId("tree-chats-root").click();
   await paste("chat-first", "only.png");
-  await expect(page.getByTestId("composer-picture")).toHaveCount(1);
+  await expect(page.getByTestId("mixed-item")).toHaveCount(1);
   fs.rmSync(lastFiles, { force: true });
   await page.getByTestId("chat-first").press("Enter");
   const chat = page.getByTestId("chat-view");

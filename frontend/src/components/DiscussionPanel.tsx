@@ -20,7 +20,8 @@ import ModelPicker from "./ModelPicker";
 import { utc8 } from "../time";
 import { PlusIcon } from "./Icons";
 import SelectionAsk, { focusAtEnd, quotedQuestion, withQuote } from "./SelectionAsk";
-import { MessageImages, PASTE_HINT, PictureStrip, picturesOnly, usePictures } from "./Pictures";
+import { MessageImages } from "./Pictures";
+import { ComposerInputs, INPUTS_HINT, MessageInputs, useComposerInputs, type MixedItem } from "./ComposerInputs";
 
 export interface LiveJob {
   jobId: string;
@@ -151,8 +152,8 @@ export default function DiscussionPanel({
   sessions: AgentSession[];
   defaultSessionId: string | null;
   liveJob: LiveJob | null;
-  /** `images`: pictures pasted into the composer (data: URLs) */
-  onReply: (threadId: string, text: string, sessionChoice: string | null, images?: string[], agentConfig?: AgentConfig) => Promise<void>;
+  /** `items`: the inputs going with the message (documents and pictures, in order) */
+  onReply: (threadId: string, text: string, sessionChoice: string | null, items?: MixedItem[], agentConfig?: AgentConfig) => Promise<void>;
   onRetry: (threadId: string, messageId: string, sessionChoice: string | null) => Promise<void>;
   onCancel: (jobId: string) => Promise<void>;
   onPermission: (jobId: string, requestId: string, decision: string) => Promise<void>;
@@ -173,7 +174,7 @@ export default function DiscussionPanel({
   onSessionChanged?: (s: AgentSession) => void;
   /** Ask a question about the open document as a whole (no passage). */
   /** `answerFormat`: the form chosen for the new conversation's answers */
-  onAskDocument?: (question: string, images?: string[], answerFormat?: AnswerFormat, agentConfig?: AgentConfig) => Promise<void>;
+  onAskDocument?: (question: string, items?: MixedItem[], answerFormat?: AnswerFormat, agentConfig?: AgentConfig) => Promise<void>;
   docFormat?: string;
   /** a chat's side questions (each about a part of one of its answers) instead of a document's discussions */
   side?: boolean;
@@ -189,7 +190,7 @@ export default function DiscussionPanel({
   const askBox = onAskDocument ? <AskDocument onAsk={onAskDocument} format={docFormat} focusKey={focusAsk} draftKey={`ask.${docId ?? ""}`} agentFeature={agentFeature} agentProject={agentProject} sessionId={defaultSessionId} /> : null;
   const [text, setText] = usePersistentState(`reply.${thread?.id ?? ""}`, ""); // an unsent reply survives a reload
   const replyRef = useRef<HTMLTextAreaElement>(null);
-  const pics = usePictures();
+  const pics = useComposerInputs(`reply.${thread?.id ?? ""}`); // (its inputs too, while the page is open)
   const [sessionChoice, setSessionChoice] = useState<string>("__last__");
   const [agentCfg, setAgentCfg] = useState<AgentConfig>({}); // this reply's agent action, over the preferences
   useEffect(() => setAgentCfg({}), [thread?.id, agentFeature, agentProject]); // (an action is for one discussion)
@@ -288,12 +289,12 @@ export default function DiscussionPanel({
   const liveMessageId = thread.messages.find((m) => m.job_id === liveJob?.jobId)?.id;
 
   const send = async () => {
-    const q = text.trim() || (pics.pictures.length ? picturesOnly(pics.pictures.length) : "");
+    const q = pics.message(text);
     if (!q) return;
     setBusy(true);
     setError(null);
     try {
-      await onReply(thread.id, q, sessionChoice === "__last__" ? null : sessionChoice, pics.urls, agentCfg);
+      await onReply(thread.id, q, sessionChoice === "__last__" ? null : sessionChoice, pics.items, agentCfg);
       setText("");
       setAgentCfg({});
       pics.clear();
@@ -390,8 +391,8 @@ export default function DiscussionPanel({
           quote={{ label: "Quote in reply", onQuote: (p) => { setText((t) => withQuote(t, p.quote)); focusAtEnd(replyRef); } }}
           extra={<AgentPicker feature={thread.diff ? "diff" : agentFeature} project={agentProject}
             sessionId={sessionChoice === "new" ? null : sessionChoice === "__last__" ? thread.last_session_id : sessionChoice} value={quoteAgent} onChange={setQuoteAgent} />}
-          onAsk={async (p, q, images) => {
-            await onReply(thread.id, quotedQuestion(p.quote, q), sessionChoice === "__last__" ? null : sessionChoice, images, quoteAgent);
+          onAsk={async (p, q, items) => {
+            await onReply(thread.id, quotedQuestion(p.quote, q), sessionChoice === "__last__" ? null : sessionChoice, items, quoteAgent);
             setQuoteAgent({});
           }} />
         {diff && (
@@ -405,13 +406,12 @@ export default function DiscussionPanel({
         )}
       </div>
       <div className="composer">
-        <PictureStrip pics={pics} />
+        <ComposerInputs pics={pics} />
         <textarea
           ref={replyRef}
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder={running ? "The agent is answering… you can keep typing" : `Type your message (${COMPOSER_HINT}; ${PASTE_HINT})`}
-          {...pics.handlers}
+          placeholder={running ? "The agent is answering… you can keep typing" : `Type your message (${COMPOSER_HINT}; ${INPUTS_HINT})`}
           onKeyDown={(e) => composerKeyDown(e, () => void send(), setText)}
           rows={3}
           data-testid="reply-input"
@@ -429,7 +429,7 @@ export default function DiscussionPanel({
           <AgentPicker feature={thread.diff ? "diff" : agentFeature} project={agentProject} sessionId={sessionChoice === "new" ? null : sessionChoice === "__last__" ? thread.last_session_id : sessionChoice}
             value={agentCfg} onChange={setAgentCfg} disabled={busy} />
           <AnswerFormatSwitch thread={thread} />
-          <button className="btn primary" onClick={() => void send()} disabled={busy || (!text.trim() && !pics.pictures.length)} data-testid="reply-send">Send</button>
+          <button className="btn primary" onClick={() => void send()} disabled={busy || !pics.canSend(text)} data-testid="reply-send">Send</button>
         </div>
         {error && <div className="error-text" role="alert">{error}</div>}
       </div>
@@ -613,6 +613,7 @@ export function MessageView({ m, session, live, onRetry, onCancel, onPermission,
         )
         : content && (isAgent ? <AgentAnswer text={content} threadId={m.thread_id} messageId={m.id} ready={m.status === "completed" && !streamed} className="msg-body" />
           : <UserText text={content} />)}
+      <MessageInputs threadId={m.thread_id} items={m.items} />
       <MessageImages threadId={m.thread_id} names={m.images} />
       {isAgent && content && status === "completed" && <RefsMenu text={proseOf(content)} />}
       {isAgent && live && live.activity.length > 0 && status !== "completed" && (
@@ -716,8 +717,8 @@ function FlatPanel({ threads, sessions, sessionsById, defaultSessionId, liveJob,
   defaultSessionId: string | null;
   liveJob: LiveJob | null;
   activeThreadId: string | null;
-  /** `images`: pictures pasted into the composer (data: URLs) */
-  onReply: (threadId: string, text: string, sessionChoice: string | null, images?: string[], agentConfig?: AgentConfig) => Promise<void>;
+  /** `items`: the inputs going with the message (documents and pictures, in order) */
+  onReply: (threadId: string, text: string, sessionChoice: string | null, items?: MixedItem[], agentConfig?: AgentConfig) => Promise<void>;
   onRetry: (threadId: string, messageId: string, sessionChoice: string | null) => Promise<void>;
   onCancel: (jobId: string) => Promise<void>;
   onPermission: (jobId: string, requestId: string, decision: string) => Promise<void>;
@@ -754,14 +755,14 @@ function FlatPanel({ threads, sessions, sessionsById, defaultSessionId, liveJob,
   const target = threads.find((t) => t.id === targetId) ?? null;
   const targetSess = target?.last_session_id ? sessionsById[target.last_session_id] : undefined;
 
-  const pics = usePictures();
+  const pics = useComposerInputs(`reply.${targetId ?? ""}`);
   const send = async () => {
-    const q = text.trim() || (pics.pictures.length ? picturesOnly(pics.pictures.length) : "");
+    const q = pics.message(text);
     if (!q || !target) return;
     setBusy(true);
     setError(null);
     try {
-      await onReply(target.id, q, sessionChoice === "__last__" ? null : sessionChoice, pics.urls, agentCfg);
+      await onReply(target.id, q, sessionChoice === "__last__" ? null : sessionChoice, pics.items, agentCfg);
       setText("");
       setAgentCfg({});
       pics.clear();
@@ -817,9 +818,9 @@ function FlatPanel({ threads, sessions, sessionsById, defaultSessionId, liveJob,
           return <AgentPicker feature={t.diff ? "diff" : agentFeature} project={agentProject} sessionId={t.last_session_id ?? null}
             value={quoteAgent.threadId === t.id ? quoteAgent.config : {}} onChange={(config) => setQuoteAgent({ threadId: t.id, config })} />;
         }}
-        onAsk={async (p, q, images) => {
+        onAsk={async (p, q, items) => {
           if (!p.threadId) return;
-          await onReply(p.threadId, quotedQuestion(p.quote, q), null, images, quoteAgent.threadId === p.threadId ? quoteAgent.config : {});
+          await onReply(p.threadId, quotedQuestion(p.quote, q), null, items, quoteAgent.threadId === p.threadId ? quoteAgent.config : {});
           setQuoteAgent({ threadId: null, config: {} });
         }} />
       <div className="composer">
@@ -839,8 +840,8 @@ function FlatPanel({ threads, sessions, sessionsById, defaultSessionId, liveJob,
         ) : (
           <div className="muted small">Select text in {side ? "an answer of the chat to ask the first side question" : "the document to start the first discussion"}.</div>
         )}
-        <PictureStrip pics={pics} />
-        <textarea value={text} onChange={(e) => setText(e.target.value)} disabled={!target} placeholder={target ? `Continue the discussion (${COMPOSER_HINT}; ${PASTE_HINT})` : "No discussion yet"} {...pics.handlers} onKeyDown={(e) => composerKeyDown(e, () => void send(), setText)} rows={3} data-testid="flat-reply-input" />
+        <ComposerInputs pics={pics} />
+        <textarea value={text} onChange={(e) => setText(e.target.value)} disabled={!target} placeholder={target ? `Continue the discussion (${COMPOSER_HINT}; ${INPUTS_HINT})` : "No discussion yet"} onKeyDown={(e) => composerKeyDown(e, () => void send(), setText)} rows={3} data-testid="flat-reply-input" />
         <div className="composer-row">
           <select value={sessionChoice} onChange={(e) => setSessionChoice(e.target.value)} data-testid="flat-reply-session">
             <option value="__last__">This discussion's last session{targetSess ? ` · ${targetSess.provider} ${targetSess.short_id ?? targetSess.status}` : ""}</option>
@@ -852,7 +853,7 @@ function FlatPanel({ threads, sessions, sessionsById, defaultSessionId, liveJob,
           <AgentPicker feature={target?.diff ? "diff" : agentFeature} project={agentProject} sessionId={sessionChoice === "new" ? null : sessionChoice === "__last__" ? target?.last_session_id : sessionChoice}
             value={agentCfg} onChange={setAgentCfg} disabled={busy || !target} />
           <AnswerFormatSwitch thread={target} />
-          <button className="btn primary" onClick={() => void send()} disabled={busy || (!text.trim() && !pics.pictures.length) || !target} data-testid="flat-reply-send">Send</button>
+          <button className="btn primary" onClick={() => void send()} disabled={busy || !pics.canSend(text) || !target} data-testid="flat-reply-send">Send</button>
         </div>
         {error && <div className="error-text" role="alert">{error}</div>}
       </div>
@@ -882,12 +883,12 @@ function quoteLabel(t: { anchor_state: string; anchor: { quote: string }; target
 }
 
 /** "Ask about this document": a question box at the top of the panel, always about the whole open document. */
-function AskDocument({ onAsk, format, focusKey = 0, draftKey = "ask", agentFeature = "discussion", agentProject, sessionId }: { onAsk: (q: string, images?: string[], answerFormat?: AnswerFormat, agentConfig?: AgentConfig) => Promise<void>; format?: string; focusKey?: number; draftKey?: string; agentFeature?: string; agentProject?: string; sessionId?: string | null }) {
+function AskDocument({ onAsk, format, focusKey = 0, draftKey = "ask", agentFeature = "discussion", agentProject, sessionId }: { onAsk: (q: string, items?: MixedItem[], answerFormat?: AnswerFormat, agentConfig?: AgentConfig) => Promise<void>; format?: string; focusKey?: number; draftKey?: string; agentFeature?: string; agentProject?: string; sessionId?: string | null }) {
   const [q, setQ] = usePersistentState(draftKey, "");
   const [agentCfg, setAgentCfg] = useState<AgentConfig>({}); // this question's agent action, over the preferences
   useEffect(() => setAgentCfg({}), [draftKey, agentFeature, agentProject]); // (an action is for one document)
   const [answerFormat, setAnswerFormat] = useConversationFormat(null);
-  const pics = usePictures();
+  const pics = useComposerInputs(draftKey);
   const box = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     if (focusKey) box.current?.focus();
@@ -896,12 +897,12 @@ function AskDocument({ onAsk, format, focusKey = 0, draftKey = "ask", agentFeatu
   const [error, setError] = useState<string | null>(null);
   const what = format === "pdf" ? "this PDF" : format === "image" ? "this image" : "this document";
   const send = async () => {
-    const question = q.trim() || (pics.pictures.length ? picturesOnly(pics.pictures.length) : "");
+    const question = pics.message(q);
     if (!question || busy) return;
     setBusy(true);
     setError(null);
     try {
-      await onAsk(question, pics.urls, answerFormat, agentCfg);
+      await onAsk(question, pics.items, answerFormat, agentCfg);
       setQ("");
       setAgentCfg({});
       pics.clear();
@@ -914,10 +915,9 @@ function AskDocument({ onAsk, format, focusKey = 0, draftKey = "ask", agentFeatu
   };
   return (
     <div className="ask-document" data-testid="ask-document">
-      <PictureStrip pics={pics} />
+      <ComposerInputs pics={pics} />
       <textarea
         ref={box}
-        {...pics.handlers}
         value={q}
         onChange={(e) => setQ(e.target.value)}
         onKeyDown={(e) => composerKeyDown(e, () => void send(), setQ, () => setQ(""))}
@@ -930,7 +930,7 @@ function AskDocument({ onAsk, format, focusKey = 0, draftKey = "ask", agentFeatu
         <span className="muted small">{format === "image" ? "The image is attached for the agent." : "The agent reads the whole file."} Select text to ask about a passage.</span>
         <AgentPicker feature={agentFeature} project={agentProject} sessionId={sessionId} value={agentCfg} onChange={setAgentCfg} disabled={busy} />
         <AnswerFormatSwitch value={answerFormat} onChange={setAnswerFormat} />
-        <button className="btn small primary" onClick={() => void send()} disabled={busy || (!q.trim() && !pics.pictures.length)} data-testid="ask-document-send">{busy ? "Sending…" : "Ask"}</button>
+        <button className="btn small primary" onClick={() => void send()} disabled={busy || !pics.canSend(q)} data-testid="ask-document-send">{busy ? "Sending…" : "Ask"}</button>
       </div>
       {error && <div className="error-text small" role="alert">{error}</div>}
     </div>

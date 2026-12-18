@@ -75,6 +75,7 @@ import { SelectionAnchor, wholeDocument } from "./textmodel";
 import { FONT_STACKS, FontSettings, Prefs, Resizer, loadPrefs, savePrefs } from "./components/Layout";
 import { flushUiState, loadUiState } from "./uiState";
 import { tabGet, tabSet } from "./tabState";
+import { type MixedItem, inputsBody } from "./components/ComposerInputs";
 
 /** Whether `path` is the discussion document of PR (or issue) `repo`#`number`, as the server names it. */
 function isDiscussionOf(path: string, repo: string, number: number): boolean {
@@ -1088,11 +1089,11 @@ export default function App() {
   }, [threads, activeThread, liveJobId]);
 
   const createThread = useCallback(
-    async (anchor: SelectionAnchor, question: string, sessionChoice: string | null, modelChoice?: ModelChoiceValue | null, images?: string[], answerFormat?: AnswerFormat, agentConfig?: AgentConfig) => {
+    async (anchor: SelectionAnchor, question: string, sessionChoice: string | null, modelChoice?: ModelChoiceValue | null, items?: MixedItem[], answerFormat?: AnswerFormat, agentConfig?: AgentConfig) => {
       if (!doc) return;
       const r = await post<{ thread_id: string; job_id: string }>(
         `/documents/${doc.document_id}/threads`,
-        { ...anchor, version_sha256: doc.sha256, question, session_id: sessionChoice ?? undefined, model_choice: modelChoice ?? undefined, images, answer_format: answerFormat,
+        { ...anchor, version_sha256: doc.sha256, question, session_id: sessionChoice ?? undefined, model_choice: modelChoice ?? undefined, ...inputsBody(items), answer_format: answerFormat,
           agent_config: agentConfig && Object.keys(agentConfig).length ? agentConfig : undefined },
         { idempotencyKey: newIdempotencyKey() },
       );
@@ -1111,8 +1112,8 @@ export default function App() {
   );
 
   const reply = useCallback(
-    async (threadId: string, text: string, sessionChoice: string | null, images?: string[], agentConfig?: AgentConfig) => {
-      const r = await post<{ job_id: string }>(`/threads/${threadId}/messages`, { text, session_id: sessionChoice ?? undefined, images,
+    async (threadId: string, text: string, sessionChoice: string | null, items?: MixedItem[], agentConfig?: AgentConfig) => {
+      const r = await post<{ job_id: string }>(`/threads/${threadId}/messages`, { text, session_id: sessionChoice ?? undefined, ...inputsBody(items),
         agent_config: agentConfig && Object.keys(agentConfig).length ? agentConfig : undefined }, { idempotencyKey: newIdempotencyKey() });
       if (doc) await refreshThreads(doc.document_id);
       void refreshSessions();
@@ -1884,7 +1885,7 @@ export default function App() {
             mode={prefs.panelMode}
             onModeChange={(m) => updatePrefs({ panelMode: m })}
             onSessionChanged={() => void refreshSessions()}
-            onAskDocument={(q, images, answerFormat, agentConfig) => createThread(wholeDocument(), q, null, null, images, answerFormat, agentConfig)}
+            onAskDocument={(q, items, answerFormat, agentConfig) => createThread(wholeDocument(), q, null, null, items, answerFormat, agentConfig)}
             docFormat={panelDoc.format}
             thread={activeThreadObj}
             threads={threads}

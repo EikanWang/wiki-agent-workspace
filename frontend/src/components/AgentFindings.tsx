@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { AnswerFormat, ApiError, get } from "../api";
 import { useConversationFormat } from "../answerFormat";
 import { AnswerFormatSwitch } from "./HtmlAnswer";
+import { type MixedItem } from "./ComposerInputs";
 
 /** Evidence-linked findings of the agent review (backend/app/evidence.py): review rounds, the evidence panel. */
 
@@ -97,7 +98,7 @@ export default function AgentFindings({ apiBase, repo, number, reloadKey, canAsk
   /** changes when an agent review finished (its findings become a round) */
   reloadKey: string;
   canAsk: boolean;
-  onAsk: (quote: string, label: string, question: string, images?: string[], format?: AnswerFormat) => Promise<void>;
+  onAsk: (quote: string, label: string, question: string, items?: MixedItem[], format?: AnswerFormat) => Promise<void>;
   /** the window is open (on that finding) while set */
   request: FindingsRequest | null;
   onRequest: (r: FindingsRequest | null) => void;
@@ -270,7 +271,7 @@ export default function AgentFindings({ apiBase, repo, number, reloadKey, canAsk
 
 function FindingCard({ f, round, change, repo, number, canAsk, onAsk, onOpen, activeIndex, selectedStep, focused }: {
   f: Finding; round: Round; change: string | null; repo: string; number: number; canAsk: boolean; focused: boolean;
-  onAsk: (quote: string, label: string, question: string, images?: string[], format?: AnswerFormat) => Promise<void>;
+  onAsk: (quote: string, label: string, question: string, items?: MixedItem[], format?: AnswerFormat) => Promise<void>;
   onOpen: (index: number, el: HTMLElement) => void; activeIndex: number | null; selectedStep: string | null;
 }) {
   const items = useMemo(() => itemsOf(f), [f]);
@@ -387,7 +388,7 @@ function ContractPath({ c, items, onOpen }: { c: Contract; items: Item[]; onOpen
 
 function FollowUp({ f, commit, repo, number, step, canAsk, onAsk }: {
   f: Finding; commit: string; repo: string; number: number; step: Step | null; canAsk: boolean;
-  onAsk: (quote: string, label: string, question: string, images?: string[], format?: AnswerFormat) => Promise<void>;
+  onAsk: (quote: string, label: string, question: string, items?: MixedItem[], format?: AnswerFormat) => Promise<void>;
 }) {
   const [text, setText] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);

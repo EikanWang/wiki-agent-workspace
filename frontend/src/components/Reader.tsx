@@ -13,7 +13,7 @@ import { renderMarkdown, resolveRelative, sanitizeHtml, slugify } from "../markd
 import { SelectionAnchor, TextModel, anchorFromSelection, buildTextModel, makeAnchor, offsetToDom, rangeFromOffsets, resolveAnchor, wholeDocument } from "../textmodel";
 import { flashRect, sectionOf } from "../linkHighlight";
 import { ViewPos, findPart, squash, squashMap } from "../viewSync";
-import { PictureStrip, picturesOnly, usePictures } from "./Pictures";
+import { ComposerInputs, useComposerInputs, type MixedItem } from "./ComposerInputs";
 import FindBar from "./FindBar";
 import { FindEngine, domFindEngine } from "../findText";
 import { FindRequest, parseFindFragment } from "../search";
@@ -29,7 +29,7 @@ export interface ReaderProps {
   onRelink: () => void;
   onOpenThread: (id: string) => void;
   /** Create a discussion; resolves when the thread is created (throws ApiError on failure). */
-  onSend: (anchor: SelectionAnchor, question: string, sessionChoice: string | null, modelChoice?: ModelChoiceValue | null, images?: string[], answerFormat?: AnswerFormat, agentConfig?: AgentConfig) => Promise<void>;
+  onSend: (anchor: SelectionAnchor, question: string, sessionChoice: string | null, modelChoice?: ModelChoiceValue | null, items?: MixedItem[], answerFormat?: AnswerFormat, agentConfig?: AgentConfig) => Promise<void>;
   onMarkReviewed: (anchor: SelectionAnchor) => void;
   sessions: AgentSession[];
   defaultSessionId: string | null;
@@ -566,7 +566,7 @@ export default function Reader(props: ReaderProps) {
     const rect = sel.getRangeAt(0).getBoundingClientRect();
     const scroller = scrollRef.current!;
     const sRect = scroller.getBoundingClientRect();
-    const popH = 190;
+    const popH = 390; // (about its height, with the inputs bar)
     const spaceBelow = sRect.bottom - rect.bottom;
     const above = spaceBelow < popH + 12 && rect.top - sRect.top > popH;
     const x = Math.min(Math.max(rect.left - sRect.left + scroller.scrollLeft, 8), Math.max(8, sRect.width - 360));
@@ -920,8 +920,8 @@ export default function Reader(props: ReaderProps) {
             sessions={sessions}
             defaultSessionId={defaultSessionId}
             defaultProvider={defaultProvider}
-            onSend={async (q, sid, mc, images, fmt, agent) => {
-              await onSend(freshAnchor(popover.anchor), q, sid, mc, images, fmt, agent);
+            onSend={async (q, sid, mc, items, fmt, agent) => {
+              await onSend(freshAnchor(popover.anchor), q, sid, mc, items, fmt, agent);
               setPopover(null);
             }}
             onMark={() => {
@@ -951,8 +951,8 @@ export default function Reader(props: ReaderProps) {
               defaultSessionId={defaultSessionId}
               defaultProvider={defaultProvider}
               className="sheet"
-              onSend={async (q, sid, mc, images, fmt, agent) => {
-                await onSend(freshAnchor(sheet), q, sid, mc, images, fmt, agent);
+              onSend={async (q, sid, mc, items, fmt, agent) => {
+                await onSend(freshAnchor(sheet), q, sid, mc, items, fmt, agent);
                 setSheet(null);
               }}
               onMark={() => {
@@ -989,8 +989,8 @@ export function SelectionPopover({ anchor, style, sessions, defaultSessionId, de
   defaultSessionId: string | null;
   defaultProvider: string | null;
   className?: string;
-  /** `images`: pictures pasted into the question box (data: URLs); `answerFormat`: the form of the new discussion's answers */
-  onSend: (question: string, sessionChoice: string | null, modelChoice?: ModelChoiceValue | null, images?: string[], answerFormat?: AnswerFormat, agentConfig?: AgentConfig) => Promise<void>;
+  /** `items`: the inputs going with the question (documents and pictures, in order); `answerFormat`: the form of the new discussion's answers */
+  onSend: (question: string, sessionChoice: string | null, modelChoice?: ModelChoiceValue | null, items?: MixedItem[], answerFormat?: AnswerFormat, agentConfig?: AgentConfig) => Promise<void>;
   onMark: () => void;
   onReanchor: (() => void) | null;
   onClose: () => void;
@@ -1003,7 +1003,7 @@ export function SelectionPopover({ anchor, style, sessions, defaultSessionId, de
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
-  const pics = usePictures();
+  const pics = useComposerInputs();
   const taRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     // focusing the input must not clear the document selection; we only move focus after a tick
@@ -1011,12 +1011,12 @@ export function SelectionPopover({ anchor, style, sessions, defaultSessionId, de
     return () => window.clearTimeout(t);
   }, []);
   const send = async () => {
-    const q = question.trim() || (pics.pictures.length ? picturesOnly(pics.pictures.length) : "");
+    const q = pics.message(question);
     if (!q) return;
     setBusy(true);
     setError(null);
     try {
-      await onSend(q, session === "__default__" ? null : session, modelChoice, pics.urls, answerFormat, Object.keys(agentCfg).length ? agentCfg : undefined);
+      await onSend(q, session === "__default__" ? null : session, modelChoice, pics.items, answerFormat, Object.keys(agentCfg).length ? agentCfg : undefined);
       pics.clear();
     } catch (e) {
       const ae = e as ApiError;
@@ -1059,10 +1059,9 @@ export function SelectionPopover({ anchor, style, sessions, defaultSessionId, de
       </div>
       )}
       {anchor.heading && <div className="sel-heading">Section: {anchor.heading}</div>}
-      <PictureStrip pics={pics} />
+      <ComposerInputs pics={pics} />
       <textarea
         ref={taRef}
-        {...pics.handlers}
         className="sel-input"
         placeholder={`Your question about ${anchor.target ? targetTitle(anchor).replace(/^Ask about /, "") : anchor.whole_document ? "the document" : "the selected text"} (${COMPOSER_HINT})`}
         value={question}
@@ -1093,7 +1092,7 @@ export function SelectionPopover({ anchor, style, sessions, defaultSessionId, de
       </div>
       {error && <div className="error-text" role="alert" data-testid="selection-error">{error}</div>}
       <div className="sel-actions">
-        <button className="btn primary" onClick={() => void send()} disabled={busy || (!question.trim() && !pics.pictures.length)} data-testid="selection-send">{busy ? "Sending…" : "Send"}</button>
+        <button className="btn primary" onClick={() => void send()} disabled={busy || !pics.canSend(question)} data-testid="selection-send">{busy ? "Sending…" : "Send"}</button>
         {!anchor.whole_document && !anchor.target && <button className="btn" onClick={onMark} title="Explicitly mark as reviewed; scrolling never marks automatically">Mark reviewed</button>}
         {onReanchor && !anchor.whole_document && !anchor.target && <button className="btn" onClick={onReanchor}>Reanchor current discussion here</button>}
       </div>

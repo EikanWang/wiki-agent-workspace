@@ -7,7 +7,7 @@ import ModelPicker from "./ModelPicker";
 import { readPersistentState, usePersistentState } from "../persist";
 import { utc8 } from "../time";
 import { composerKeyDown } from "./keys";
-import { PASTE_HINT, PictureStrip, picturesOnly, usePictures } from "./Pictures";
+import { ComposerInputs, INPUTS_HINT, useComposerInputs, inputsBody } from "./ComposerInputs";
 import { AnswerFormatSwitch } from "./HtmlAnswer";
 import { useConversationFormat } from "../answerFormat";
 import { chooseAction } from "./Confirm";
@@ -78,7 +78,7 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
   onRevealAnchor?: (a: CodeAnchor) => void;
 }) {
   const [text, setText] = usePersistentState(`dev.compose.${dev.id}`, "");
-  const pics = usePictures();
+  const pics = useComposerInputs(`dev.compose.${dev.id}`);
   const [selectedKind, setKind] = usePersistentState(`dev.kind.${dev.id}`, "implement");
   const [scope, setScope] = usePersistentState<FileScope>(`dev.scope.${dev.id}`, "current");
   // a handed-over task waiting to be sent: a new task of the whole workspace with no editor files. Kept with the text
@@ -111,19 +111,19 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
     taken.current = handoff.at;
     void (async () => {
       const cur = textNow.current;
-      const n = picsNow.current.pictures.length;
+      const n = picsNow.current.items.length;
       const hasText = !!cur.trim() && cur.trim() !== handoff.text.trim();
       let next = handoff.text;
       let keepPictures = true;
       if (hasText || n) {
-        // pictures alone are unsent content too: they would go with the task unless you say otherwise
-        const what = hasText && n ? `text and ${n} picture(s)` : hasText ? "text" : `${n} picture(s)`;
+        // inputs alone are unsent content too: they would go with the task unless you say otherwise
+        const what = hasText && n ? `text and ${n} input(s)` : hasText ? "text" : `${n} input(s)`;
         const actions = hasText
-          ? [{ key: "append", label: n ? "Add below it, keep the pictures" : "Add below it" }, ...(n ? [{ key: "append-text", label: "Add below it, drop the pictures" }] : []),
+          ? [{ key: "append", label: n ? "Add below it, keep the inputs" : "Add below it" }, ...(n ? [{ key: "append-text", label: "Add below it, drop the inputs" }] : []),
             { key: "replace", label: n ? "Replace it all" : "Replace it", danger: true }]
-          : [{ key: "keep", label: "Keep the pictures with it" }, { key: "replace", label: "Drop the pictures", danger: true }];
+          : [{ key: "keep", label: "Keep the inputs with it" }, { key: "replace", label: "Drop the inputs", danger: true }];
         const c = await chooseAction({ title: "Unsent message", message: `This workspace's message box holds ${what} you have not sent. What should happen to it with the handed-over task?`, actions });
-        if (!c) return onHandoffTaken?.(false); // cancelled: the text and the pictures stay as they are
+        if (!c) return onHandoffTaken?.(false); // cancelled: the text and the inputs stay as they are
         if (c === "append" || c === "append-text") next = `${textNow.current.trimEnd()}\n\n${handoff.text}`;
         keepPictures = c === "append" || c === "keep";
       }
@@ -210,7 +210,7 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
   const chosen = intent?.noFiles ? [] : scopeFiles(scope, files);
 
   const send = async () => {
-    const body = text.trim() || (pics.pictures.length ? picturesOnly(pics.pictures.length) : "");
+    const body = pics.message(text);
     if (!body || running) return;
     setBusy(true);
     setErr(null);
@@ -219,7 +219,7 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
       const anchor = !targetThread && fileView && activeFile && !intent?.newTask ? { root: activeFile.root, file: activeFile.path } : undefined;
       const r = await post<{ job_id: string; thread_id: string }>(`/dev/workspaces/${dev.id}/ask`, {
         text: body, kind, thread_id: targetThread?.id, anchor, context: chosen.length ? { files: chosen } : undefined,
-        model_choice: modelChoice ?? undefined, images: pics.urls, answer_format: targetThread ? undefined : answerFormat,
+        model_choice: modelChoice ?? undefined, ...inputsBody(pics.items), answer_format: targetThread ? undefined : answerFormat,
         agent_config: agentConfigOf(agentCfg),
       });
       setModelChoice(null);
@@ -367,15 +367,14 @@ export default function DevAgentPanel({ dev, sessions, threads, fileSessions = {
             <span className="muted small dev-scope-list" title={chosen.map((f) => f.path).join("\n")}>{chosen.length ? chosen.map((f) => f.path.split("/").pop()).join(", ") : scope === "selected" ? "Ctrl-click files in the explorer" : ""}</span>
           </div>
         )}
-        <PictureStrip pics={pics} />
-        <textarea ref={composer} value={text} onChange={(e) => setText(e.target.value)} rows={3} placeholder={`${DEV_KINDS.find((k) => k.id === kind)?.hint ?? ""} (${PASTE_HINT})`}
-          {...pics.handlers} onKeyDown={(e) => composerKeyDown(e, () => void send(), setText)} data-testid="dev-input" />
+        <ComposerInputs pics={pics} />
+        <textarea ref={composer} value={text} onChange={(e) => setText(e.target.value)} rows={3} placeholder={`${DEV_KINDS.find((k) => k.id === kind)?.hint ?? ""} (${INPUTS_HINT})`} onKeyDown={(e) => composerKeyDown(e, () => void send(), setText)} data-testid="dev-input" />
         <div className="row">
           <ModelChoice value={modelChoice} onChange={pickers.onModelChoice} session={lastSession ?? null} />
           <AgentPicker feature="development" sessionId={sessionId} value={agentCfg} onChange={pickers.onAgentConfig} disabled={running || busy} />
           <AnswerFormatSwitch value={answerFormat} onChange={setAnswerFormat} />
           <span className="spacer" />
-          <button className="btn small primary" disabled={(!text.trim() && !pics.pictures.length) || running || busy} onClick={() => void send()} data-testid="dev-send">{running ? "Working…" : "Send"}</button>
+          <button className="btn small primary" disabled={!pics.canSend(text) || running || busy} onClick={() => void send()} data-testid="dev-send">{running ? "Working…" : "Send"}</button>
         </div>
         {err && <div className="error-text small" role="alert">{err}</div>}
       </div>

@@ -8,7 +8,7 @@ import ModelChoice, { ModelChoiceValue } from "./ModelChoice";
 import { AgentPicker, type AgentConfig } from "./AgentPreferences";
 import { COMPOSER_HINT, composerKeyDown } from "./keys";
 import { usePersistentState, writePersistentState } from "../persist";
-import { PASTE_HINT, PictureStrip, picturesOnly, usePictures } from "./Pictures";
+import { ComposerInputs, INPUTS_HINT, useComposerInputs, inputsBody } from "./ComposerInputs";
 import { utc8 } from "../time";
 import SessionPicker from "./SessionPicker";
 import type { LocalQuote } from "./LocalEditor";
@@ -74,7 +74,7 @@ export default function LocalChat({ target, drive, sessions, workspaces, onClose
   const [jobId, setJobId] = useState<string | null>(null);
   const [sideJobId, setSideJobId] = useState<string | null>(null);
   const [first, setFirst] = usePersistentState(drive ? `${key}.new` : `local.chat.new.${target.path}`, "");
-  const firstPics = usePictures();
+  const firstPics = useComposerInputs(drive ? `${key}.new` : `local.chat.new.${target.path}`);
   const [firstModel, setFirstModel] = useState<ModelChoiceValue | null>(null);
   const [firstAgent, setFirstAgent] = useState<AgentConfig>({}); // the new chat's agent action (agent picker)
   const [busy, setBusy] = useState(false);
@@ -161,7 +161,7 @@ export default function LocalChat({ target, drive, sessions, workspaces, onClose
 
   const [firstFormat, setFirstFormat] = useConversationFormat(null);
   const startNew = async () => {
-    const typed = first.trim() || (firstPics.pictures.length ? picturesOnly(firstPics.pictures.length) : "");
+    const typed = firstPics.message(first);
     if (!typed) return;
     const q = withQuote(quote, typed);
     setBusy(true);
@@ -173,7 +173,7 @@ export default function LocalChat({ target, drive, sessions, workspaces, onClose
         : await post<LocalChatItem>("/local/chats", { path: target.path, title, wiki: wiki || undefined });
       const d = await getIn<OpenDocument>(c.workspace_id, `/documents/open?path=${encodeURIComponent(c.path)}`);
       const r = await post<{ job_id: string }>(`/documents/${d.document_id}/threads`,
-        { ...wholeDocument(), version_sha256: d.sha256, question: q, model_choice: firstModel ?? undefined, images: firstPics.urls, session_id: session?.id, answer_format: firstFormat,
+        { ...wholeDocument(), version_sha256: d.sha256, question: q, model_choice: firstModel ?? undefined, ...inputsBody(firstPics.items), session_id: session?.id, answer_format: firstFormat,
           agent_config: Object.keys(firstAgent).length ? firstAgent : undefined },
         { idempotencyKey: newIdempotencyKey(), workspace: c.workspace_id });
       if (drive && firstModel) writePersistentState(`chat.model.${d.document_id}`, firstModel);
@@ -263,10 +263,9 @@ export default function LocalChat({ target, drive, sessions, workspaces, onClose
           )}
           {loaded && chats.length > 0 && <div className="muted small">{chats.length} earlier chat{chats.length === 1 ? "" : "s"} {drive ? "with it" : "about it"} — pick one above to continue.</div>}
           <div className="chat-composer">
-            <PictureStrip pics={firstPics} />
+            <ComposerInputs pics={firstPics} />
             <textarea autoFocus rows={5} value={first} onChange={(e) => setFirst(e.target.value)}
-              placeholder={`${drive ? `Ask the agent to do something on ${name}` : `Ask anything about ${name}`} (${COMPOSER_HINT}; ${PASTE_HINT})`}
-              {...firstPics.handlers} onKeyDown={(e) => composerKeyDown(e, () => void startNew(), setFirst)} data-testid="local-chat-first" />
+              placeholder={`${drive ? `Ask the agent to do something on ${name}` : `Ask anything about ${name}`} (${COMPOSER_HINT}; ${INPUTS_HINT})`} onKeyDown={(e) => composerKeyDown(e, () => void startNew(), setFirst)} data-testid="local-chat-first" />
             <div className="chat-composer-bar">
               <ModelChoice value={firstModel} onChange={setFirstModel} session={session} systems />
               <AgentPicker feature={drive || machine ? "machine" : "local"} project={primary} sessionId={session?.id ?? null} value={firstAgent} onChange={setFirstAgent} disabled={busy} />
@@ -279,7 +278,7 @@ export default function LocalChat({ target, drive, sessions, workspaces, onClose
                 <button className="btn small" onClick={() => setPicking(true)} title="Continue an existing agent session (of this app, or a provider's, e.g. a terminal conversation) instead of starting a new one" data-testid="local-chat-session">Continue a session…</button>
               )}
               <span className="spacer" />
-              <button className="btn primary" disabled={busy || (!first.trim() && !firstPics.pictures.length)} onClick={() => void startNew()} data-testid="local-chat-send">{busy ? "Starting…" : "Send"}</button>
+              <button className="btn primary" disabled={busy || !firstPics.canSend(first)} onClick={() => void startNew()} data-testid="local-chat-send">{busy ? "Starting…" : "Send"}</button>
             </div>
           </div>
         </div>
@@ -296,15 +295,15 @@ export default function LocalChat({ target, drive, sessions, workspaces, onClose
           liveJob={live}
           workspaceId={open.workspace_id}
           pendingSessionId={session?.id ?? null}
-          onStart={async (q, mc, images, fmt, agent) => {
-            const r = await post<{ job_id: string }>(`/documents/${doc.document_id}/threads`, { ...wholeDocument(), version_sha256: doc.sha256, question: withQuote(quote, q), model_choice: mc ?? undefined, images, session_id: session?.id, answer_format: fmt, agent_config: agent },
+          onStart={async (q, mc, items, fmt, agent) => {
+            const r = await post<{ job_id: string }>(`/documents/${doc.document_id}/threads`, { ...wholeDocument(), version_sha256: doc.sha256, question: withQuote(quote, q), model_choice: mc ?? undefined, ...inputsBody(items), session_id: session?.id, answer_format: fmt, agent_config: agent },
               { idempotencyKey: newIdempotencyKey(), workspace: ws });
             setSession(null);
             setQuote(null);
             await after(r.job_id);
           }}
-          onSend={async (tid, text, mc, images, agent) => {
-            const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text: withQuote(quote, text), model_choice: mc ?? undefined, images, session_id: session?.id, agent_config: agent }, { idempotencyKey: newIdempotencyKey(), workspace: ws });
+          onSend={async (tid, text, mc, items, agent) => {
+            const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text: withQuote(quote, text), model_choice: mc ?? undefined, ...inputsBody(items), session_id: session?.id, agent_config: agent }, { idempotencyKey: newIdempotencyKey(), workspace: ws });
             setSession(null);
             setQuote(null);
             await after(r.job_id);
@@ -323,15 +322,15 @@ export default function LocalChat({ target, drive, sessions, workspaces, onClose
           }}
           onWatchJob={(j) => setJobId(j)}
           sideLive={sideLive}
-          onSideAsk={async (mainId, messageId, quote, question, images, answerFormat, agent) => {
+          onSideAsk={async (mainId, messageId, quote, question, items, answerFormat, agent) => {
             const r = await post<{ job_id: string; thread_id: string }>(`/documents/${doc.document_id}/threads`, { ...wholeDocument(), version_sha256: doc.sha256, quote, question,
-              side_of: mainId, side_message_id: messageId ?? undefined, images, answer_format: answerFormat, agent_config: agent }, { idempotencyKey: newIdempotencyKey(), workspace: ws });
+              side_of: mainId, side_message_id: messageId ?? undefined, ...inputsBody(items), answer_format: answerFormat, agent_config: agent }, { idempotencyKey: newIdempotencyKey(), workspace: ws });
             await loadThreads(doc, ws);
             setSideJobId(r.job_id);
             return r.thread_id;
           }}
-          onSideReply={async (tid, text, sc, images, agent) => {
-            const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text, session_id: sc ?? undefined, images, agent_config: agent }, { idempotencyKey: newIdempotencyKey(), workspace: ws });
+          onSideReply={async (tid, text, sc, items, agent) => {
+            const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text, session_id: sc ?? undefined, ...inputsBody(items), agent_config: agent }, { idempotencyKey: newIdempotencyKey(), workspace: ws });
             await loadThreads(doc, ws);
             setSideJobId(r.job_id);
           }}

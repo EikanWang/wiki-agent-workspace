@@ -10,6 +10,7 @@ import { confirmAction } from "./Confirm";
 import FolderPicker from "./FolderPicker";
 import { removeWorkspaceDialog } from "./DevPanel";
 import { usePersistentState } from "../persist";
+import { inputsBody } from "./ComposerInputs";
 
 type Bottom = "terminal" | "tasks" | "bench" | "changes" | "pr";
 
@@ -151,8 +152,8 @@ export default function DevView({ devId, workspaces, sessions, onSessionsChanged
       setErr((e as ApiError).message);
     }
   };
-  const askAbout = async ({ text, anchor, context, images }: ChangesAsk) => {
-    const r = await post<{ thread_id: string }>(`/dev/workspaces/${dev.id}/ask`, { text, kind: "ask", context, anchor, images });
+  const askAbout = async ({ text, anchor, context, items }: ChangesAsk) => {
+    const r = await post<{ thread_id: string }>(`/dev/workspaces/${dev.id}/ask`, { text, kind: "ask", context, anchor, ...inputsBody(items) });
     setAgentOpen(true);
     onSessionsChanged();
     await loadThreads();
@@ -284,8 +285,8 @@ export default function DevView({ devId, workspaces, sessions, onSessionsChanged
                   diff={{ view: changesWide ? changes(true) : null, open: changesWide, at: diffAt, onClose: () => setChangesWide(false) }} completionEnabled={!!info?.completion.enabled} refreshKey={refresh} threads={threads} reveal={reveal} onDiff={showDiff}
                   onFiles={setFiles} onOpenThread={(id) => { setAgentOpen(true); setFocusThread({ id, at: Date.now() }); }}
                   discussSession={(a) => { const sid = a ? fileSessions[`${a.root}:${a.file}`] : undefined; return sid ? sessions.find((x) => x.id === sid) ?? null : null; }}
-                  onAsk={async ({ kind, text, context, anchor, threadId, image, modelChoice, images, answerFormat, agentConfig }) => {
-                    const r = await post<{ thread_id: string }>(`/dev/workspaces/${dev.id}/ask`, { text, kind, context, anchor, thread_id: threadId, image, model_choice: modelChoice ?? undefined, images, answer_format: answerFormat, agent_config: agentConfig });
+                  onAsk={async ({ kind, text, context, anchor, threadId, image, modelChoice, items, answerFormat, agentConfig }) => {
+                    const r = await post<{ thread_id: string }>(`/dev/workspaces/${dev.id}/ask`, { text, kind, context, anchor, thread_id: threadId, image, model_choice: modelChoice ?? undefined, ...inputsBody(items), answer_format: answerFormat, agent_config: agentConfig });
                     setAgentOpen(true);
                     onSessionsChanged();
                     await loadThreads();

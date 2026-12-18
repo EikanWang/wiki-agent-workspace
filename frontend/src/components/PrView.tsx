@@ -27,6 +27,7 @@ import RefreshButton from "./RefreshButton";
 import { GhRefreshSelect, useGhAutoRefresh } from "../ghRefresh";
 import { LevelMenu } from "./ReviewPriority";
 import { utc8 } from "../time";
+import { type MixedItem } from "./ComposerInputs";
 
 interface Check {
   name: string | null; state: string; url: string | null;
@@ -87,7 +88,7 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
   docReady: boolean;
   /** data loaded and a wiki is chosen: open the PR's discussion document in that folder */
   onReady: (workspaceId: string, docPath: string, title: string) => void;
-  onSend: (anchor: SelectionAnchor, question: string, sessionChoice: string | null, modelChoice?: ModelChoiceValue | null, images?: string[], answerFormat?: AnswerFormat, agentConfig?: AgentConfig) => Promise<void>;
+  onSend: (anchor: SelectionAnchor, question: string, sessionChoice: string | null, modelChoice?: ModelChoiceValue | null, items?: MixedItem[], answerFormat?: AnswerFormat, agentConfig?: AgentConfig) => Promise<void>;
   sessions: AgentSession[];
   defaultSessionId: string | null;
   defaultProvider: string | null;
@@ -291,8 +292,8 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
   const generalDrafts = review.drafts.filter((d) => d.subject === "pr"); // the agent's comments not on a line (findings without one)
   const showFinding = (finding: string, from: HTMLElement) => setFindingsReq({ finding, from, at: Date.now() });
   /** ask the agent about something said on the PR (a comment, a review, a line comment with its code) */
-  const askAbout = (quote: string, label: string, question: string, images?: string[], format?: AnswerFormat) =>
-    onSend({ quote, prefix: "", suffix: "", start: 0, end: 0, heading: null, target: { kind: "text", page: null, unit: "page", label } }, question, null, null, images, format);
+  const askAbout = (quote: string, label: string, question: string, items?: MixedItem[], format?: AnswerFormat) =>
+    onSend({ quote, prefix: "", suffix: "", start: 0, end: 0, heading: null, target: { kind: "text", page: null, unit: "page", label } }, question, null, null, items, format);
 
   if (error && !data && notPr) return <IssueView repo={repo} number={number} workspaces={workspaces} docReady={docReady} onReady={onReady} />;
   if (error && !data) return <div className="pr-view"><div className="banner warn" data-testid="pr-error">{error} <button className="btn small" onClick={() => void load(true)}>Retry</button> <a className="btn small" href={`https://github.com/${repo}/issues/${number}`} target="_blank" rel="noreferrer">Open on GitHub</a></div></div>;
@@ -476,8 +477,8 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
             {docReady && (
               <SelectionAsk container={overviewGrid} within=".pr-overview-grid" contextOf={overviewContext} testId="pr-sel-ask"
                 hint="A new discussion about this part of the PR, in the panel on the right"
-                onAsk={(part, question, images, format) => askAbout(part.context ? `${part.context}:\n${part.quote}` : part.quote,
-                  `selected in the overview${part.context ? ` (${part.context})` : ""}`, question, images, format)} />
+                onAsk={(part, question, items, format) => askAbout(part.context ? `${part.context}:\n${part.quote}` : part.quote,
+                  `selected in the overview${part.context ? ` (${part.context})` : ""}`, question, items, format)} />
             )}
             {!sidePane.folded && <aside className="pr-side">
               <PrSidebar pr={p} details={review.details} apiBase={apiBase} onChanged={() => void load(true)} onError={setError}>
@@ -543,7 +544,7 @@ export default function PrView({ repo, number, workspaces, docReady, onReady, on
           <div onClick={(e) => e.stopPropagation()}>
             <SelectionPopover anchor={sheet} style={{}} sessions={sessions} initialQuestion={sheet.pr_review ? AGENT_REVIEW_QUESTION : sheet.about ? `About ${sheet.about.endsWith("/") ? "the folder" : "the file"} \`${sheet.about}\` of this PR (its changes and the code around them): ` : undefined} defaultSessionId={defaultSessionId} defaultProvider={defaultProvider} className="sheet"
               agentProject={data.wiki_workspace_id ?? undefined}
-              onSend={async (q, sid, mc, images, fmt, agent) => { await onSend(sheet, q, sid, mc, images, fmt, agent); setSheet(null); if (sheet.pr_review) await loadComments(); }} onMark={() => setSheet(null)} onReanchor={null} onClose={() => setSheet(null)} />
+              onSend={async (q, sid, mc, items, fmt, agent) => { await onSend(sheet, q, sid, mc, items, fmt, agent); setSheet(null); if (sheet.pr_review) await loadComments(); }} onMark={() => setSheet(null)} onReanchor={null} onClose={() => setSheet(null)} />
           </div>
         </div>
       )}

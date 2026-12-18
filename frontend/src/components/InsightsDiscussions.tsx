@@ -5,6 +5,7 @@ import { AgentConfig, AgentPicker } from "./AgentPreferences";
 import DiscussionPanel, { useJobStream } from "./DiscussionPanel";
 import { Resizer } from "./Layout";
 import { usePersistentState } from "../persist";
+import { inputsBody } from "./ComposerInputs";
 
 /** (default_session_id: the session a new discussion in it continues, whose preferences apply to it) */
 interface DiscussionDoc { workspace_id: string; path: string; document_id: string; default_session_id?: string | null }
@@ -148,8 +149,8 @@ export function useInsightsDiscussion(repo: string, key: string | null, sessions
         {err && <div className="banner warn small">{err}</div>}
         <DiscussionPanel key={key} thread={threads.find((t) => t.id === active) ?? null} threads={threads} sessions={sessions} defaultSessionId={doc?.default_session_id ?? null} liveJob={live} agentFeature="chat"
           agentProject={doc?.workspace_id ?? target ?? undefined}
-          onReply={async (tid, text, sc, images, agentConfig) => {
-            const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text, session_id: sc ?? undefined, images, agent_config: agentConfig },
+          onReply={async (tid, text, sc, items, agentConfig) => {
+            const r = await post<{ job_id: string }>(`/threads/${tid}/messages`, { text, session_id: sc ?? undefined, ...inputsBody(items), agent_config: agentConfig },
               { idempotencyKey: newIdempotencyKey(), ...inDoc });
             await reload();
             setJobId(r.job_id);
