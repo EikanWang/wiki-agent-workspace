@@ -443,14 +443,18 @@ backend/app/
                    after the run where the agent said nothing (once per comment, ≤20 per PR, no bots).
                    Distil: after a published review (or Learn now) one read-only turn per repository — the app's
                    agent (review_priority.run_turn) or the Repo Insights endpoint (insights.llm.complete) — answers
-                   {"changes": [add | revise | confirm | contradict]} (prompt WAW-REVIEW-LEARNING); new lessons and
+                   {"changes": [add | revise | confirm | contradict | classify]} (prompt WAW-REVIEW-LEARNING); new lessons and
                    revisions are proposed, contradicted active ones flagged; a lesson with the same text as a
                    rejected one is dropped (the prompt lists the rejected ones). Each repository is distilled on its
                    own (a bad answer keeps its cases, reported in review_learning_state.errors); cases recorded
                    during a run get another pass when it ends; "running" is an in-process lock, never stored.
                    Learning steps inside core requests (publish, comments, delete) go through safely(): logged,
                    never an error.
-                   Inject: review_context() puts the active lessons of the repository and of "*" whose path globs
+                   Enforcement: the owner approves a classification (prompt, lint, test or CI). For an active,
+                   repository-specific automation candidate a read-only model turn drafts a check and examples.
+                   Deployment happens outside the learning service. The owner records evidence of warning mode
+                   before blocking; reporting false positives returns a blocking lesson to warning mode.
+                   Inject: review_context() skips blocking lessons and puts the active lessons of the repository and of "*" whose path globs
                    match the PR's changed files, examples of what you did (discarded with reason, edited, your own
                    missed points, applied — never other reviewers' text: that only reaches the distiller) and the
                    track record per severity (from min_cases on) into the agent review's prompt
