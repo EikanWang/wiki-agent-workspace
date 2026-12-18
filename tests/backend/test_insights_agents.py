@@ -8,6 +8,8 @@ import asyncio
 import json
 from pathlib import Path
 
+import pytest
+
 from backend.app.insights import agents, llm
 from backend.app.insights import settings as st
 from backend.app.models import Job
@@ -33,6 +35,27 @@ def _job_context(ctx) -> dict:
     with ctx.db.read() as s:
         job = s.query(Job).filter_by(kind="insights").order_by(Job.created_at.desc()).first()
         return json.loads(job.context_json)
+
+
+@pytest.fixture(autouse=True)
+async def _own_jobs_and_plans(monkeypatch):
+    """The job table, its tasks and the schedulers' plans are module-wide: a run another test left "running" would
+    hold Insights' and AI Radar's ticks. What a test leaves running is stopped after it."""
+    from backend.app.insights import pipeline as pl
+    from backend.app.insights import scheduler
+    from backend.app.radar import scheduler as radar_scheduler
+
+    tasks: set[asyncio.Task] = set()
+    monkeypatch.setattr(pl, "_jobs", {})
+    monkeypatch.setattr(pl, "_tasks", tasks)
+    monkeypatch.setattr(scheduler, "plan", {"running": None, "due": [], "reports_due": [], "deferred": None, "checked": None})
+    monkeypatch.setattr(radar_scheduler, "state", {"running": None, "next": None, "held": None})
+    yield
+    left = [t for t in tasks if not t.done()]
+    for t in left:
+        t.cancel()
+    if left:
+        await asyncio.wait_for(asyncio.gather(*left, return_exceptions=True), 30)
 
 
 async def _until_done(j: dict, timeout: float = 120) -> dict:
@@ -275,9 +298,8 @@ async def test_the_scheduled_daily_run_uses_the_background_preferences(running_a
     st.save(h.ctx, {"repos": [{"repo": "acme/proj", "highlights": False, "schedule": {"enabled": True, "time": "05:35"}}],
                     "llm": {"daily": {"mode": "agent", "system_id": "", "model": "prov/task-own"}}})
     late = dt.datetime(2026, 11, 3, 22, 0, tzinfo=dt.timezone.utc)
-    before = {x["id"] for x in pl.jobs()}  # (the job registry is the process's: other tests' jobs are in it too)
     assert await scheduler.tick(h.ctx, late) == ["acme/proj"]
-    started = [x for x in pl.jobs("acme/proj") if x["id"] not in before]
+    started = pl.jobs("acme/proj")
     assert len(started) == 1 and started[0]["scheduled"]
     j = await _until_done(started[0])
     assert j["status"] == "done", j

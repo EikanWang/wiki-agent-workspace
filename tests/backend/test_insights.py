@@ -11,9 +11,27 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from backend.app.insights import pipeline as pl
 from backend.app.insights import registry, report_news, scheduler, store
 from backend.app.insights import settings as st
+
+
+@pytest.fixture(autouse=True)
+async def _own_jobs_and_plan(monkeypatch):
+    # The job table, its tasks and the schedule's plan are module-wide: a scheduled run another test left "running"
+    # (its loop closed before the run ended) would hold every tick here. What a test leaves running is stopped after it.
+    tasks: set[asyncio.Task] = set()
+    monkeypatch.setattr(pl, "_jobs", {})
+    monkeypatch.setattr(pl, "_tasks", tasks)
+    monkeypatch.setattr(scheduler, "plan", {"running": None, "due": [], "reports_due": [], "deferred": None, "checked": None})
+    yield
+    left = [t for t in tasks if not t.done()]
+    for t in left:
+        t.cancel()
+    if left:
+        await asyncio.wait_for(asyncio.gather(*left, return_exceptions=True), 30)
 
 
 def test_report_news():
@@ -496,10 +514,7 @@ async def test_scheduler_runs_the_last_complete_day_once(running_app, tmp_path):
     assert await scheduler.tick(h.ctx, early) == []
     late = dt.datetime(2026, 11, 3, 22, 0, tzinfo=dt.timezone.utc)    # 06:00 UTC+8: the 2nd (the last complete UTC day)
     assert await scheduler.tick(h.ctx, late) == ["acme/proj"]
-    for _ in range(100):
-        if not [j for j in pl.jobs("acme/proj") if j["status"] == "running"]:
-            break
-        await asyncio.sleep(0.05)
+    await _idle()
     assert store.daily(h.ctx, "acme/proj", "2026-11-02") is not None
     assert await scheduler.tick(h.ctx, late) == []  # done for the day
     st.save(h.ctx, {"repos": [{"repo": "acme/proj", "schedule": {"enabled": False, "time": "05:35"}}]})
@@ -638,22 +653,22 @@ async def test_the_schedule_runs_one_repository_at_a_time_and_waits_for_quota(ru
         n0 = len(gh.queries)
         assert await scheduler.tick(h.ctx, late) == ["acme/proj"]  # the earliest first …
         assert await scheduler.tick(h.ctx, late) == []  # … and nothing else while it runs
-        for _ in range(200):
-            if not [j for j in pl.jobs() if j.get("scheduled") and j["status"] == "running"]:
-                break
-            await asyncio.sleep(0.05)
+        await _idle()
         main = [q for q in gh.queries[n0:] if q.startswith("repo:acme/proj ")]
         assert len(main) == 1  # the day's summary and its XPU highlights: one search
         assert await scheduler.tick(h.ctx, late) == ["acme/other"]  # then the next one
+        await _idle()
     finally:
         L.buckets.clear()
         L.checked = 0.0
 
 
-async def _idle():
-    for _ in range(200):
-        if not [j for j in pl.jobs() if j.get("scheduled") and j["status"] == "running"]:
-            return
+async def _idle(timeout: float = 120):
+    """Until no scheduled run is running (a deadline, not a count of polls: parallel test workers make it slow)."""
+    loop = asyncio.get_running_loop()
+    end = loop.time() + timeout
+    while live := [j for j in pl.jobs() if j.get("scheduled") and j["status"] == "running"]:
+        assert loop.time() < end, f"scheduled runs still running after {timeout}s: {[(j['repo'], j.get('step')) for j in live]}"
         await asyncio.sleep(0.05)
 
 
