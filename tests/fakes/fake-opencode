@@ -14,8 +14,12 @@ opencode_replies.json (a JSON list of strings) gives the answers of the next tur
 also be an object: {"text": "...", "sleep": N} answers after N seconds, {"fail": "msg"} fails the turn with msg,
 {"echoPrompt": true} answers with the whole prompt (prefixed by "text", if any) so a test can see what the agent saw;
 {"expectPrompt": [...], "rejectPrompt": [...]} fails the turn unless the prompt holds every expected text and none of
-the rejected ones (the failure names them).
+the rejected ones (the failure names them). A prompt holding a marker fakereplies.KEY. (KEY: 1-64 of A-Z a-z 0-9 _ -;
+e.g. in a project's name) takes them from opencode_replies_by/KEY.json instead (POST /e2e/agent-replies?key=KEY), never from the shared list:
+tests running at once on one server each answer their own turns.
 """
+import contextlib
+import fcntl
 import json
 import os
 import re
@@ -32,8 +36,22 @@ def load():
     return json.loads(SESS.read_text()) if SESS.exists() else []
 
 
-def save(x):
-    SESS.write_text(json.dumps(x))
+def save(x):  # whole (another run reading meanwhile sees the old list or the new one, never half of one)
+    tmp = SESS.with_name(f".{SESS.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(x))
+    os.replace(tmp, SESS)
+
+
+@contextlib.contextmanager
+def sessions_locked():
+    """One run at a time between its load() and save() of the sessions (runs at once neither lose each other's
+    sessions or turns nor take the same new id)."""
+    with (STATE / "opencode_sessions.lock").open("a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
 
 
 def log_call(argv):
@@ -91,11 +109,12 @@ def main(argv):
         print(json.dumps({"info": {"id": sid, "title": sess["title"], "directory": sess["directory"], "time": {"updated": sess["updated"]}}, "messages": msgs}))
         return 0
     if argv[:2] == ["session", "delete"]:
-        ss = load()
-        if not any(x["id"] == argv[2] for x in ss):
-            print(f"Error: session not found: {argv[2]}", file=sys.stderr)
-            return 1
-        save([x for x in ss if x["id"] != argv[2]])
+        with sessions_locked():
+            ss = load()
+            if not any(x["id"] == argv[2] for x in ss):
+                print(f"Error: session not found: {argv[2]}", file=sys.stderr)
+                return 1
+            save([x for x in ss if x["id"] != argv[2]])
         return 0
     if argv[:2] == ["session", "list"]:
         print(json.dumps([{"id": s["id"], "title": s["title"], "updated": s["updated"], "created": s["updated"], "directory": s["directory"]} for s in load()]))
@@ -105,12 +124,13 @@ def main(argv):
         return 0
     if argv[:2] == ["api", "PATCH"] and not v1():
         sid = argv[2].rsplit("/", 1)[-1]
-        ss = load()
-        if not any(x["id"] == sid for x in ss):
-            print("HTTP 404 Not Found", file=sys.stderr)
-            return 1
         title = json.loads(argv[argv.index("--data") + 1])["title"]
-        save([{**x, "title": title} if x["id"] == sid else x for x in ss])
+        with sessions_locked():
+            ss = load()
+            if not any(x["id"] == sid for x in ss):
+                print("HTTP 404 Not Found", file=sys.stderr)
+                return 1
+            save([{**x, "title": title} if x["id"] == sid else x for x in ss])
         print(json.dumps({"id": sid, "title": title}))
         return 0
     if argv[:1] != ["run"]:
@@ -233,15 +253,16 @@ def main(argv):
         return 1
     if "[[noid]]" in user_msg:
         return 1
-    sessions = load()
-    if session is not None:
-        if not any(s["id"] == session for s in sessions):
-            print(f"Error: session not found: {session}", file=sys.stderr)
-            return 1
-    else:
-        session = f"ses_fake{len(sessions) + 1:04d}"
-        sessions.append({"id": session, "title": title or prompt[:40], "updated": int(time.time() * 1000), "directory": directory})
-        save(sessions)
+    with sessions_locked():
+        sessions = load()
+        if session is not None:
+            if not any(s["id"] == session for s in sessions):
+                print(f"Error: session not found: {session}", file=sys.stderr)
+                return 1
+        else:
+            session = f"ses_fake{len(sessions) + 1:04d}"
+            sessions.append({"id": session, "title": title or prompt[:40], "updated": int(time.time() * 1000), "directory": directory})
+            save(sessions)
     if prompt.startswith("WAW-PRIORITY-SUMMARY") or prompt.startswith("WAW-PRIORITY-DECISION"):
         # PR priority: summaries name each file; the decision follows a "prio-hint:<level|none>" in the prompt (P2 otherwise)
         import re as _re
@@ -416,7 +437,8 @@ def main(argv):
         else:
             p.write_text("# Distilled\n\n" + "".join(f"- {q}\n" for q in asked))
         text = f"Wrote {rel} from {len(asked)} question(s)."
-    queued = STATE / "opencode_replies.json"
+    keyed = [STATE / "opencode_replies_by" / f"{k}.json" for k in re.findall(r"\bfakereplies\.([A-Za-z0-9_-]{1,64})\.", prompt)]
+    queued = keyed[0] if keyed else STATE / "opencode_replies.json"
     if queued.exists():  # scripted answers, one per turn in order (e.g. the JSON replies of a live workflow leaf)
         replies = json.loads(queued.read_text())
         if replies:
@@ -442,12 +464,13 @@ def main(argv):
         part["messageID"] = "msg_reported"
     emit({"type": "text", "sessionID": session, "part": part})
     emit({"type": "step_finish", "sessionID": session, "part": {"type": "step-finish", "reason": "stop"}})
-    ss = load()
-    for x in ss:
-        if x["id"] == session:
-            x.setdefault("turns", []).append([user_msg, text])
-            x["updated"] = int(time.time() * 1000)
-    save(ss)
+    with sessions_locked():
+        ss = load()
+        for x in ss:
+            if x["id"] == session:
+                x.setdefault("turns", []).append([user_msg, text])
+                x["updated"] = int(time.time() * 1000)
+        save(ss)
     return 0
 
 

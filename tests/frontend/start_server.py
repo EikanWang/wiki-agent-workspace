@@ -194,6 +194,16 @@ def add_ui_state_reset(app) -> None:
     async def agent_replies(request):  # the answers of the fake opencode's (?provider=codex: codex's) next turns
         replies = await request.json()
         who = "codex" if request.query_params.get("provider") == "codex" else "opencode"
+        key = request.query_params.get("key")
+        if key is not None:  # ?key=KEY: only for turns whose prompt holds fakereplies.KEY. (fake opencode)
+            if who != "opencode" or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", key):
+                return JSONResponse({"error": "key: 1-64 of A-Z a-z 0-9 _ -, opencode only"}, status_code=400)
+            by = Path(os.environ["FAKE_AGENT_STATE"]) / "opencode_replies_by"
+            by.mkdir(exist_ok=True)
+            tmp = by / f".{key}.json.tmp"
+            tmp.write_text(json.dumps(replies))
+            tmp.replace(by / f"{key}.json")  # (whole: a turn reading it meanwhile sees the old list or the new one)
+            return JSONResponse({"queued": len(replies)})
         (Path(os.environ["FAKE_AGENT_STATE"]) / f"{who}_replies.json").write_text(json.dumps(replies))
         return JSONResponse({"queued": len(replies)})
 
