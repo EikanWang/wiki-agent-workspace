@@ -310,7 +310,9 @@ async function startWithTargets(page: Page, dirs: string[]) {
   await openStudio(page, "projects");
   await ctx.view.getByTestId("as-tab-forces").click();
   await ctx.view.getByTestId("tf-tab-ideas").click();
-  await ctx.ideas.getByTestId("fi-idea-cli-provider").selectOption("opencode");
+  await ctx.ideas.getByTestId("agent-picker-button").click();
+  await ctx.ideas.getByTestId("agent-picker-edit-provider").selectOption("opencode");
+  await page.keyboard.press("Escape");
   await ctx.ideas.getByTestId("fi-idea-start").click();
   await expect(ctx.ideas.getByTestId("fi-idea-text")).toBeVisible();
   await plan(ctx.ideas, targetDrafts);
