@@ -1249,7 +1249,7 @@ ledgers side by side:
 - **WAW's schema at Alembic head**, created by `Database.migrate()`, so the reused workflow engine has its `wf_*`
   tables (documented above; the Studio writes only the `wf_*` tables the engine writes). The other WAW tables stay
   empty in a store.
-- **The Studio ledger**: `schema_migration` and migrations `backend/app/studio/migrations/001…017` (STRICT tables,
+- **The Studio ledger**: `schema_migration` and migrations `backend/app/studio/migrations/001…018` (STRICT tables,
   each script pinned by its SHA-256; drift, an unknown object or a foreign `application_id` is refused). The
   tables below are those migrations. `008_sources` rebuilds `definition` (SQLite cannot change a `CHECK`) so that
   its `kind` also accepts `source`, and `014_agentsmd` rebuilds it again for `agentsmd` (after `013_task_forces` adds the Task Force tables); the runner turns foreign-key enforcement off around a rebuild and checks
@@ -1535,11 +1535,18 @@ The Studio facts of a root run or fork (the engine's `wf_runs` row has the same 
 
 Reserved before a provider invocation and removed atomically with its final dispatch record. A run can be
 cancelled while its provider is still answering. An interrupted call leaves a reservation and unknown usage.
+Migration 018 preserves older reservations with null origin and call numbers.
 
 | Column | Type | Meaning |
 |---|---|---|
 | `call_id` | TEXT PK | Unique invocation id. |
 | `run_id` | TEXT, indexed | Root run whose ledger receives the usage. |
+| `invocation_id` | TEXT, nullable | Root or child workflow that invoked the provider, used for visibility checks. |
+| `op_id` | TEXT, nullable | Operation within that workflow. |
+| `provider` | TEXT, nullable | Provider reference at dispatch. |
+| `usage_scope` | TEXT, nullable | `request` or opaque `host`; unknown scope is treated as opaque. |
+| `attempt_no` | INTEGER, nullable | Attempt number within the operation. |
+| `call_no` | INTEGER, nullable | Provider call number within the attempt, including repeated requests after invalid output. |
 
 ### `dispatch_record`
 
