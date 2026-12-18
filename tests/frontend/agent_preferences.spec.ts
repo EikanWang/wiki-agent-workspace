@@ -1,88 +1,84 @@
 /** Agent preferences (Account → Agent preferences…): the global layer is the default agent and model, features and
  * projects override single fields, a model is saved with the agent it is for, a team keeps each agent's own agent
  * unless one is applied to all of them, and everything survives a reload. */
-import { expect, test as base, Page } from "@playwright/test";
+import { Page } from "@playwright/test";
 import * as cp from "child_process";
-import { randomUUID } from "crypto";
 import * as fs from "fs";
+import * as net from "net";
 import * as os from "os";
 import * as path from "path";
+import { expect, test as base } from "./own_docs";
 
-const E2E_URL = new URL(process.env.WAW_E2E_URL || "http://127.0.0.1:8799");
-const E2E_PORT = E2E_URL.port || "80";
-
-/** `guide()` opens a document of this test alone (other tests on the server discuss the shared guide, whose last
- * open discussion is restored when it is opened): it has no discussion, so its ask box is shown and stays. Its app
- * history (discussions, jobs, reading state) is deleted afterwards, once the page is gone and its agent turns ended,
- * then the file. (The document's row stays, like that of any deleted file, with nothing in it: only GET /documents
- * lists it, under this test's own path; Recent and Chats leave it out.) */
-const ACTIVE_JOB = ["queued", "running", "waiting_provider_permission"];
-const test = base.extend<{ guide: () => Promise<string> }>({
-  guide: async ({ page }, use) => {
-    const ws = fs.readFileSync(`/tmp/waw-e2e-workspace-${E2E_PORT}`, "utf-8").trim();
-    const name = `prefs-${randomUUID().slice(0, 8)}`;
-    const rel = `docs/${name}.md`;
-    const file = path.join(ws, rel);
-    let docId: string | null = null;
-    // the page's own requests about the document (e.g. the reading position it saves when it is hidden)
-    const pending = new Set<import("@playwright/test").Request>();
-    const track = (r: import("@playwright/test").Request) => { if (docId && r.url().includes(`/documents/${docId}/`)) pending.add(r); };
-    const settle = (r: import("@playwright/test").Request) => { pending.delete(r); };
-    const ctx = page.context();
-    ctx.on("request", track);
-    ctx.on("requestfinished", settle);
-    ctx.on("requestfailed", settle);
-    // (page.request: works once the page has left the app, and is not routed by the test)
-    const api = async (method: string, p: string) => {
-      const csrf = (await (await page.request.get("/api/v1/bootstrap")).json()).csrf_token;
-      const r = await page.request.fetch(`/api/v1${p}`, { method, headers: { "X-CSRF-Token": csrf, Origin: E2E_URL.origin } });
-      return { status: r.status(), body: await r.json().catch(() => null) };
-    };
-    try {
-      await use(async () => {
-        expect(docId, "guide() opens one document per test").toBeNull();
-        fs.writeFileSync(file, `# Guide ${name}\n\nAgent preferences are asked about here.\n`);
-        await page.getByTestId("tree-refresh").click();
-        const item = page.getByTestId(`tree-file-${rel}`);
-        if (!(await page.getByTestId("tree-file-docs/guide.md").isVisible())) await page.locator(".tree-row.dir", { hasText: "docs" }).locator(".chev").click();
-        await expect(item).toBeVisible();
-        const opened = page.waitForResponse((r) => r.request().method() === "GET" && new URL(r.url()).pathname.endsWith("/documents/open") && new URL(r.url()).searchParams.get("path") === rel);
-        await item.click();
-        const res = await opened;
-        expect(res.ok()).toBe(true);
-        docId = (await res.json()).document_id as string;
-        expect(docId).toBeTruthy();
-        await expect(page.getByTestId("markdown-body").locator("h1")).toHaveText(`Guide ${name}`);
-        const panel = page.getByTestId("discussion-panel");
-        await expect(panel.getByTestId("thread-back")).toHaveCount(0);
-        await expect(panel.getByTestId("thread-item")).toHaveCount(0);
-        await expect(panel.getByTestId("ask-document")).toBeVisible();
-        return name;
+/** These tests change the server's global preferences: with more than one worker, each worker runs them on a server
+ * of its own (start_server.py on a free loopback port with a private TMPDIR; on SIGTERM it stops its tmux server
+ * and removes its temp folder). One worker (the sharded suite) keeps the configured server.
+ *
+ * `guide()` opens a document of this test alone (own_docs.ts): it has no discussion, so its ask box is shown and
+ * stays. */
+const test = base.extend<{ guide: () => Promise<string> }, { ownServer: string | null }>({
+  ownServer: [async ({}, use, workerInfo) => {
+    if (workerInfo.config.workers <= 1) return use(null);
+    const port = await new Promise<number>((resolve, reject) => {
+      const s = net.createServer().once("error", reject).listen(0, "127.0.0.1", () => {
+        const p = (s.address() as net.AddressInfo).port;
+        s.close(() => resolve(p));
       });
-      if (docId) {
-        const id = docId;
-        // leaving the app makes it save the reading position (pagehide): that lands before the history goes
-        await page.goto("about:blank");
-        await expect.poll(() => pending.size).toBe(0);
-        // an agent turn still running keeps the history (DOCUMENT_BUSY): wait until every job of it has ended
-        await expect.poll(async () => {
-          const threads = (await api("GET", `/documents/${id}/threads`)).body.threads as { messages: { job_id: string | null; renderings?: { job_id: string | null }[] }[] }[];
-          const jobs = threads.flatMap((t) => t.messages.flatMap((m) => [m.job_id, ...(m.renderings ?? []).map((x) => x.job_id)])).filter((j): j is string => !!j);
-          const states = await Promise.all(jobs.map(async (j) => (await api("GET", `/jobs/${j}`)).body.status as string));
-          return states.filter((st) => ACTIVE_JOB.includes(st));
-        }, { timeout: 30000 }).toEqual([]);
-        const del = await api("DELETE", `/documents/${id}/history`);
-        expect(del.status, JSON.stringify(del.body)).toBe(200);
-        expect((await api("GET", `/documents/${id}/threads`)).body.threads).toEqual([]);
-        const recent = (await api("GET", "/recent?include_hidden=true&all=true&limit=500")).body.items as { document_id: string }[];
-        expect(recent.map((x) => x.document_id)).not.toContain(id);
-      }
+    });
+    const url = `http://127.0.0.1:${port}`;
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "waw-prefs-worker-")); // its temp files, removed with it
+    const proc = cp.spawn(path.resolve(__dirname, "../../.venv/bin/python"), [path.join(__dirname, "start_server.py")], {
+      cwd: path.resolve(__dirname, "../../frontend"), detached: true, stdio: ["ignore", "ignore", "pipe"],
+      env: { ...process.env, WAW_E2E_PORT: String(port), WAW_E2E_HOST: "127.0.0.1", TMPDIR: tmp },
+    });
+    const exited = new Promise<void>((r) => { proc.once("exit", () => r()); proc.once("error", () => r()); });
+    const died = new Promise<never>((_, reject) => {
+      proc.once("error", (e) => reject(new Error(`the e2e server could not be started: ${e.message}`)));
+      proc.once("exit", (code, sig) => reject(new Error(`the e2e server on port ${port} exited (${code ?? sig}) before it was ready`)));
+    });
+    died.catch(() => undefined);
+    // the port was free a moment ago: only this process's own "running on" line (logged once it is bound) says the
+    // health answer below is its own. (The log is read to the end, never shown: the pipe does not fill up.)
+    const bound = new Promise<void>((resolve) => {
+      let buf = "";
+      let seen = false;
+      proc.stderr!.setEncoding("utf-8").on("data", (chunk: string) => {
+        if (seen) return;
+        buf = (buf + chunk).slice(-4096);
+        if (buf.includes(`Uvicorn running on ${url} `)) { seen = true; resolve(); }
+      });
+    });
+    const killAll = () => { try { if (proc.pid) process.kill(-proc.pid, "SIGKILL"); } catch { /* (already gone) */ } };
+    const onExit = () => { killAll(); fs.rmSync(tmp, { recursive: true, force: true }); };
+    process.once("exit", onExit); // the worker itself dies: no server or temp folder is left behind
+    try {
+      await Promise.race([died, bound]);
+      await Promise.race([died, expect.poll(async () => (await fetch(`${url}/api/v1/health`).catch(() => null))?.ok ?? false, { timeout: 60000 }).toBe(true)]);
+      await use(url);
     } finally {
-      ctx.off("request", track);
-      ctx.off("requestfinished", settle);
-      ctx.off("requestfailed", settle);
-      fs.rmSync(file, { force: true });
+      process.off("exit", onExit);
+      if (proc.pid && proc.exitCode === null && proc.signalCode === null) {
+        proc.kill("SIGTERM");
+        let limit: NodeJS.Timeout | undefined;
+        await Promise.race([exited, new Promise<void>((r) => { limit = setTimeout(r, 15000); })]);
+        clearTimeout(limit);
+      }
+      onExit(); // (whatever of its process group is still there, and its temp folder)
     }
+  }, { scope: "worker", timeout: 90000 }],
+  baseURL: async ({ baseURL, ownServer }, use) => use(ownServer ?? baseURL),
+  guide: async ({ page, ownDocs }, use) => {
+    let used = false;
+    await use(async () => {
+      expect(used, "guide() opens one document per test").toBe(false);
+      used = true;
+      const doc = await ownDocs.create("Guide");
+      await ownDocs.open(doc);
+      const panel = page.getByTestId("discussion-panel");
+      await expect(panel.getByTestId("thread-back")).toHaveCount(0);
+      await expect(panel.getByTestId("thread-item")).toHaveCount(0);
+      await expect(panel.getByTestId("ask-document")).toBeVisible();
+      return doc.name;
+    });
   },
 });
 
@@ -625,6 +621,18 @@ async function selectInside(el: import("@playwright/test").Locator, needle: stri
 async function quotedAsk(page: Page, question: string, pick?: (box: import("@playwright/test").Locator) => Promise<void>) {
   const answers = page.getByTestId("message-agent");
   const before = await answers.count();
+  // the stream scrolls to its end as answers arrive, and a scroll drops the selection's "Ask about this": select
+  // once it rests (two frames without a scroll, so one still to be dispatched has been)
+  const stream = page.locator('[data-testid="discussion-panel"] .thread-body'); // (the scrolling element, both modes)
+  await expect.poll(() => stream.evaluate(async (s) => {
+    let scrolled = false;
+    const on = () => { scrolled = true; };
+    s.addEventListener("scroll", on, { capture: true });
+    const at = s.scrollTop;
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    s.removeEventListener("scroll", on, { capture: true });
+    return !scrolled && s.scrollTop === at;
+  })).toBe(true);
   await selectInside(page.locator('[data-testid="message-agent"] .msg-body').last(), "echo");
   await page.getByTestId("thread-sel-ask-open").click();
   const box = page.getByTestId("thread-sel-ask");
@@ -642,7 +650,12 @@ async function quotedAsk(page: Page, question: string, pick?: (box: import("@pla
 for (const mode of ["individual", "flat"] as const) {
   test(`Agent preferences: a quoted follow-up (${mode}) runs with the agent chosen for it, once`, async ({ page, guide }) => {
     await replyPicker(page, guide);
-    if (mode === "flat") await page.getByTestId("mode-flat").click();
+    if (mode === "flat") {
+      await page.getByTestId("mode-flat").click();
+      await expect(page.getByTestId("discussion-panel")).toHaveAttribute("data-mode", "flat");
+      await expect(page.getByTestId("flat-group")).toHaveCount(1);
+      await expect(page.getByTestId("message-agent").last()).toHaveAttribute("data-status", "completed");
+    }
     const first = await quotedAsk(page, "Quoted with codex", async (box) => {
       await box.getByTestId("agent-picker-button").click();
       await page.getByTestId("agent-picker-popover").getByTestId("agent-picker-edit-provider").selectOption("codex");
