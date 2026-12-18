@@ -618,6 +618,9 @@ class DocumentService:
                     s.query(JobEvent).filter(JobEvent.job_id.in_(job_ids)).delete(synchronize_session=False)
                     s.query(Job).filter(Job.id.in_(job_ids)).delete(synchronize_session=False)
                 s.query(Thread).filter(Thread.id.in_(thread_ids)).delete(synchronize_session=False)
+                from .message_inputs import forget
+
+                forget(s, thread_ids)  # (what their messages were sent with)
                 import shutil as _shutil
 
                 for tid in thread_ids:  # images stored with page/slide/area discussions

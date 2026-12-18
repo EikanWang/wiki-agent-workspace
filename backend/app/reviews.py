@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 from .db import iso, new_id, utcnow
 from .deps import AppContext, require_auth, require_auth_mutating
 from .diffs import DiffService
-from .errors import bad_request, conflict, not_found
+from .errors import ApiError, bad_request, conflict, not_found
 from .models import Job, Message, Review, ReviewComment
 from . import review_agents
 from .agent_prefs import AgentConfig
@@ -310,7 +310,22 @@ def _parse_triage(text: str) -> dict[str, Any] | None:
 # ---------------------------------------------------------------------- schemas
 
 
-class ReviewCommentIn(BaseModel):
+class _NoInputs(BaseModel):
+    """A pending review's comments and its submission are text: a review job answers them from their text, so inputs
+    (files, pictures: the composers' `items` / `images`) are refused, not kept and never sent (no_inputs)."""
+
+    items: Any = None
+    images: Any = None
+
+
+def no_inputs(body: _NoInputs) -> None:
+    for field in ("items", "images"):
+        if getattr(body, field):
+            raise ApiError(400, "INPUTS_NOT_DEFERRED", "inputs (files, pictures) go with a question asked now, not with a "
+                           "pending review", {"field": field}, location=field)
+
+
+class ReviewCommentIn(_NoInputs):
     path: str
     base: str = "HEAD"
     target: str = "worktree"
@@ -322,11 +337,11 @@ class ReviewCommentIn(BaseModel):
     body: str = Field(min_length=1, max_length=20000)
 
 
-class CommentUpdateIn(BaseModel):
+class CommentUpdateIn(_NoInputs):
     body: str = Field(min_length=1, max_length=20000)
 
 
-class SubmitIn(BaseModel):
+class SubmitIn(_NoInputs):
     summary: str | None = Field(None, max_length=20000)
     session_id: str | None = None
     agent_config: AgentConfig | None = None  # the agent for this review (empty: the review defaults)
@@ -347,11 +362,13 @@ def get_review(review_id: str, ctx: AppContext = Depends(require_auth)):
 
 @router.post("/reviews/comments", status_code=201)
 def add_review_comment(body: ReviewCommentIn, ctx: AppContext = Depends(require_auth_mutating)):
+    no_inputs(body)
     return ReviewService(ctx).add_comment(body)
 
 
 @router.put("/reviews/comments/{comment_id}")
 def update_review_comment(comment_id: str, body: CommentUpdateIn, ctx: AppContext = Depends(require_auth_mutating)):
+    no_inputs(body)
     return ReviewService(ctx).update_comment(comment_id, body.body)
 
 
@@ -362,6 +379,7 @@ def delete_review_comment(comment_id: str, ctx: AppContext = Depends(require_aut
 
 @router.post("/reviews/{review_id}/submit", status_code=202)
 async def submit_review(review_id: str, body: SubmitIn, ctx: AppContext = Depends(require_auth_mutating)):
+    no_inputs(body)
     return await ReviewService(ctx).submit(review_id, body)
 
 

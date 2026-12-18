@@ -27,6 +27,16 @@ TERMINAL = {"completed", "failed", "cancelled", "interrupted"}
 
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[@-_]")
 
+def _missing_attachments(context: dict[str, Any]) -> str | None:
+    """What is wrong when a file attached to a queued turn (a picture sent with its message, the image discussed …)
+    is no longer there when it runs; None when they all are."""
+    gone = [Path(str(p)).name for p in context.get("attachments") or [] if not Path(str(p)).is_file()]
+    if not gone:
+        return None
+    return (f"{len(gone)} file{'s' if len(gone) > 1 else ''} attached to this turn {'are' if len(gone) > 1 else 'is'} no longer "
+            f"stored ({', '.join(gone[:5])}{', …' if len(gone) > 5 else ''}): send the message again")
+
+
 class JobManager:
     def __init__(self, db: Database, providers: ProviderRegistry, bus: EventBus, workspace: Path, codex_sandbox: str):
         self.db = db
@@ -327,7 +337,11 @@ class JobManager:
             self._emit(job_id, "notice", {"message": f"{doc_path} is locked; every agent of the team runs read-only for this job"})
         self._record_team(job_id, spec, checked=given is not None)
         state = self._team_state.setdefault(job_id, {})
-        attachments = [str(p) for p in context.get("attachments", []) if Path(p).is_file()]
+        gone = _missing_attachments(context)
+        if gone:
+            self._fail_unresolved(job_id, {"code": "ATTACHMENT_MISSING", "message": gone})
+            return None
+        attachments = [str(p) for p in context.get("attachments", [])]
         return agent_dispatch.team_runner(app, spec, agent_dispatch.with_instructions(prompt, cfg),
                                           title=f"{cfg.get('feature') or kind}: {spec['name']}",
                                           workdir=agent_dispatch.team_workdir(cwd, root), attachments=attachments, state=state)
@@ -507,7 +521,10 @@ class JobManager:
                     remote.env = {"OPENCODE_CONFIG_CONTENT": opencode_env([Path(x) for x in r["skill_dirs"]], {})["OPENCODE_CONFIG_CONTENT"]}
                 if r.get("machine"):
                     await self._remote_setup(remote, str(r["machine"]), provider)
-            attachments = [Path(p) for p in context.get("attachments", []) if Path(p).is_file()]
+            gone = _missing_attachments(context)
+            if gone:  # (the turn never runs without a file it was given)
+                raise ProviderError("ATTACHMENT_MISSING", gone)
+            attachments = [Path(p) for p in context.get("attachments", [])]
             if caps.mode == "server" and provider == "opencode":
                 from ..message_inputs import IMAGES_UNSUPPORTED, sent_pictures
 

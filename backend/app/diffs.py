@@ -363,6 +363,7 @@ class DiffService:
                 s.flush()
                 s.add(Message(id=user_msg_id, thread_id=thread_id, session_id=sess.id, role="user", content=body.question, status="completed"))
                 s.add(Message(id=agent_msg_id, thread_id=thread_id, session_id=sess.id, role="agent", content="", status="queued"))
+                message_inputs.keep(s, thread_id, user_msg_id, recs, pictures)
         except BaseException:
             message_inputs.discard(self.docs.snapshots_dir, thread_id, user_msg_id)
             raise

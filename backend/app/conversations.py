@@ -403,6 +403,9 @@ def delete_conversation(thread_id: str, request: Request, ctx: AppContext = Depe
         s.query(Job).filter(Job.thread_id.in_(ids)).update({Job.thread_id: None}, synchronize_session=False)
         s.query(ReviewComment).filter(ReviewComment.thread_id.in_(ids)).update({ReviewComment.thread_id: None}, synchronize_session=False)
         s.query(Thread).filter(Thread.id.in_(ids)).delete(synchronize_session=False)
+        from .message_inputs import forget
+
+        forget(s, ids)  # (what their messages were sent with)
         left = len(threads) - len(ids)
         chat_archived = is_chat_path(doc.path) and left == 0
         if chat_archived:

@@ -490,3 +490,131 @@ async def test_insights_radar_and_todo_discussions_take_inputs(running_app, tmp_
             prompt, context = j.prompt, json.loads(j.context_json)
         assert "Input 1: s.txt (text/plain)" in prompt and "start note" in prompt and "Input 2: s.png" in prompt, url
         assert [Path(p).name for p in context["attachments"]][-1].endswith("-01.png"), url
+
+
+async def test_a_pending_review_refuses_inputs_when_commented_edited_or_submitted(running_app, workspace: Path):
+    import subprocess
+
+    h = await running_app()
+    api = h.api
+    subprocess.run(["git", "add", "-A"], cwd=workspace, check=True)
+    subprocess.run(["git", "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-qm", "base", "--allow-empty"], cwd=workspace, check=True)
+    guide = workspace / "docs" / "guide.md"
+    guide.write_text(guide.read_text() + "\nA new line.\n")
+    png = "data:image/png;base64," + base64.b64encode(PNG).decode()
+    base = {"path": "docs/guide.md", "side": "added", "line_no": 1, "line_text": "x", "body": "fix"}
+    for extra, where in (({"items": [doc("n")]}, "items"), ({"images": [png]}, "images")):
+        r = await api.post("/api/v1/reviews/comments", json={**base, **extra})
+        assert r.status_code == 400 and r.json()["error"]["code"] == "INPUTS_NOT_DEFERRED", r.text
+        assert r.json()["error"]["location"] == where
+    assert (await api.get("/api/v1/reviews/current")).json()["pending"]["comments"] == []
+    c = (await api.post("/api/v1/reviews/comments", json=base)).json()
+    r = await api.put(f"/api/v1/reviews/comments/{c['id']}", json={"body": "changed", "items": [doc("n")]})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "INPUTS_NOT_DEFERRED", r.text
+    pending = (await api.get("/api/v1/reviews/current")).json()["pending"]
+    assert [x["body"] for x in pending["comments"]] == ["fix"]
+    r = await api.post(f"/api/v1/reviews/{pending['id']}/submit", json={"summary": "s", "images": [png]})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "INPUTS_NOT_DEFERRED", r.text
+    with h.ctx.db.read() as s:
+        assert s.query(Job).count() == 0  # (nothing submitted)
+    assert (await api.put(f"/api/v1/reviews/comments/{c['id']}", json={"body": "changed"})).status_code == 200
+
+
+async def test_a_retry_refuses_when_all_the_stored_inputs_are_gone(running_app):
+    import shutil
+
+    h = await running_app()
+    api = h.api
+    d = await api.open_doc()
+    folder = lambda tid: Path(h.ctx.documents.snapshots_dir) / "attachments" / tid  # noqa: E731
+    png = "data:image/png;base64," + base64.b64encode(PNG).decode()
+
+    async def failed(**body):
+        out = await ask(api, d, question="look [[fail:boom]]", **body)
+        await api.wait_job(out["job_id"])
+        t = next(t for t in (await api.threads(d["document_id"]))["threads"] if t["id"] == out["thread_id"])
+        return out["thread_id"], t["messages"][1]["id"], out["message_id"]
+
+    async def retry(tid: str, mid: str):
+        return await api.post(f"/api/v1/threads/{tid}/retry", json={"message_id": mid})
+
+    # items: the discussion's whole folder gone, or only its item files and their order list
+    for lose in ("folder", "files"):
+        tid, agent, user = await failed(items=[doc("one", name="a.txt"), pic(PNG, "image/png", "p.png")])
+        if lose == "folder":
+            shutil.rmtree(folder(tid))
+        else:
+            for f in folder(tid).glob(f"i-{user}*"):
+                f.unlink()
+        r = await retry(tid, agent)
+        assert r.status_code == 409 and r.json()["error"]["code"] == "INPUT_MISSING", (lose, r.text)
+    # legacy pasted pictures: gone with the folder, one removed, one changed
+    for lose in ("folder", "one", "changed"):
+        tid, agent, user = await failed(images=[png, png])
+        pics = sorted(folder(tid).glob(f"m-{user}-*"))
+        assert len(pics) == 2
+        if lose == "folder":
+            shutil.rmtree(folder(tid))
+        elif lose == "one":
+            pics[1].unlink()
+        else:
+            pics[0].write_bytes(PNG + b"x")
+        r = await retry(tid, agent)
+        assert r.status_code == 409 and r.json()["error"]["code"] == "INPUT_MISSING", (lose, r.text)
+    # untouched pasted pictures are sent again
+    tid, agent, user = await failed(images=[png])
+    r = await retry(tid, agent)
+    assert r.status_code == 201, r.text
+    with h.ctx.db.read() as s:
+        context = json.loads(s.get(Job, r.json()["job_id"]).context_json)
+    assert any(Path(p).name.startswith("m-") for p in context["attachments"])
+    # a message without inputs still retries with none
+    tid, agent, user = await failed()
+    assert (await retry(tid, agent)).status_code == 201
+    # the records go with the discussion
+    from backend.app.message_inputs import expected
+
+    assert expected(h.ctx, tid, user) is None
+    tid2, _, user2 = await failed(items=[doc("x")])
+    assert expected(h.ctx, tid2, user2)["items"][0]["name"]
+    assert (await api.delete(f"/api/v1/documents/{d['document_id']}/history")).status_code in (200, 204)
+    assert expected(h.ctx, tid2, user2) is None
+
+
+async def test_a_retry_refuses_an_order_list_whose_picture_type_is_not_its_file(running_app):
+    h = await running_app()
+    api = h.api
+    d = await api.open_doc()
+    for bad in ("image/gif", "image/jpeg", 7, "text/plain"):
+        out = await ask(api, d, question="look [[fail:boom]]", items=[pic(PNG, "image/png", "p.png")])
+        await api.wait_job(out["job_id"])
+        tid, user = out["thread_id"], out["message_id"]
+        agent = next(t for t in (await api.threads(d["document_id"]))["threads"] if t["id"] == tid)["messages"][1]["id"]
+        p = Path(h.ctx.documents.snapshots_dir) / "attachments" / tid / f"i-{user}.json"
+        recs = json.loads(p.read_text())
+        recs[0]["mediaType"] = bad
+        p.write_text(json.dumps(recs))
+        assert message(await api.threads(d["document_id"]), tid, user)["items"] == []
+        # (a message from before the records were kept goes by the order list alone: it is checked as strictly)
+        from backend.app.message_inputs import forget
+
+        with h.ctx.db.write() as s:
+            forget(s, [tid])
+        r = await api.post(f"/api/v1/threads/{tid}/retry", json={"message_id": agent})
+        assert r.status_code == 409 and r.json()["error"]["code"] == "INPUT_MISSING", (bad, r.text)
+
+
+async def test_a_queued_turn_whose_attachments_are_gone_fails_instead_of_running_without_them(running_app, tmp_path):
+    h = await running_app()
+    api = h.api
+    d = await api.open_doc()
+    first = await ask(api, d, question="hello")
+    await api.wait_job(first["job_id"])
+    here = tmp_path / "here.png"
+    here.write_bytes(PNG)
+    with h.ctx.db.read() as s:
+        sess = s.get(Job, first["job_id"]).session_id
+    job = h.ctx.jobs.enqueue_turn(session_id=sess, thread_id=first["thread_id"], prompt="look",
+                                  context={"attachments": [str(here), str(tmp_path / "gone.png")]}, agent_message_id=None)
+    ev = await api.wait_job(job)
+    assert ev[-1]["type"] == "failed" and "ATTACHMENT_MISSING" in json.dumps(ev[-1]) and "gone.png" in json.dumps(ev[-1]), ev[-1]

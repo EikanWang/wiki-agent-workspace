@@ -312,12 +312,34 @@ def message_images(snapshots_dir: Path | None, thread_id: str) -> dict[str, list
     return out
 
 
-def pasted_of(snapshots_dir: Path | None, thread_id: str, message_id: str) -> list[tuple[bytes, str]]:
-    """The pictures pasted with a message, as decode_pasted gives them (a retry sends them again)."""
+def pasted_of(snapshots_dir: Path | None, thread_id: str, message_id: str, expect: dict[str, Any] | None = None) -> list[tuple[bytes, str]]:
+    """The pictures pasted with a message, as decode_pasted gives them (a retry sends them again). `expect`: what was
+    recorded when it was sent (message_inputs.expected): each of those, unchanged, or the retry is refused
+    (INPUT_MISSING); without one (a message from before), the pictures its folder holds."""
+    import hashlib
+
+    if expect is not None and expect.get("damaged"):
+        raise conflict("INPUT_MISSING", "the pictures of this message are no longer stored as sent: send the message again", input=None)
+    want = (expect or {}).get("pasted") or []
     if snapshots_dir is None:
+        if want:
+            raise conflict("INPUT_MISSING", "the pictures of this message are no longer stored as sent: send the message again", input=None)
         return []
     d = attachments_dir(snapshots_dir, thread_id)
     names = sorted(message_images(snapshots_dir, thread_id).get(message_id, []), key=lambda n: int(n.rsplit("-", 1)[1].split(".")[0]))
+    if expect is not None:
+        if names != [w["file"] for w in want]:
+            raise conflict("INPUT_MISSING", "the pictures of this message are no longer stored as sent: send the message again", input=None)
+        out = []
+        for n, w in enumerate(want, 1):
+            try:
+                raw = (d / w["file"]).read_bytes()
+            except OSError:
+                raw = None
+            if raw is None or hashlib.sha256(raw).hexdigest() != w["digest"]:
+                raise conflict("INPUT_MISSING", f"picture {n} of this message is no longer stored as sent: send the message again", input=n)
+            out.append((raw, w["file"].rsplit(".", 1)[1]))
+        return out
     return [((d / n).read_bytes(), n.rsplit(".", 1)[1]) for n in names if (d / n).is_file()]
 
 
@@ -624,6 +646,7 @@ class ThreadService:
                 s.flush()
                 s.add(Message(id=user_msg_id, thread_id=thread_id, session_id=sess.id, role="user", content=body.question, status="completed"))
                 s.add(Message(id=agent_msg_id, thread_id=thread_id, session_id=sess.id, role="agent", content="", status="queued"))
+                message_inputs.keep(s, thread_id, user_msg_id, recs, pictures)
         except BaseException:
             shutil.rmtree(attachments_dir(self.docs.snapshots_dir, thread_id), ignore_errors=True)  # (a new discussion's)
             raise
@@ -748,8 +771,9 @@ class ThreadService:
                  if m["role"] == "user" else m["content"]} for m in said]
         prior = html_answers.trim_prior(said)  # (an HTML answer's page is for the user: the agent gets its summary)
         if again_of is not None:
-            items = message_inputs.load(self.docs.snapshots_dir, thread_id, again_of)
-            pasted = pasted_of(self.docs.snapshots_dir, thread_id, again_of)
+            expect = message_inputs.expected(self.ctx, thread_id, again_of)
+            items = message_inputs.load(self.docs.snapshots_dir, thread_id, again_of, expect)
+            pasted = pasted_of(self.docs.snapshots_dir, thread_id, again_of, expect)
         else:
             pasted = decode_pasted(body.images)
             items = message_inputs.parse(body.items, body.images)
@@ -850,6 +874,7 @@ class ThreadService:
             with self.ctx.db.write() as s:
                 s.add(Message(id=user_msg_id, thread_id=thread_id, session_id=sess.id, role="user", content=shown, status="completed"))
                 s.add(Message(id=agent_msg_id, thread_id=thread_id, session_id=sess.id, role="agent", content="", status="queued"))
+                message_inputs.keep(s, thread_id, user_msg_id, recs, pictures)
                 tt = s.get(Thread, thread_id)
                 if tt:
                     tt.last_session_id = chat_sess.id

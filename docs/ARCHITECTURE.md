@@ -57,9 +57,12 @@ backend/app/
                    each message (thread_dict, diff comments). The legacy `images` field stays as it was. Also
                    on the to-do, Repo Insights and AI Radar discussion starts. Files are written before the
                    message is committed (removed if it is not); a retry refuses (INPUT_MISSING) when the order
-                   list is missing, damaged or does not match the files. Refused: inputs on a deferred review
-                   comment (INPUTS_NOT_DEFERRED) and pictures for OpenCode server mode (IMAGES_UNSUPPORTED, at
-                   the request and again in the job)
+                   list is missing, damaged or does not match the files, or does not match what the message was
+                   sent with (kv `message_inputs:<thread>:<message>`, kept with the message: also when the whole
+                   folder is gone). Refused: inputs on a deferred Diff comment or a pending review's comments /
+                   submission (INPUTS_NOT_DEFERRED) and pictures for OpenCode server mode (IMAGES_UNSUPPORTED, at
+                   the request and again in the job). A queued turn whose attachment is gone fails
+                   (ATTACHMENT_MISSING) instead of running without it
   html_answers.py  HTML answers, the form next to Markdown. The form of a turn: the request's (body field
                    answer_format on thread / message / retry / dev ask / Insights and Radar discussions, else the
                    older header X-Answer-Format → AppContext.answer_format), which becomes the conversation's

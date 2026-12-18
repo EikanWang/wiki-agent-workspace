@@ -336,6 +336,9 @@ async def purge_dev(ctx: AppContext, dev_id: str) -> dict[str, Any]:
             s.query(AnchorHistory).filter(AnchorHistory.thread_id.in_(tids)).delete(synchronize_session=False)
             s.query(Message).filter(Message.thread_id.in_(tids)).delete(synchronize_session=False)
             s.query(Thread).filter(Thread.id.in_(tids)).delete(synchronize_session=False)
+            from ..message_inputs import forget
+
+            forget(s, tids)  # (what their messages were sent with)
         for key in (_dev_terms_key(dev_id), _fs_key(dev_id)):
             kv = s.get(KvSetting, key)
             if kv is not None:
