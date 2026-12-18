@@ -871,6 +871,39 @@ async def review(h, repo):
     return await by_title(h, 'Review')
 
 
+async def test_history_backfill(running_app, tmp_path, fake):
+    from alembic import command
+    from alembic.config import Config
+    from contextlib import closing
+    import sqlite3
+
+    h = await start(running_app, tmp_path)
+    repo = await add_repo(h, tmp_path)
+    for name in ('automatic', 'delivered-auto', 'manual', 'delivered', 'unknown', 'pending'):
+        row = await task(h, repo, name)
+        authority = 'revise' if name in ('automatic', 'delivered-auto') else 'owner'
+        mid = 'sent' if name.startswith('delivered') else ''
+        key = row['id'] + ':2'
+        entry = dict(attempt=2, authority=authority, status='launching', run_key=key, mission_id=mid,
+                     kind='revision', events=['event'] if authority == 'revise' else [])
+        set_item(h, row['id'], status='queued' if name == 'pending' else 'running', attempt=2, run_key=key,
+                 mission_id=mid, revised_head='head', feedback=name, detail='Revision queued' if name == 'pending' else '',
+                 missions=json.dumps([] if name == 'unknown' else [dict(entry, attempt=1), entry]))
+    path = tmp_path / 'backfill.sqlite3'
+    with closing(sqlite3.connect(h.ctx.db.path)) as src, closing(sqlite3.connect(path)) as dst:
+        src.backup(dst)
+    cfg = Config()
+    cfg.set_main_option('script_location', str(Path(q.__file__).resolve().parents[1] / 'migrations'))
+    cfg.set_main_option('sqlalchemy.url', f'sqlite:///{path}')
+    for _ in range(2):
+        command.downgrade(cfg, '0043_engineering_recovery')
+        command.upgrade(cfg, '0044_engineering_history')
+        with closing(sqlite3.connect(path)) as db:
+            assert not db.execute('PRAGMA foreign_key_check').fetchall()
+            assert dict(db.execute('SELECT title, revision_instructions FROM engineering_items')) == {
+                'automatic': '', 'delivered-auto': '', 'manual': 'manual', 'delivered': '', 'unknown': '', 'pending': 'pending'}
+
+
 async def test_dispatch_pin_lifetime(running_app, tmp_path, fake, monkeypatch):
     h = await start(running_app, tmp_path)
     repo = await add_repo(h, tmp_path)
@@ -1471,8 +1504,8 @@ async def test_stale_release_after_abandon(running_app, tmp_path, fake, bulk):
     assert (await act(h, it, 'queue', {}))['status'] == 'queued'
 
 
-@pytest.mark.parametrize('path', ['timeout', 'hold', 'withdrawn'])
-async def test_pending_owner_instructions(running_app, tmp_path, fake, path):
+@pytest.mark.parametrize('path', ['timeout', 'hold', 'withdrawn', 'closed', 'replay-closed'])
+async def test_pending_owner_instructions(running_app, tmp_path, fake, path, monkeypatch):
     h = await start(running_app, tmp_path)
     it = await review(h, await add_repo(h, tmp_path, mode='manual'))
     pr = fake.prs[it['id']] = dict(pr_state='open', head_sha='a', feedback='x' * 4000)
@@ -1487,6 +1520,18 @@ async def test_pending_owner_instructions(running_app, tmp_path, fake, path):
         fake.on_check = None
     elif path == 'hold':
         await act(h, it, 'hold')
+    elif path.endswith('closed'):
+        if path == 'replay-closed':
+            async def lost(*args):
+                raise TimeoutError
+            with monkeypatch.context() as mp:
+                mp.setattr(q.adapter('force'), 'launch', lost)
+                await tick(h)
+            assert db_item(h, it['id']).status == 'running'
+            q.update_repo(h.ctx, it['repo_id'], {'mode': 'maintenance'})
+        pr.update(pr_state='closed', feedback='')
+        assert (await act(h, it, 'refresh'))['held_from'] == 'queued'
+        pr['pr_state'] = 'open'
     pr['feedback'] = '' if path == 'withdrawn' else 'standing'
     row = await act(h, it, 'refresh')
     assert row['feedback_oversized'] == 0 and row['feedback'] == pr['feedback']
@@ -1498,6 +1543,34 @@ async def test_pending_owner_instructions(running_app, tmp_path, fake, path):
     assert not (await by_title(h, 'Review'))['revision_instructions']
 
 
+@pytest.mark.parametrize('path', ['withdrawn', 'standing', 'release'])
+async def test_feedback_obligation_after_release(running_app, tmp_path, fake, monkeypatch, path):
+    h = await start(running_app, tmp_path)
+    it = await review(h, await add_repo(h, tmp_path, mode='maintenance'))
+    pr = fake.prs[it['id']] = dict(pr_state='open', head_sha='a', feedback='original')
+    await act(h, it, 'refresh')
+    q._auto_revise(h.ctx, it['id'])
+    if path == 'release':
+        async def lost(*args):
+            raise TimeoutError
+        with monkeypatch.context() as mp:
+            mp.setattr(q.adapter('force'), 'launch', lost)
+            await tick(h)
+        assert (await act(h, it, 'release-launch'))['reason_code'] == 'launch_released'
+    else:
+        await act(h, it, 'hold')
+    await act(h, it, 'queue')
+    pr['feedback'] = '' if path == 'withdrawn' else 'current'
+    await tick(h)
+    row = db_item(h, it['id'])
+    if path == 'withdrawn':
+        assert not fake.launches and row.status == 'review'
+    else:
+        entry = json.loads(row.missions)[-1]
+        assert entry['authority'] == 'owner' and entry['kind'] == 'revision' and entry['events']
+        assert fake.launches[-1]['feedback'] == 'current'
+
+
 @pytest.mark.parametrize('action', ['queue', 'abandon'])
 async def test_stale_request_preserves_read(running_app, tmp_path, fake, action):
     h = await start(running_app, tmp_path)
@@ -1506,6 +1579,7 @@ async def test_stale_request_preserves_read(running_app, tmp_path, fake, action)
     fake.prs[it['id']] = dict(pr_state='merged', head_sha='a', ci='passed', approved=True)
     shown = await act(h, it, 'refresh')
     before = db_item(h, it['id'])
+    assert_public_observation(h, shown)
     assert before.approved and before.checked_at and before.ci == 'passed'
     row = await act(h, it, action, {'observation': 'superseded'})
     assert row['reason_code'] == 'observation_stale' and row['observation'] == shown['observation']
@@ -2321,9 +2395,11 @@ async def test_revision_reconciles_before_dispatch(running_app, tmp_path, fake, 
     if state == 'closed':
         fake.prs[it['id']]['pr_state'] = 'open'
         row = await act(h, it, 'abandon')
-        assert row['held_from'] == 'review' and 'reopened' in row['detail']
+        assert row['held_from'] == 'queued' and 'reopened' in row['detail']
         row = await act(h, it, 'queue')
-        assert row['status'] == 'review' and row['pr_number'] == 10 and row['published_sha'] == 'a'
+        assert row['status'] == 'queued' and row['pr_number'] == 10 and row['published_sha'] == 'a'
+        await tick(h)
+        assert fake.launches[-1]['feedback'] == 'fix'
 
 
 async def test_failed_replay_keeps_slot_and_input(running_app, tmp_path, fake, monkeypatch):

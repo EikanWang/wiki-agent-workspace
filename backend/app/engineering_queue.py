@@ -295,6 +295,8 @@ def _token(it, observation):
 
 
 def _journal(it: Item, **entries) -> None:
+    if _intent(it).get('track_branch') or (it.pr_number and 'remote_head' in entries.get('confirmation', {})):
+        entries['track_branch'] = True
     entries.pop('work', None)
     it.intent = _dump({**entries, 'work': _work(it)}) if entries else ''
 
@@ -330,10 +332,18 @@ def _op(it: Item) -> str:
     return _intent(it).get('op', '')
 
 
-def _invalidate(it: Item) -> dict:
+def _invalidate(it: Item, *, preflight=False) -> dict:
     """E: consume the previous confirmation before reading. Even a failed read supersedes it."""
     journal = _intent(it)
     previous = journal.pop('confirmation', {})
+    if it.pr_number and not preflight:  # remote preflight reports whether it actually read GitHub
+        it.approved, it.ci, it.checked_at = False, 'unknown', None
+    if it.pr_number and 'remote_head' in previous:
+        journal['track_branch'] = True
+    if journal.get('publication') and not it.pr_number:
+        # Persist protection before yielding to GitHub. Cancellation is not evidence of absence.
+        it.publication_started = True
+        _hold(it, 'publication_pending')
     journal.pop('detaching', None)
     _journal(it, **journal)
     if it.held_from == 'merged':
@@ -1091,7 +1101,7 @@ def revise_item(ctx: Any, iid: str, feedback: Any) -> dict[str, Any]:
 
 def _mark_revision(it: Item, text: str) -> None:
     _retire(it)
-    it.revision_instructions, it.revised_head = text, it.head_sha
+    it.revision_instructions, it.revised_head = text, it.head_sha if text else 'reselect'
     it.status, it.held_from = "queued", ""
 
 
@@ -1157,10 +1167,10 @@ async def repo_usage(app: Any, rid: str) -> dict[str, Any]:
     return {"items": items}
 
 
-async def _release_pin(repo: dict) -> None:
+async def _release_pin(ctx, repo: dict) -> None:
     if repo.get('base_ref'):
         try:
-            await adapter('github').release_base(repo)
+            await adapter('github').release_base({**repo, '_claim': _store_id(ctx)})
         except Exception as exc:
             log.warning('Cannot remove Engineering base pin %s: %s', repo['base_ref'], exc)
 
@@ -1305,7 +1315,7 @@ async def _first_execution(app: Any, iid: str, replay: tuple[dict, dict] | None 
             with ctx.db.read() as s:
                 refunded = _item(s, iid).status != 'running'
         if not claimed and (not replay or refunded):
-            await _release_pin(replay[0] if replay else snapshot)
+            await _release_pin(ctx, replay[0] if replay else snapshot)
         if reason or not claimed:
             notify(ctx, item_id=iid)
 
@@ -1376,7 +1386,7 @@ async def _send_launch(app: Any, repo: dict[str, Any], item: dict[str, Any], *, 
                     _undelivered(it)
                     _mission_entry(it, status='failed', finished_at=_iso(_now()), detail=it.detail)
         if not replay:
-            await _release_pin(repo)
+            await _release_pin(ctx, repo)
         notify(ctx, repo["id"], item["id"])
         return
     with ctx.db.write() as s:
@@ -1477,7 +1487,7 @@ async def relaunch_item(app: Any, iid: str, *, manual: bool = False, release: bo
         if discard:
             frozen = _list(raw)
             if frozen and isinstance(frozen[0], dict):
-                await _release_pin(frozen[0])
+                await _release_pin(ctx, frozen[0])
         notify(ctx, item_id=iid)
 
 
@@ -1546,7 +1556,7 @@ async def _inspect_item(app: Any, iid: str) -> dict[str, Any] | None:
         s.flush()
         out = item_dict(it)
     if status != 'running':
-        await _release_pin(repo)
+        await _release_pin(ctx, repo)
     notify(ctx, out["repo_id"], iid)
     return out
 
@@ -1582,7 +1592,7 @@ def _begin_remote(ctx: Any, iid: str, op: str, cap: str | None) -> tuple[dict, d
             raise ApiError(409, 'NOT_READY', 'not approved with passing checks')
         if cap is not None and cap not in caps(r):
             return None
-        before = _invalidate(it)
+        before = _invalidate(it, preflight=True)
         _journal(it, **_intent(it), op=op, key=it.run_key, repo=r.slug, base=r.base, branch=it.branch,
                  expected_head=it.published_sha, commit=it.commit, pr_number=it.pr_number, at=_iso(_now()),
                  fingerprint=adapter('github').fingerprint(repo_dict(r), item_dict(it)) if op == 'publish' else '')
@@ -1604,12 +1614,21 @@ def _uncertain(it: Item, message: str) -> None:
         it.merge_queued = True
 
 
-def _preflight_refusal(it: Item, message: str, code: str) -> None:
+def _preflight_refusal(it: Item, message: str, code: str, before=None, remote=None) -> None:
     """F: without a persisted send step there is no new publication to recover."""
     prior = _intent(it).get('publication')
     _journal(it, **({'publication': prior} if prior else {}))
+    if prior:
+        if code == 'ENG_GH_BRANCH_TAKEN' and remote and not it.pr_number:
+            observed = dict(absent=True, remote_head=remote)
+            _recover_publication(it, prior, observed)
+            _observation(it, observed, before=before)
+        else:
+            it.publication_started = True
+            _hold(it, 'github_error', message)
+        return
     _hold(it, 'publication_refused', message)
-    if not it.pr_number and not prior and code in ('ENG_GH_AMBIGUOUS', 'ENG_GH_BRANCH_TAKEN'):
+    if not it.pr_number and code in ('ENG_GH_AMBIGUOUS', 'ENG_GH_BRANCH_TAKEN'):
         _journal(it, new_branch=True)
         it.held_from = 'queued'
         _reason(it, 'branch_taken', message)
@@ -1659,11 +1678,12 @@ async def _remote(app: Any, iid: str, op: str, cap: str | None,
                 if op == 'publish':
                     it.publication_started = True
 
+        reads = []
         try:
             # Git and gh own their deadlines and reap children even on cancellation.
             if op == 'publish':
                 repo['_observe'] = lambda pr: _observe_publication(ctx, iid, pr)
-            res = await call({**repo, "_guard": guard}, item)
+            res = await call({**repo, '_guard': guard, '_status_read': reads.append}, item)
             if op == "publish" and (not isinstance(res, dict) or not res.get('complete') or not _int(res.get("pr_number"))
                                     or res.get("published_sha", item["commit"]) != item["commit"]
                                     or (item["pr_number"] and res.get("pr_number") != item["pr_number"])):
@@ -1683,18 +1703,23 @@ async def _remote(app: Any, iid: str, op: str, cap: str | None,
                 if _op(it) != op:
                     raise
                 step = _intent(it).get("step")
+                if reads and not step and reads[-1] and reads[-1]['pr_number'] == it.pr_number:
+                    apply_pr(it, reads[-1], observe_only=True)
+                elif reads or step:
+                    it.approved, it.ci, it.checked_at = False, 'unknown', None
                 if _reconcile_candidates(it, exc, before) is not None:
                     pass  # the identity hold takes precedence over operation-specific errors
                 elif queued and op != 'publish':
-                    it.intent, it.merge_queued = '', True
+                    _journal(it)
+                    it.merge_queued = True
                     it.checked_at, it.approved = None, False
                     _reason(it, 'merge_queued')
                 elif step:
                     _uncertain(it, msg)
                 elif op == 'publish':
-                    _preflight_refusal(it, msg, code)
+                    _preflight_refusal(it, msg, code, before, exc.details.get('remote_head') if isinstance(exc, ApiError) else None)
                 else:
-                    it.intent = ""
+                    _journal(it)
                     if code in ("ENG_GH_BASE", "ENG_GH_HEAD", "ENG_GH_CLOSED", "ENG_GH_BRANCH_MOVED", 'ENG_GH_MERGED', 'ENG_GH_CHANGED'):
                         _hold(it, 'github_error', msg)
                     elif cap:
@@ -1720,7 +1745,7 @@ async def _remote(app: Any, iid: str, op: str, cap: str | None,
             it = s.get(Item, iid)
             if it is None or _op(it) != op:
                 return None
-            it.intent = ""
+            _journal(it)
             done(it, res)
             _observation(it, res)
             s.flush()
@@ -1740,7 +1765,7 @@ async def publish_item(app: Any, iid: str, auto: bool = False) -> dict[str, Any]
         it.pr_number, it.pr_url = n, _str(res.get("pr_url"), 1000) or it.pr_url
         it.published_sha = it.commit or it.published_sha
         it.publication_started = False
-        it.status = 'review'
+        it.status, it.held_from = 'review', ''
         apply_pr(it, res)
         if it.status == 'review' and not it.merge_queued:
             _progress(it, f"Pull request #{n} {'updated' if updated else 'opened'}")
@@ -1771,7 +1796,7 @@ def apply_pr(it: Item, res: dict[str, Any], *, observe_only=False, reselect=Fals
             _hold(it, 'closed_head_changed', it.pr_number, it.head_sha, it.published_sha or 'unknown')
         else:
             _hold(it, 'pr_closed')
-        if it.held_from == 'queued' and it.verified_base and it.commit == it.published_sha:
+        if it.held_from == 'queued' and not it.revision_instructions and it.verified_base and it.commit == it.published_sha:
             history = _list(it.missions)
             it.held_from = 'failed' if history and history[-1].get('status') in ('failed', 'released') else 'review'
         it.checked_at = _now()
@@ -1893,6 +1918,7 @@ def _reconcile_candidates(it, error, before, *, abandon=False, detaching=False) 
         _journal(it, **({'publication': journal['publication']} if journal.get('publication') else {}))
     if not it.pr_number:
         it.publication_started = True
+    it.approved, it.ci, it.checked_at = False, 'unknown', None
     if not error.details.get('candidates'):
         _hold(it, 'identity_unconfirmed', error.message)
         return {}
@@ -1916,7 +1942,6 @@ def _observation(it: Item, res: dict, *, before=None, abandon=False, detaching=F
     if value.get('candidates'):
         detaching = abandon or (detaching and before == value)
         _hold(it, 'candidate_confirmation' if detaching else 'identity_unconfirmed', diagnostic)
-        it.checked_at = _now()
     terminal = value.get('pr_state') not in ('open', 'draft', 'conflict')
     if it.status != 'merged' and terminal:
         _journal(it, **{**_intent(it), 'confirmation': value, 'detaching': bool(value.get('candidates') and detaching)})
@@ -1960,6 +1985,7 @@ async def _refresh(app: Any, iid: str, *, abandon: bool = False, number=None, ac
             return item
         before = _invalidate(it)
         proof = _publication_proof(it, repo['base'])
+        item['_track_branch'] = bool(_intent(it).get('track_branch'))
     error = None
     res = {}
     try:
@@ -1968,7 +1994,6 @@ async def _refresh(app: Any, iid: str, *, abandon: bool = False, number=None, ac
             item.update(fingerprint=proof.get('fingerprint', ''), pr_number=number or item['pr_number'])
             res = await adapter('github').publication(repo, item)
         elif item['pr_number']:
-            item['_track_branch'] = 'remote_head' in before
             res = await adapter('github').check_pr(repo, item)
         elif not abandon:
             return item
@@ -1986,7 +2011,7 @@ async def _refresh(app: Any, iid: str, *, abandon: bool = False, number=None, ac
         elif proof:
             _recover_publication(it, proof, res)
         elif it.pr_number:
-            it.intent = ''
+            _journal(it)
             apply_pr(it, res)
             if op in ('ready', 'merge') and it.status == 'held' and it.pr_state in ('open', 'draft', 'conflict') and not it.merge_queued:
                 if it.verified_base and it.verified_base == it.pr_base and it.commit == it.published_sha == it.head_sha:
@@ -2220,7 +2245,7 @@ def _auto_revise(ctx: Any, iid: str) -> None:
             return
         if it.merge_queued or iid in state(ctx)["busy"] or it.pr_state not in ("open", "draft", "conflict"):
             return
-        if not it.feedback and not _list(it.feedback_events):
+        if it.revision_instructions or (not it.feedback and not _list(it.feedback_events)):
             return
         if not _revision_available(it):
             return

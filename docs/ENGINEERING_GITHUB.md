@@ -108,6 +108,13 @@ next `publish`: it is the lease for the push (see Safety), and a commit other th
   the connection, node list, page information, Boolean continuation flag and next cursor when needed.
   Missing data, including a later null rollup, raises `ENG_GH_ANSWER` for the whole read. This applies
   to reviews, threads, comments and checks. Neither merge validation nor replay uses a partial list.
+  Cursors cannot recur anywhere in one traversal. Validate fields before using them, including IDs, bodies,
+  authors, timestamps, check results, the single dated head commit matching `headRefOid`, and exactly the last
+  `min(totalCount, 50)` thread replies. Explicit null authors use a placeholder; null review commits cannot
+  approve a head. A null original commit ties feedback to the current head. Empty bodies are distinct from
+  missing ones. Only `ref: null` means branch absence; a present ref must have a 40-hex target OID.
+  A missing initial check rollup also means unknown CI. Missing or malformed decision fields otherwise
+  raise `ENG_GH_ANSWER` (HTTP 502), including on the final validation immediately before merge.
   Ready rechecks ownership, target, verified PR head and publication lease on a lost response and returns
   the post-write state. Contradictions leave the operation unresolved. Draft restoration and lost creation
   also verify ownership, target and commit before accepting the result.
@@ -118,8 +125,9 @@ next `publish`: it is the lease for the push (see Safety), and a commit other th
   waits. Once the guard records the write step, a failed confirmation read of any HTTP status leaves the outcome
   unresolved. On timeout or cancellation send SIGTERM to the process group, allow two seconds for cleanup, then
   use SIGKILL on surviving group members even after the leader and its pipes exit. Never unlink another process's lock.
-  Shield cleanup from caller cancellation. If loop shutdown cancels cleanup itself during the grace period,
-  immediately kill the group, close the transport and allow up to two seconds to reap the leader before propagating cancellation.
+  Send the first signal synchronously in the cancelled frame. If shutdown interrupts the grace period, immediately
+  kill the group. Transport close errors and further cancellation cannot skip the final reap; allow up to two
+  seconds for the leader before propagating the original cancellation.
 - **Real history.** Every Git command in this adapter uses `GIT_NO_REPLACE_OBJECTS=1`. Refuse legacy
   `info/grafts` in scoped checkouts, including during replacement validation and publication.
 - **Base refs.** Remove private fetch refs on unclaimed paths. Carry a claimed pin in the frozen launch input
@@ -136,6 +144,8 @@ next `publish`: it is the lease for the push (see Safety), and a commit other th
   ```
 
   The copy will generate its own namespace. Otherwise either installation can prune the other's live base pins.
+  After reset, releasing an inherited running assignment in the copy leaves the original's refs untouched.
+  Every release and prune checks the current store's namespace, logs a foreign pin and skips its deletion.
 - **Publication recovery.** Read the marked PR and branch ref from GitHub even if the checkout disappeared.
   Publish returns the same observation as recovery plus `published_sha`. Check REST against GraphQL identity,
   state, draft flag, payload and refs. Contradictions raise `ENG_GH_CHANGED`. Compare the GraphQL title and body

@@ -136,7 +136,7 @@ def api(st, args, include):
         hit = [i for i in st["issues"] if i["number"] == int(m[1])]
         if not hit:
             return respond(include, 404, {"message": "Not Found"})
-        return respond(include, 200, {"repository_url": f"https://api.github.com/repos/{slug}", **hit[0]})
+        return respond(include, 200, {"repository_url": f"https://api.github.com/repos/{slug}", "locked": False, **hit[0]})
     m = re.fullmatch(rf"repos/{slug}/issues/(\d+)/comments", route)
     if m:
         return respond(include, 200, st["comments"].get(m[1], [])[(pg - 1) * per: pg * per])
@@ -173,7 +173,8 @@ def pr(st, args):
         hd, base = opt(rest, "--head"), opt(rest, "--base")
         if not head_of(st, base):
             return fail("pull request create failed: GraphQL: Base ref must be a branch")
-        if not head_of(st, hd):
+        if not head_of(st, hd) or not subprocess.check_output(['git', '--git-dir', st['remote'], 'rev-list',
+                '-1', head_of(st, base) + '..' + head_of(st, hd)]):
             return fail(f"pull request create failed: GraphQL: Head sha can't be blank, No commits between {base} and {hd}")
         if any(p['headRefName'] == hd and p['state'] == 'OPEN' and p['baseRefName'] == base
                and p.get('headRepo', st['slug']).lower() == st['slug'].lower() for p in st['prs']):
@@ -219,6 +220,8 @@ def pr(st, args):
                 return fail('Cannot rebase nonlinear history')
             merged = base
             commits = subprocess.check_output([*git, 'rev-list', '--reverse', '--no-merges', base + '..' + p['headRefOid']], text=True)
+            if not commits:
+                return fail('No commits to rebase')
             for sha in commits.splitlines():
                 result = subprocess.run([*git, 'merge-tree', '--write-tree', '--merge-base=' + sha + '^', merged, sha], capture_output=True, text=True)
                 if result.returncode:

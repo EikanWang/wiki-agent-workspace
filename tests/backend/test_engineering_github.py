@@ -84,6 +84,13 @@ class World:
         self.write(st)
 
     def pr(self, **kw) -> None:
+        for key in ('comments', 'threads'):
+            for index, node in enumerate(kw.get(key, [])):
+                node.setdefault('id', f'{key}:{index}')
+                if key == 'threads':
+                    for i, reply in enumerate(node['comments']['nodes']):
+                        reply.setdefault('id', f'{index}:{i}')
+                        reply.setdefault('originalCommit', {'oid': self.commit})
         current = self.read()['prs'][0]
         if current['state'] == 'OPEN' and kw.get('state') in ('CLOSED', 'MERGED') and current.get('headRepo', SLUG) == SLUG:
             kw.setdefault('headRefOid', self.remote_head(current['headRefName']) or current['headRefOid'])
@@ -123,15 +130,15 @@ def _issue(n: int, **kw) -> dict:
 
 
 def _run(name: str, conclusion: str | None = "SUCCESS", status: str = "COMPLETED", **kw) -> dict:
-    return {"__typename": "CheckRun", "name": name, "status": status, "conclusion": conclusion, **kw}
+    return {"__typename": "CheckRun", 'id': name, 'detailsUrl': None, "name": name, "status": status, "conclusion": conclusion, **kw}
 
 
 def _status(context: str, state: str = "SUCCESS") -> dict:
-    return {"__typename": "StatusContext", "context": context, "state": state}
+    return {"__typename": "StatusContext", 'id': context, 'targetUrl': None, "context": context, "state": state}
 
 
 def _review(state: str, oid: str, login: str = "rev", body: str = "") -> dict:
-    return {"author": {"login": login}, "state": state, "body": body, "commit": {"oid": oid}}
+    return {'id': login, "author": {"login": login}, "state": state, "body": body, "commit": {"oid": oid}}
 
 
 # ---------------------------------------------------------------------- issues
@@ -374,6 +381,7 @@ async def test_scoped_fetch_updates_only_tracking_ref(world):
 
 
 async def test_retarget_and_merge_queue_block_all_writes(world):
+    git(world.path, 'push', 'origin', 'main:release')
     await eg.publish(world.repo, world.item())
     _green(world)
     world.pr(baseRefName='release', latestReviews=[_review('APPROVED', world.commit)])
@@ -529,6 +537,70 @@ while True: signal.pause()'''
                     await proc.communicate()
 
 
+@pytest.mark.parametrize('window', ['shutdown', 'close', 'reap'])
+def test_cancel_cleanup_windows(monkeypatch, window):
+    processes = []
+    spawn, killpg = asyncio.create_subprocess_exec, os.killpg
+    killed = reaped = False
+
+    def signal_group(pid, sig):
+        nonlocal killed
+        killpg(pid, sig)
+        killed |= sig == signal.SIGKILL
+
+    async def run():
+        started = asyncio.Event()
+
+        async def create(*args, **kwargs):
+            proc = await spawn(*args, **kwargs)
+            processes.append(proc)
+            assert await asyncio.wait_for(proc.stdout.readline(), 5) == b'ready\n'
+            close, wait = proc._transport.close, proc.wait
+            interrupted = False
+
+            def broken():
+                close()
+                monkeypatch.setattr(proc._transport, 'close', close)
+                raise OSError('failed transport close')
+
+            async def join():
+                nonlocal reaped, interrupted
+                if killed and window == 'reap' and not interrupted:
+                    interrupted = True
+                    asyncio.current_task().cancel('during reap')
+                    await asyncio.sleep(0)
+                result = await wait()
+                if killed:
+                    reaped = True
+                return result
+
+            if window == 'close':
+                monkeypatch.setattr(proc._transport, 'close', broken)
+            monkeypatch.setattr(proc, 'wait', join)
+            started.set()
+            return proc
+
+        monkeypatch.setattr(asyncio, 'create_subprocess_exec', create)
+        monkeypatch.setattr(os, 'killpg', signal_group)
+        program = "import signal; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('ready', flush=True); signal.pause()"
+        task = asyncio.create_task(eg._process(sys.executable, '-c', program, timeout=60))
+        await asyncio.wait_for(started.wait(), 10)
+        task.cancel('original')
+        if window == 'shutdown':
+            await asyncio.sleep(0)  # one event loop turn before asyncio.run cancels outstanding tasks
+            return
+        with pytest.raises(asyncio.CancelledError, match='original'):
+            await task
+
+    try:
+        asyncio.run(run())
+        assert killed and reaped and processes[0].returncode == -signal.SIGKILL
+    finally:
+        for proc in processes:
+            if proc.returncode is None:
+                proc.kill()
+
+
 async def test_cancel_reaps_subprocess(monkeypatch):
     started = asyncio.Event()
     spawn = asyncio.create_subprocess_exec
@@ -597,6 +669,7 @@ if sys.argv[1] == 'prepared':
                                          ({'checks': [_run('tests', 'FAILURE')]}, 'ENG_GH_CI'),
                                          ({'latestReviews': []}, 'ENG_GH_APPROVAL')])
 async def test_merge_validates_after_quota(world, monkeypatch, change, code):
+    git(world.path, 'push', 'origin', 'main:release')
     await eg.publish(world.repo, world.item())
     _green(world)
     world.pr(isDraft=False, latestReviews=[_review('APPROVED', world.commit)])
@@ -783,16 +856,24 @@ async def test_pin_store_and_strict_root(world, running_app, settings, workspace
     assert git(world.path, 'rev-parse', '--verify', live) == world.base
 
 
-async def test_copied_store_reset_contract(world, running_app, settings, workspace):
+async def test_copied_store_reset_contract(world, running_app, settings, workspace, monkeypatch):
     import shlex
     import sqlite3
     from contextlib import closing
     from conftest import make_settings
     from backend.app import engineering_queue as q
 
+    from test_engineering import Fake, as_owner, task, set_item, act
+    monkeypatch.setitem(sys.modules, 'backend.app.engineering_force', Fake().modules()[0])
+    monkeypatch.setattr(q, 'TICK', 3600)
     original = await running_app(settings)
+    as_owner(original)
     repo = q.create_repo(original.ctx, SLUG, str(world.path), 'main')
     store = q._store_id(original.ctx)
+    claim = dict(repo, _claim=store)
+    await eg.fetch_base(claim)
+    it = await task(original, repo, 'Inherited')
+    set_item(original, it['id'], status='running', attempt=1, launch_input=json.dumps([claim, it]))
     other = make_settings(world.tmp / 'copy', workspace)
     other.state_dir.mkdir(parents=True, exist_ok=True)
     docs = Path(__file__).resolve().parents[2] / 'docs'
@@ -804,9 +885,9 @@ async def test_copied_store_reset_contract(world, running_app, settings, workspa
         src.backup(dst)
         assert dst.execute(sql).rowcount == 1
         dst.commit()
-    claim = dict(repo, _claim=store)
-    await eg.fetch_base(claim)
     copy = await running_app(other)
+    as_owner(copy)
+    assert (await act(copy, it, 'release-launch'))['reason_code'] == 'launch_released'
     assert q._store_id(copy.ctx) != store and q._store_id(original.ctx) == store
     assert git(world.path, 'rev-parse', '--verify', claim['base_ref']) == world.base
 
@@ -971,6 +1052,35 @@ async def test_merge_offer_and_live_policy(world, running_app, monkeypatch, cond
     assert (await act(h, it, 'merge'))['status'] == 'merged'
 
 
+@pytest.mark.parametrize('condition', ['unknown', 'failed', 'automatic', 'partial'])
+async def test_live_refusal_replaces_policy(world, running_app, monkeypatch, condition):
+    from backend.app import engineering_queue as q
+    from test_engineering import act, by_title, db_item
+
+    h, repo, it, _ = await verified_task(world, running_app, monkeypatch)
+    await act(h, it, 'publish')
+    await act(h, it, 'ready')
+    _green(world)
+    world.pr(latestReviews=[_review('APPROVED', world.commit)])
+    row = await act(h, it, 'refresh')
+    assert row['approved'] and 'merge' in row['actions']
+    world.pr(checks=[] if condition == 'unknown' else [_run('test', 'FAILURE')], latestReviews=[])
+    if condition == 'automatic':
+        q.update_repo(h.ctx, repo['id'], {'mode': 'automatic'})
+        await q.merge_item(h.app, it['id'], auto=True)
+    elif condition == 'partial':
+        world.pr(comments=[{'id': 'broken'}])
+        await act(h, it, 'merge', status=502)
+    else:
+        await act(h, it, 'merge', status=409)
+    row = await by_title(h, 'Widget')
+    assert not row['approved'] and 'merge' not in row['actions'] and not world.calls('pr', 'merge')
+    assert row['ci'] == ('unknown' if condition in ('partial', 'unknown') else 'failed')
+    assert bool(db_item(h, it['id']).checked_at) == (condition != 'partial')
+    if condition == 'automatic':
+        assert row['reason_code'] == 'automatic_merge_failed'
+
+
 @pytest.mark.parametrize('action', ['publish', 'ready', 'merge'])
 async def test_remote_target_offer(world, running_app, monkeypatch, action):
     from test_engineering import act, by_title, set_item
@@ -990,7 +1100,7 @@ async def test_remote_target_offer(world, running_app, monkeypatch, action):
     assert (await act(h, it, action, status=409))['error']['code'] == 'ENG_GH_BASE'
 
 
-@pytest.mark.parametrize('change', ['scheduler', 'refresh', 'absence', 'identify'])
+@pytest.mark.parametrize('change', ['scheduler', 'refresh', 'absence', 'identify', 'taken', 'failed', 'cancel', 'invalid-ref'])
 async def test_retry_discovery_retains_proof(world, running_app, monkeypatch, change):
     from backend.app import engineering_queue as q
     from test_engineering import act, by_title, tick
@@ -1007,6 +1117,36 @@ async def test_retry_discovery_retains_proof(world, running_app, monkeypatch, ch
     absent = await act(h, it, 'refresh')
     assert absent['reason_code'] == 'publication_absent'
     assert (await act(h, it, 'queue'))['status'] == 'verified'
+    if change in ('taken', 'failed', 'cancel', 'invalid-ref'):
+        if change == 'taken':
+            git(world.path, 'push', 'origin', 'main:waw/it-1')
+            await act(h, it, 'publish', status=409)
+        elif change == 'failed':
+            await eg.publish(repo, it)
+            monkeypatch.setattr(eg, '_pages', lost)
+            await act(h, it, 'publish', status=504)
+        elif change == 'invalid-ref':
+            git(world.path, 'push', 'origin', 'main:waw/it-1')
+            async def broken(*args, **kw):
+                return {'repository': {'ref': {'target': {'oid': None}}}}
+            monkeypatch.setattr(eg, '_graphql', broken)
+            await act(h, it, 'refresh', status=502)
+        else:
+            async def interrupted(*args):
+                raise asyncio.CancelledError
+            monkeypatch.setattr(eg, 'publication', interrupted)
+            with pytest.raises(asyncio.CancelledError):
+                await q.refresh_item(h.app, it['id'])
+            q.recover(h.ctx)
+        row = await by_title(h, 'Widget')
+        assert row['publication_pending'] and set(row['actions']) == {'refresh', 'abandon'}
+        await act(h, it, 'revise', {'feedback': 'discard'}, status=409)
+        if change == 'taken':
+            assert row['observation_data'] == {'absent': True, 'remote_head': world.base}
+            assert (await act(h, it, 'refresh'))['observation_data'] == row['observation_data']
+        else:
+            assert not row['observation_data']
+        return
     await eg.publish(repo, it)
     world.update(lambda st: st['prs'].append(dict(st['prs'][0], number=102, url='other', body='other')))
     await act(h, it, 'publish', status=409)
@@ -1035,6 +1175,61 @@ async def test_retry_discovery_retains_proof(world, running_app, monkeypatch, ch
         assert changed['reason_code'] == 'observation_changed' and len(changed['candidates']) == 3
         assert (await act(h, it, 'abandon'))['reason_code'] == 'candidate_confirmation'
         assert len((await act(h, it, 'abandon'))['abandoned_prs']) == 3
+
+
+async def test_lost_ready_first_observation(world, running_app, monkeypatch):
+    from test_engineering import act, by_title
+
+    h, repo, it, _ = await verified_task(world, running_app, monkeypatch)
+    await act(h, it, 'publish')
+    world.update(lambda st: st.update(lose_ready=True))
+    real = eg._rest_view
+    answers = []
+
+    async def read(*args):
+        pr = await real(*args)
+        if world.calls('pr', 'ready'):
+            if not answers:
+                pr['headRefOid'] = world.base
+            answers.append(pr['headRefOid'])
+        return pr
+
+    monkeypatch.setattr(eg, '_rest_view', read)
+    assert (await act(h, it, 'ready', status=409))['error']['code'] == 'ENG_GH_HEAD'
+    assert (await by_title(h, 'Widget'))['intent'] == 'ready' and answers == [world.base]
+    assert (await act(h, it, 'refresh'))['reason_code'] == 'ready_confirmed'
+    assert answers == [world.base, world.commit] and len(world.calls('pr', 'ready')) == 1
+
+
+async def test_failed_branch_lookup_retains_obligation(world, running_app, monkeypatch):
+    from backend.app import engineering_queue as q
+    from test_engineering import act, by_title
+
+    h, repo, it, _ = await verified_task(world, running_app, monkeypatch)
+    create = eg._create
+
+    async def lost(*args):
+        await create(*args)
+        raise ApiError(504, 'GH_TIMEOUT', 'lost')
+
+    async def unavailable(*args):
+        raise ApiError(504, 'GH_TIMEOUT', 'branch lookup failed')
+
+    monkeypatch.setattr(eg, '_create', lost)
+    await act(h, it, 'publish', status=504)
+    world.pr(state='CLOSED')
+    assert (await act(h, it, 'refresh'))['observation_data']['remote_head'] == world.commit
+    with monkeypatch.context() as mp:
+        mp.setattr(eg, '_branch_head', unavailable)
+        await q.refresh_item(h.app, it['id'], scheduled=True)
+    assert not (await by_title(h, 'Widget'))['observation']
+    shown = await act(h, it, 'refresh')
+    moved = world.revise('new branch work')
+    git(world.path, 'push', 'origin', 'work:waw/it-1')
+    changed = await act(h, it, 'abandon', {'observation': shown['observation']})
+    assert changed['reason_code'] == 'observation_changed' and not changed['abandoned_prs']
+    assert changed['observation_data']['remote_head'] == moved
+    assert (await act(h, it, 'abandon'))['abandoned_prs'][0]['remote_head'] == moved
 
 
 @pytest.mark.parametrize('op', ['ready', 'merge', 'lost-ready', 'missing-checkout', 'branch-taken', 'stale-merge'])
@@ -1073,6 +1268,9 @@ async def test_mutation_identity_and_checkout_exits(world, running_app, monkeypa
         await act(h, it, 'ready')
         _green(world)
     if op == 'lost-ready':
+        _green(world)
+        world.pr(latestReviews=[_review('APPROVED', world.commit)])
+        assert (await act(h, it, 'refresh'))['approved']
         world.update(lambda st: st.update(lose_ready=True))
         real = eg._rest_view
         moved = world.revise('moved')
@@ -1089,6 +1287,7 @@ async def test_mutation_identity_and_checkout_exits(world, running_app, monkeypa
     await act(h, it, 'merge' if op == 'merge' else 'ready', status=409)
     held = await by_title(h, 'Widget')
     assert held['status'] == 'held' and held['reason_code'] == 'identity_unconfirmed'
+    assert not held['approved'] and held['ci'] == 'unknown' and not db_item(h, it['id']).checked_at
     assert 'abandon' in held['actions'] and 'revise' not in held['actions']
     if op == 'lost-ready':
         assert held['intent'] == 'ready' and held['candidates'][0]['head_sha'] == moved
@@ -1130,6 +1329,8 @@ async def test_merge_ownership_and_payload_lifetime(world, running_app, monkeypa
         landed = await act(h, it, 'refresh')
         assert landed['status'] == 'merged' and landed['reason_code'] == ''
         return
+    world.pr(latestReviews=[_review('APPROVED', world.commit)])
+    assert (await act(h, it, 'refresh'))['approved']
     real = eg._rest_view
 
     async def read(r, n):
@@ -1142,6 +1343,7 @@ async def test_merge_ownership_and_payload_lifetime(world, running_app, monkeypa
     await act(h, it, 'merge', status=409)
     held = await by_title(h, 'Widget')
     assert held['status'] == 'held' and held['intent'] == 'merge' and len(world.calls('pr', 'merge')) == 1
+    assert not held['approved'] and held['ci'] == 'unknown' and not db_item(h, it['id']).checked_at
     await act(h, it, 'refresh', status=409)
     assert (await by_title(h, 'Widget'))['candidates'][0]['marked'] is False
 
@@ -1192,7 +1394,10 @@ async def test_real_publication_identity_and_recovery(world, running_app, monkey
             mp.setattr(eg, '_rest_view', read)
             await act(h, it, 'merge', status=429)
         assert (await by_title(h, 'Widget'))['intent'] == 'merge'
-        assert (await act(h, it, 'refresh'))['held_from'] == 'merged'
+        from test_engineering import assert_public_observation
+        shown = await act(h, it, 'refresh')
+        assert shown['held_from'] == 'merged'
+        assert_public_observation(h, shown)
         assert (await act(h, it, 'queue'))['status'] == 'merged'
         assert len(world.calls('pr', 'merge')) == 1
         return
@@ -1219,6 +1424,8 @@ async def test_real_publication_identity_and_recovery(world, running_app, monkey
             world.pr(title='edited', state='MERGED')
             row = await act(h, it, 'refresh')
             assert row['held_from'] == 'merged' and 'description was changed' in row['detail'] and not row['published_sha']
+            from test_engineering import assert_public_observation
+            assert_public_observation(h, row)
             if case == 'restored':
                 world.pr(title='Widget')
                 row = await act(h, it, 'refresh')
@@ -1294,6 +1501,21 @@ async def test_fake_merge_preserves_new_base_files(world, method):
     assert git(world.remote, 'show', 'main:new') == 'keep me'
     assert git(world.remote, 'show', 'main:fix.py') == 'fixed = True'
     assert git(world.remote, 'show', '-s', '--format=%P', 'main').split() == ([base, world.commit] if method == 'merge' else [base])
+
+
+@pytest.mark.parametrize('action', ['create', 'rebase'])
+async def test_fake_zero_commit_pr(world, action):
+    if action == 'rebase':
+        await eg.publish(world.repo, world.item())
+        _green(world)
+    git(world.path, 'push', 'origin', 'work:main')
+    with pytest.raises(ApiError, match='No commits'):
+        if action == 'create':
+            await eg.publish(world.repo, world.item())
+        else:
+            await eg.merge(dict(world.repo, merge_method='rebase'), world.item(published_sha=world.commit))
+    assert world.remote_head('main') == world.commit
+    assert [p['state'] for p in world.read()['prs']] == ([] if action == 'create' else ['OPEN'])
 
 
 async def test_fake_rebase_refuses_merge_only_changes(world):
@@ -1418,8 +1640,8 @@ async def test_publish_respects_closed_and_merged_prs(world):
 async def test_thread_identity_follows_comment(world):
     from backend.app import engineering_queue as q
     await eg.publish(world.repo, world.item())
-    comment = dict(id='c', originalCommit=dict(oid=world.commit), body='fix this')
-    thread = dict(path='app.py', line=40, comments=dict(nodes=[comment], totalCount=1))
+    comment = dict(id='c', author=None, originalCommit=dict(oid=world.commit), body='fix this')
+    thread = dict(isResolved=False, isOutdated=False, path='app.py', line=40, comments=dict(nodes=[comment], totalCount=1))
 
     async def event():
         world.pr(threads=[thread])
@@ -1445,7 +1667,7 @@ async def test_check_pr_reports_state_ci_feedback_and_approval(world):
              latestReviews=[_review("CHANGES_REQUESTED", world.commit, body="Rename it.")],
              comments=[{'author': {'__typename': 'Bot', 'login': 'github-actions'}, 'body': 'coverage', 'createdAt': '2099-02-01T00:00:00Z'},
                        {'author': {'__typename': 'User', 'login': 'build-bot'}, 'body': 'Also update docs.', 'createdAt': '2099-02-01T00:00:00Z'},
-                       {"author": {"login": "old"}, "body": "earlier", "createdAt": "2025-01-01T00:00:00Z"}],
+                       {"author": {'__typename': 'User', "login": "old"}, "body": "earlier", "createdAt": "2025-01-01T00:00:00Z"}],
              threads=[{"isResolved": False, "isOutdated": False, "path": "fix.py", "line": 1,
                        "comments": {"totalCount": 1, "nodes": [{"author": {"login": "rev"}, "body": "Use a constant."}]}},
                       {"isResolved": True, "isOutdated": False, "path": "fix.py", "line": 2,
@@ -1465,6 +1687,73 @@ async def test_check_pr_reports_state_ci_feedback_and_approval(world):
 
     world.pr(state="MERGED", headRefOid=world.commit)
     assert (await eg.check_pr(world.repo, world.item()))["pr_state"] == "merged"
+
+
+@pytest.mark.parametrize('ref', [{}, {'target': {}}, {'target': {'oid': None}}, {'target': {'oid': 'z' * 40}}])
+async def test_branch_requires_oid(world, monkeypatch, ref):
+    async def answer(*args, **kwargs):
+        return {'repository': {'ref': ref}}
+    monkeypatch.setattr(eg, '_graphql', answer)
+    with pytest.raises(ApiError) as exc:
+        await eg.publication(world.repo, world.item())
+    assert exc.value.code == 'ENG_GH_ANSWER'
+
+
+@pytest.mark.parametrize('case', ['body', 'author', 'createdAt', 'valid', 'cycle', 'head', 'date', 'oid', 'thread',
+                                  'count', 'reply', 'review', 'check'])
+async def test_final_merge_fields(world, monkeypatch, case):
+    await eg.publish(world.repo, world.item())
+    world.pr(isDraft=False, checks=[_run('green')])
+    graphql = eg._graphql
+    final = False
+    page = 0
+
+    async def answer(query, **kw):
+        nonlocal final, page
+        data = await graphql(query, **kw)
+        if query == eg.PR_QUERY:
+            final = bool(world.calls('api', '-i', 'repos/' + SLUG))
+        if not final:
+            return data
+        if query == eg.CHECKS_QUERY:
+            if case == 'check':
+                del data['repository']['object']['statusCheckRollup']['conn']['nodes'][0]['status']
+            return data
+        pr = data['repository']['pullRequest']
+        if query == eg.PR_QUERY:
+            nodes = pr['commits']['nodes']
+            if case == 'head':
+                pr['commits']['nodes'] = None
+            elif case == 'date':
+                nodes[0]['commit']['committedDate'] = 'invalid'
+            elif case == 'oid':
+                nodes[0]['commit']['oid'] = world.base
+        if query == eg.REVIEWS_QUERY and case == 'review':
+            review = _review('APPROVED', world.commit)
+            del review['commit']
+            pr['conn']['nodes'] = [review]
+        if query == eg.THREADS_QUERY and case in ('thread', 'count', 'reply'):
+            nodes = {'thread': None, 'count': [], 'reply': [{'id': 'r', 'author': None, 'originalCommit': {'oid': world.commit}}]}[case]
+            pr['conn']['nodes'] = [dict(id='t', isResolved=False, isOutdated=False, path='file', line=None,
+                                       comments=dict(totalCount=1, nodes=nodes))]
+        if query == eg.COMMENTS_QUERY:
+            page += 1
+            if case == 'cycle' and page <= 3:
+                pr['conn']['pageInfo'].update(hasNextPage=True, endCursor=['100', '200', '100'][page-1])
+            elif case in ('body', 'author', 'createdAt', 'valid'):
+                if page == 1:
+                    pr['conn']['pageInfo'].update(hasNextPage=True, endCursor='100')
+                else:
+                    node = dict(id='late', author=None, createdAt='2099-01-01T00:00:00Z', body='please fix')
+                    node.pop(case, None)
+                    pr['conn']['nodes'] = [node]
+        return data
+
+    monkeypatch.setattr(eg, '_graphql', answer)
+    with pytest.raises(ApiError) as error:
+        await eg.merge(world.repo, world.item(published_sha=world.commit))
+    assert final and error.value.code == ('ENG_GH_FEEDBACK' if case == 'valid' else 'ENG_GH_ANSWER')
+    assert not world.calls('pr', 'merge')
 
 
 @pytest.mark.parametrize('connection', ['checks', 'reviews', 'threads', 'comments'])
@@ -1501,6 +1790,32 @@ async def test_partial_page_is_not_evidence(world, monkeypatch, connection, miss
     with pytest.raises(ApiError) as error:
         await eg.merge(world.repo, world.item(published_sha=world.commit))
     assert error.value.code == 'ENG_GH_ANSWER' and not world.calls('pr', 'merge')
+
+
+@pytest.mark.parametrize('case', ['head', 'thread'])
+async def test_incomplete_feedback_never_dispatches(world, running_app, monkeypatch, case):
+    from backend.app import engineering_queue as q
+    from test_engineering import act, by_title, tick
+
+    h, repo, it, fake = await verified_task(world, running_app, monkeypatch)
+    await act(h, it, 'publish')
+    world.pr(comments=[dict(id='old', author=None, createdAt='2001-01-01T00:00:00Z', body='obsolete')])
+    q.update_repo(h.ctx, repo['id'], {'mode': 'maintenance'})
+    graphql = eg._graphql
+
+    async def partial(query, **kw):
+        data = await graphql(query, **kw)
+        if case == 'head' and query == eg.PR_QUERY:
+            data['repository']['pullRequest']['commits']['nodes'] = None
+        if case == 'thread' and query == eg.THREADS_QUERY:
+            data['repository']['pullRequest']['conn']['nodes'] = [dict(id='t', isResolved=False, isOutdated=False,
+                path='fix.py', line=None, comments=dict(totalCount=1, nodes=None))]
+        return data
+
+    monkeypatch.setattr(eg, '_graphql', partial)
+    await tick(h)
+    row = await by_title(h, 'Widget')
+    assert row['reason_code'] == 'pr_read_failed' and not row['feedback'] and len(fake.launches) == 1
 
 
 async def test_partial_replay_preserves_feedback(world, running_app, monkeypatch):
@@ -1546,7 +1861,7 @@ async def test_check_pr_pages_through_every_check_thread_and_review(world, monke
     await eg.publish(world.repo, world.item())
     world.update(lambda st: st['calls'].clear())
     unresolved = {"isResolved": False, "isOutdated": False, "path": "late.py", "line": 9,
-                  "comments": {"totalCount": 3, "nodes": [{"author": {"login": "rev"}, "body": "last page thread"}]}}
+                  'comments': {'totalCount': 52, 'nodes': [{'author': None, 'body': 'last page thread'} for _ in range(50)]}}
     done = {"isResolved": True, "isOutdated": False, "path": "x", "line": 1, "comments": {"totalCount": 0, "nodes": []}}
     world.pr(checks=[_run(f"ok{i}") for i in range(5)] + [_run("late", "FAILURE")], threads=[done] * 4 + [unresolved],
              latestReviews=[_review("COMMENTED", world.commit, f"r{i}") for i in range(4)]

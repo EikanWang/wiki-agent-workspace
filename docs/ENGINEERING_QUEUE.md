@@ -124,11 +124,15 @@ any idle status ─hold→ held ─queue→ (back where it was, or queued)      
 - **merge**: a `review` item whose pull request is `open` at the verified commit. Offer only with passed CI,
   no unresolved feedback and, in `automatic` mode, approval of this head. Direct calls still check GitHub
   even when stored CI, feedback or approval would hide Merge. GitHub may queue the merge; the item stays in review until GitHub confirms it merged.
+  A live policy refusal stores the latest complete status, including CI, approval, feedback and check time.
+  A partial PR read or unresolved write clears approval and check time and makes CI `unknown`, including on identity holds.
 - **revise**: finished work (a branch or pull request) with your feedback (or the pull request's): queued as a
   revision. `revision_instructions: string` holds the pending owner text, empty when none. The worker gets
   it as `feedback` with any base instruction. The public `feedback` remains the observed GitHub summary.
   **K:** Refresh updates feedback, events and counts even while queued. Instructions survive Hold, missing
-  receipt, read failure and release until delivery, replacement or abandonment.
+  receipt, PR closure, read failure and release until delivery, replacement or abandonment. Automation cannot replace them.
+  Hold → Queue gives the owner dispatch authority while retaining an automatic revision's obligation to select
+  current outstanding feedback at first execution. Explicit Revise replaces that obligation.
 - **edit**: priority, dependencies (same repository, never a cycle: 409), conflict keys. Sets `pinned`: syncs no
   longer change those three. Reject publication freeze (`PUBLICATION_PENDING`), busy or interrupted actions
   (`ITEM_BUSY`) and pending merge (`ENG_GH_MERGE_QUEUED`), all 409. Idle metadata edits do not release holds.
@@ -171,18 +175,18 @@ Apply the first matching protection before the ordinary status. `refresh` is rea
 | State or protection | Exit |
 | --- | --- |
 | Active operation | Wait for completion or interruption, then refresh. |
-| Pre-send refusal | Correct the diagnostic, release and publish. Unpublished work can be abandoned. |
+| Pre-send refusal | On first publication, correct the diagnostic, release and publish. With retained proof, Refresh or confirm Abandon until identified or both absent. |
 | `branch_taken` | Queue a new attempt on a new branch or abandon. |
 | Previous assignment's private proof | Retired at replacement. Publish new verified work; Refresh appears only with current evidence or a running launch. Check delayed PRs on the old branch directly on GitHub. |
 | Current unresolved publication | Refresh or Abandon to discover the PR and branch. No replacement until identification or positive absence. |
-| Branch only | Inspect and repeat Abandon against a stable branch or restore the PR and refresh. |
-| Both absent | Release to publish, revise to replace, or abandon after another read. |
+| Branch only | Includes a Publish retry that finds a taken branch after an earlier send. Inspect and repeat Abandon against a stable branch or restore the PR and refresh. |
+| Both absent | Release to publish, revise to replace, or abandon after another read. A new read consumes this permission before contacting GitHub, even across restart. |
 | Ambiguous publication candidates | Also applies on retry with retained proof. Inspect all candidates; Abandon twice with the same set, restore ownership and Refresh by number, or Refresh after renewed positive absence. |
 | Recorded PR lost ownership, including interrupted Ready or Merge | Refresh after restoring ownership or Abandon twice by number. Detachment clears the operation without satisfying dependants. |
 | Pending candidate confirmation | Equal scheduled and explicit reads preserve it even when paused. Repeat Abandon to detach. |
 | Changed observation | Inspect the new evidence. Changed candidates found by Refresh or scheduler need two Abandons; Abandon itself counts as the first read of a changed set. |
 | Stale dialog | Inspect current evidence. Use its token for Queue on a verified merge or Abandon on detachable work. A retired assignment cannot be queued from the old dialog. |
-| Failed or contradictory read | Restore consistent access and refresh for new evidence. Release a queued manual revision to deliver the original instructions. |
+| Failed or contradictory read | Restore consistent access and refresh for new evidence, including any required live branch lookup. Release a queued manual revision to deliver the original instructions. |
 | Identified incomplete open publication | Repair and refresh, release to verified to republish, or close and refresh before Abandon. |
 | Recovered complete open publication | Release to review. |
 | Interrupted Ready or Merge, owned open PR | Refresh, inspect the result and release. Close on GitHub before abandonment. |
@@ -194,13 +198,13 @@ Apply the first matching protection before the ordinary status. `refresh` is rea
 | Unknown authority, missing key or damaged frozen input, no mission | Confirm absence, Release launch, Retry as owner for a replacement attempt. |
 | Unreceived revision | Refund on ineligibility. Apply the current PR state below. |
 | Refunded, rejected or released feedback assignment without receipt | Refresh and Queue or Retry as eligible. Select outstanding events again. Explicit Revise overrides selection. |
-| Withdrawn feedback | Cancel the automatic revision and continue review. |
+| Withdrawn feedback | Cancel the automatic revision and continue review, including after Hold → Queue. |
 | Selected event changed | Inspect feedback, refresh and release. |
 | `running`, mission ID | Inspection or refresh records the mission result. |
 | `merge_queued` without unresolved intent | Refresh after GitHub merges, removes the entry or closes the PR. |
 | Queue entry removed while verified | Refresh clears the reason. Publish the verification or revise. |
 | Queue entry removed while failed | Refresh clears the reason. Retry within budget or revise. |
-| Held closed PR | Reopen on GitHub, refresh, then queue; or abandon after confirmation. |
+| Held closed PR | Reopen on GitHub, refresh, then Queue to resume any pending owner revision, including after a refunded launch; or abandon after confirmation. |
 | Held confirmed merge | Queue to accept the merge and unblock dependants. |
 | Incomplete publication merged with edited description | Inspect the title/body, Queue to accept the same observation, or restore the description, refresh and Queue. |
 | Complete publication merged after ordinary edits | Refresh lands the verified head. A pre-existing owner hold still requires Queue. |
@@ -221,7 +225,7 @@ Apply the first matching protection before the ordinary status. `refresh` is rea
 | `queued` | Hold, or dispatch when dependencies, conflicts, capacity and policy allow. Queue is omitted. |
 | `verified` | Publish, revise or hold. Unknown verified base requires fresh verification. |
 | `review`, draft | Ready, revise or hold. |
-| `review`, open | Merge when the verified head passes CI with no feedback and any required approval. Refresh to update eligibility, revise or hold. Failed revision candidates stay in history and never authorize a merge. |
+| `review`, open | Merge when the verified head passes CI with no feedback and any required approval. A live refusal updates eligibility. Refresh, revise or hold. Failed revision candidates stay in history and never authorize a merge. |
 | `merged` | Terminal; dependants may proceed. Edit metadata only. |
 | Missing checkout | Refresh through GitHub or validate a replacement checkout. Frozen publication targets stay unchanged. |
 
@@ -323,7 +327,8 @@ Publish, ready and merge persist intent (operation, attempt key, repository, tar
 verified SHA, PR number, publication title/body fingerprint and timestamp). Each write records its step and rechecks policy, including after quota
 waits. A policy change can stop the operation with 409 `POLICY_CHANGED`. Refresh and writes are serialized.
 Only a persisted mutation step starts publication protection. A preflight error or restart before the first
-step holds the verified work and clears the active operation. After a recorded send, any unconfirmed outcome
+ever send holds the verified work and clears the active operation. A retry with current proof reconciles
+branch collisions, candidates and unreadable results just like Refresh. After a recorded send, any unconfirmed outcome
 retains intent, invalidates approval and CI, and holds the item.
 Refresh reads the remote branch and marked PR for publication, the draft flag for ready, and the queue and
 merge state for merge. Unconfirmed results require owner inspection and release after reconciliation. Failed
@@ -336,6 +341,8 @@ The public `intent` shows only an active operation. **H:** Consume `intent.confi
 before the next read, including the final Abandon or Queue accepting a merge. Compare branch and remote SHA,
 PR identity/state/head/target, incomplete payload digest or sorted candidates, ignoring timestamps, CI and prose.
 A missing branch is distinct from an unread branch. Automatic reads preserve pending confirmation on equality.
+Once confirmation includes a live branch lookup, that requirement stays bound to the work independently
+of the consumable confirmation. A failed lookup withdraws the token and the next read must check the branch again.
 Acceptance requires current ownership (number, repository, head repository, branch and marker), verified target
 and exact PR head. After completion, title and body edits are routine; squash and rebase merge SHAs are irrelevant.
 If the marker was removed, restore it and refresh or confirm detachment after inspection. A matching restored

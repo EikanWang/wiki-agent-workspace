@@ -28,6 +28,8 @@ import re
 import shutil
 import signal
 import hashlib
+import logging
+from datetime import datetime
 import uuid
 from pathlib import Path
 from typing import Any, Callable
@@ -72,7 +74,7 @@ query EngineeringReviews($owner: String!, $name: String!, $number: Int!, $n: Int
     pullRequest(number: $number) {
       conn: latestOpinionatedReviews(first: $n, after: $after) {
         pageInfo { hasNextPage endCursor }
-        nodes { id author { login } state body submittedAt commit { oid } }
+        nodes { id author { login } state body commit { oid } }
       }
     }
   }
@@ -180,7 +182,12 @@ async def _process(*args: str, timeout: float, **kwargs: Any) -> tuple[int, str,
                                                 stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
                                                 stderr=asyncio.subprocess.PIPE)
 
-    async def cleanup():
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), timeout)
+    except (asyncio.CancelledError, TimeoutError) as original:
+        # Start termination in this frame. asyncio.run can cancel a new cleanup task
+        # before its first instruction, even when the caller is awaiting shield().
+        cancelled = None
         try:
             os.killpg(proc.pid, signal.SIGTERM)
         except ProcessLookupError:
@@ -193,31 +200,38 @@ async def _process(*args: str, timeout: float, **kwargs: Any) -> tuple[int, str,
                 await asyncio.Future()  # give remaining group members the rest of the grace period
         except ProcessLookupError:
             pass
-        except (TimeoutError, asyncio.CancelledError) as exc:
+        except (TimeoutError, asyncio.CancelledError, OSError) as exc:
+            if isinstance(exc, asyncio.CancelledError):
+                cancelled = exc
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
             # A child in another session can hold both writers indefinitely. Close our
             # readers so the subprocess transport can finish reaping the leader.
-            proc._transport.close()
-            async with asyncio.timeout(2):
-                await proc.wait()
-            if isinstance(exc, asyncio.CancelledError):
-                raise
-
-    try:
-        out, err = await asyncio.wait_for(proc.communicate(), timeout)
-    except (asyncio.CancelledError, TimeoutError):
-        task = asyncio.create_task(cleanup())
-        cancelled = None
-        while not task.done():
             try:
-                await asyncio.shield(task)
-            except asyncio.CancelledError as exc:
-                cancelled = exc
-        task.result()
-        if cancelled:
+                proc._transport.close()
+            except Exception:
+                logging.exception('Cannot close Engineering subprocess transport')
+                for name in ('stdout', 'stderr'):
+                    try:
+                        getattr(proc, name)._transport.close()
+                    except Exception:
+                        logging.exception('Cannot close Engineering subprocess %s', name)
+            # A second cancellation (including loop shutdown) can also cancel the
+            # waiter. Rejoin the same process within a single absolute deadline.
+            deadline = asyncio.get_running_loop().time() + 2
+            while True:
+                try:
+                    async with asyncio.timeout_at(deadline):
+                        await proc.wait()
+                    break
+                except asyncio.CancelledError as again:
+                    cancelled = again
+                except TimeoutError:
+                    logging.error('Engineering subprocess %s did not exit after SIGKILL', proc.pid)
+                    break
+        if cancelled and not isinstance(original, asyncio.CancelledError):
             raise cancelled
         raise
     return proc.returncode or 0, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
@@ -271,8 +285,47 @@ async def _gh(args: list[str], *, repo: dict | None = None, step: str = "",
     return body
 
 
+def _bad(field: str):
+    return EngineeringGitHubError('ENG_GH_ANSWER', f'GitHub returned an incomplete or invalid {field}', status=502)
+
+
+def _field(row, key, kind=str, *, nullable=False):
+    if not isinstance(row, dict) or key not in row:
+        raise _bad(key)
+    value = row[key]
+    if nullable and value is None:
+        return None
+    if type(value) is not kind or (kind is str and not value and key != 'body'):
+        raise _bad(key)
+    return value
+
+
+def _oid(row, key='oid'):
+    value = _field(row, key)
+    if not re.fullmatch('[0-9a-fA-F]{40}', value):
+        raise _bad(key)
+    return value
+
+
+def _timestamp(row, key):
+    try:
+        value = datetime.fromisoformat(_field(row, key))
+    except ValueError as exc:
+        raise _bad(key) from exc
+    if value.tzinfo is None:
+        raise _bad(key)
+    return value
+
+
+def _decode(raw):
+    try:
+        return json.loads(raw)
+    except ValueError as exc:
+        raise _bad('JSON response') from exc
+
+
 async def _api(path: str) -> Any:
-    return json.loads(await _gh(["api", path]) or "null")
+    return _decode(await _gh(['api', path]))
 
 
 async def _graphql(query: str, **variables: Any) -> dict[str, Any]:
@@ -280,16 +333,17 @@ async def _graphql(query: str, **variables: Any) -> dict[str, Any]:
     for k, v in variables.items():
         if v is not None:
             args += ["-F" if isinstance(v, int) else "-f", f"{k}={v}"]
-    data = json.loads(await _gh(args) or "{}")
-    if data.get("errors"):  # (partial answers are not good enough to decide on)
-        raise EngineeringGitHubError("ENG_GH_ANSWER", "; ".join(str(e.get("message")) for e in data["errors"])[:300], status=502)
-    return data.get("data") or {}
+    data = _decode(await _gh(args))
+    if not isinstance(data, dict) or ('errors' in data and data['errors'] != []):
+        raise _bad('GraphQL response')
+    return _field(data, 'data', dict)
 
 
 async def _connection(query: str, pick: Callable[[dict[str, Any]], dict[str, Any] | None], **variables: Any) -> list[dict[str, Any]]:
     """Every node of a GraphQL connection, page by page; a missing connection or cursor fails."""
     out: list[dict[str, Any]] = []
     after = None
+    cursors = set()
     for _ in range(MAX_PAGES):
         try:
             conn = pick(await _graphql(query, **variables, n=GQL_PAGE, after=after))
@@ -301,11 +355,14 @@ async def _connection(query: str, pick: Callable[[dict[str, Any]], dict[str, Any
         except (KeyError, TypeError, AttributeError, ValueError) as exc:
             raise EngineeringGitHubError('ENG_GH_ANSWER', 'GitHub returned an incomplete page', status=502) from exc
         out.extend(nodes)
+        cursor = _field(info, 'endCursor', nullable=True)
+        if cursor is not None and (not isinstance(cursor, str) or not cursor or cursor in cursors):
+            raise _bad('page cursor')
         if not info['hasNextPage']:
             return out
-        cursor = info.get('endCursor')
-        if not isinstance(cursor, str) or not cursor or cursor == after:
-            raise EngineeringGitHubError("ENG_GH_ANSWER", "GitHub returned a page without a cursor", status=502)
+        if cursor is None:
+            raise _bad('page cursor')
+        cursors.add(cursor)
         after = cursor
     raise EngineeringGitHubError("ENG_GH_TOO_MANY", "a pull request connection has too many entries", status=502)
 
@@ -358,7 +415,9 @@ async def _remote_head(r: dict[str, Any], remote: str, branch: str) -> str | Non
     for line in out.splitlines():
         sha, _, ref = line.partition("\t")
         if ref.strip() == f"refs/heads/{branch}":
-            return sha.strip()
+            return _oid({'oid': sha.strip()})
+    if out.strip():
+        raise _bad('remote branch')
     return None
 
 
@@ -381,8 +440,10 @@ async def _verify_commit(r: dict[str, Any], it: dict[str, Any]) -> None:
 # ---------------------------------------------------------------------- issues
 
 def _format_comment(c: dict[str, Any]) -> str:
-    who = ((c.get("user") or {}).get("login")) or "ghost"
-    return f"**Comment by @{who}** ({c.get('created_at') or ''}):\n\n{(c.get('body') or '').strip()}"
+    user = _field(c, 'user', dict, nullable=True)
+    who = 'ghost' if user is None else _field(user, 'login')
+    _timestamp(c, 'created_at')
+    return f"**Comment by @{who}** ({c['created_at']}):\n\n{_field(c, 'body').strip()}"
 
 
 async def _pages(path: str) -> list[dict[str, Any]]:
@@ -399,7 +460,7 @@ async def _pages(path: str) -> list[dict[str, Any]]:
 
 
 def _labels(i: dict[str, Any]) -> list[str]:
-    return [lb["name"] if isinstance(lb, dict) else str(lb) for lb in i.get("labels") or []]
+    return [lb if isinstance(lb, str) and lb else _field(lb, 'name') for lb in _field(i, 'labels', list)]
 
 
 async def sync_issues(repo: dict[str, Any]) -> list[dict[str, Any]]:
@@ -407,17 +468,17 @@ async def sync_issues(repo: dict[str, Any]) -> list[dict[str, Any]]:
     r = _repo(repo)
     seen: dict[int, dict[str, Any]] = {}
     for i in await _pages(f"repos/{r['slug']}/issues?state=open&sort=created&direction=asc"):
-        if i.get("pull_request") is not None or not isinstance(i.get("number"), int):
+        if 'pull_request' in i:
             continue
-        seen.setdefault(i["number"], i)  # (an issue moving between pages during the read comes twice)
+        seen.setdefault(_field(i, 'number', int), i)  # an issue may move between pages
     out = []
     for n, i in seen.items():
-        body = (i.get("body") or "").strip()
-        if i.get("comments"):
+        body = _field(i, 'body', nullable=True)
+        body = '' if body is None else body.strip()
+        if _field(i, 'comments', int):
             comments = await _pages(f"repos/{r['slug']}/issues/{n}/comments")
             body = "\n\n---\n\n".join([body, *(_format_comment(c) for c in comments)]).strip()
-        out.append({"number": n, "title": i.get("title") or "", "body": body, "labels": _labels(i),
-                    "url": i.get("html_url") or f"https://{r['host']}/{r['slug']}/issues/{n}"})
+        out.append({'number': n, 'title': _field(i, 'title'), 'body': body, 'labels': _labels(i), 'url': _field(i, 'html_url')})
     return out
 
 
@@ -432,8 +493,8 @@ def _filters(repo: dict[str, Any]) -> dict[str, set[str]]:
 async def issue_closed(repo: dict, number: int) -> bool:
     r = _repo(repo)
     issue = await _api(f"repos/{r['slug']}/issues/{number}")
-    return (issue.get("number") == number and issue.get("state") == "closed" and not issue.get("pull_request")
-            and str(issue.get("repository_url")).lower().endswith(f"/repos/{r['slug'].lower()}"))
+    return (_field(issue, 'number', int) == number and _field(issue, 'state') == 'closed' and 'pull_request' not in issue
+            and _field(issue, 'repository_url').lower().endswith(f"/repos/{r['slug'].lower()}"))
 
 
 async def fetch_base(repo: dict) -> str:
@@ -452,13 +513,16 @@ async def fetch_base(repo: dict) -> str:
         return sha.strip()
     finally:
         if repo.get('base_ref') != ref:
-            await release_base({**r, 'base_ref': ref})
+            await release_base({**r, 'base_ref': ref, '_claim': store})
 
 
 async def release_base(repo: dict) -> None:
     ref = repo.get('base_ref', '')
-    if (re.fullmatch(r'refs/waw-engineering/bases/[0-9a-f]{32}/[0-9a-f]{32}', ref)
-            and not (await _git(repo['path'], 'show-ref', '--verify', '--quiet', ref, check=False))[0]):
+    match = re.fullmatch(r'refs/waw-engineering/bases/([0-9a-f]{32})/[0-9a-f]{32}', ref)
+    if not match or match[1] != repo.get('_claim'):
+        logging.warning('Skipping Engineering base pin outside the current store: %s', ref)
+        return
+    if not (await _git(repo['path'], 'show-ref', '--verify', '--quiet', ref, check=False))[0]:
         await _git(repo['path'], 'update-ref', '--no-deref', '-d', ref)
 
 
@@ -472,7 +536,7 @@ async def prune_bases(path: str, store: str, live: set[str]) -> None:
     errors = []
     for ref in set(refs.splitlines()) - live:
         try:
-            await release_base(dict(path=path, base_ref=ref))
+            await release_base(dict(path=path, base_ref=ref, _claim=store))
         except ApiError as exc:
             errors.append(exc.message)
     if errors:
@@ -505,13 +569,13 @@ async def eligible(repo: dict[str, Any], item: dict[str, Any]) -> bool:
             return False
         raise
 
-    if not isinstance(i, dict) or i.get("number") != n:
+    if _field(i, 'number', int) != n:
         return False
-    if not str(i.get("repository_url") or "").lower().endswith(f"/repos/{r['slug'].lower()}"):
+    if not _field(i, 'repository_url').lower().endswith(f"/repos/{r['slug'].lower()}"):
         return False  # (a transferred issue answers through a redirect from its new repository)
-    if item.get("url") and str(item["url"]).rstrip("/").lower() != str(i.get("html_url") or "").rstrip("/").lower():
+    if item.get("url") and str(item["url"]).rstrip("/").lower() != _field(i, 'html_url').rstrip('/').lower():
         return False
-    if i.get("state") != "open" or i.get("pull_request") is not None or i.get("locked"):
+    if _field(i, 'state') != 'open' or 'pull_request' in i or _field(i, 'locked', bool):
         return False
     labels = {x.lower() for x in _labels(i)}
     wanted = {x.lower() for x in repo.get("labels", [])}
@@ -523,17 +587,24 @@ async def eligible(repo: dict[str, Any], item: dict[str, Any]) -> bool:
 # ---------------------------------------------------------------------- PR lookup
 
 def _rest_pr(p: dict[str, Any], slug: str) -> dict[str, Any]:
-    head, base = p.get("head") or {}, p.get("base") or {}
-    return {"number": int(p["number"]), "url": p.get("html_url") or "",
-            "state": "MERGED" if p.get("merged_at") or p.get("merged") else str(p.get("state") or "").upper(),
-            "isDraft": bool(p.get("draft")), "title": p.get("title") or "", "body": p.get("body") or "",
-            "headRefName": head.get("ref") or "", "baseRefName": base.get("ref") or "", "headRefOid": head.get("sha") or "",
-            "isCrossRepository": str(((head.get("repo") or {}).get("full_name")) or "").lower() != slug.lower()}
+    head, base = _field(p, 'head', dict), _field(p, 'base', dict)
+    repo = _field(head, 'repo', dict, nullable=True)
+    body = _field(p, 'body', nullable=True)
+    state = _field(p, 'state').upper()
+    if state not in ('OPEN', 'CLOSED'):
+        raise _bad('pull request state')
+    if _field(p, 'merged_at', nullable=True) is not None:
+        _timestamp(p, 'merged_at')
+        state = 'MERGED'
+    return {'number': _field(p, 'number', int), 'url': _field(p, 'html_url'), 'state': state,
+            'isDraft': _field(p, 'draft', bool), 'title': _field(p, 'title'), 'body': '' if body is None else body,
+            'headRefName': _field(head, 'ref'), 'baseRefName': _field(base, 'ref'), 'headRefOid': _oid(head, 'sha'),
+            'isCrossRepository': repo is None or _field(repo, 'full_name').lower() != slug.lower()}
 
 
 def _ours(pr: dict[str, Any], it: dict[str, Any]) -> bool:
-    return (not it.get('pr_number') or pr['number'] == it['pr_number']) and marker(it['id']) in (pr.get('body') or '') and (
-        not pr.get('isCrossRepository') and pr.get('headRefName') == it['branch'])
+    return (not it.get('pr_number') or pr['number'] == it['pr_number']) and marker(it['id']) in pr['body'] and (
+        not pr['isCrossRepository'] and pr['headRefName'] == it['branch'])
 
 
 def _verified_pr(r: dict, it: dict, pr: dict) -> bool:
@@ -547,10 +618,10 @@ def _pulls_path(r: dict[str, Any], branch: str) -> str:
 
 
 def _target(r: dict, pr: dict) -> None:
-    if pr.get("baseRefName") != r["base"]:
-        raise EngineeringGitHubError("ENG_GH_BASE", f"PR #{pr['number']} targets {pr.get('baseRefName')!r}; "
+    if pr['baseRefName'] != r['base']:
+        raise EngineeringGitHubError("ENG_GH_BASE", f"PR #{pr['number']} targets {pr['baseRefName']!r}; "
                                      f"verified for {r['base']}. Restore its base and refresh.",
-                                     {"pr_base": pr.get("baseRefName") or ""})
+                                     {'pr_base': pr['baseRefName']})
 
 
 async def _rest_view(r: dict[str, Any], number: int) -> dict[str, Any]:
@@ -666,8 +737,10 @@ async def _create(r: dict[str, Any], it: dict[str, Any], body: str) -> dict[str,
 
 
 async def _writable(r: dict, it: dict, number: int, *, exact: bool = False) -> dict:
+    if record := r.get('_status_read'):
+        record(None)
     owner, name = r["slug"].split("/")
-    pr = (await _graphql(PR_QUERY, owner=owner, name=name, number=number))["repository"]["pullRequest"]
+    pr = _pr_node(await _graphql(PR_QUERY, owner=owner, name=name, number=number), number)
     if r.get('_observe') and _ours(pr, it):
         r['_observe'](pr)
     _identify([pr], it)
@@ -690,6 +763,8 @@ def fingerprint(repo: dict, item: dict) -> str:
 
 
 async def _publication_pr(r, it):
+    if record := r.get('_status_read'):
+        record(None)
     pr = await _find(r, it)
     if pr and r.get('_observe'):
         r['_observe'](pr)
@@ -701,8 +776,8 @@ async def _branch_head(r: dict, it: dict) -> str | None:
     data = await _graphql('''query EngineeringBranch($owner:String!, $name:String!, $ref:String!) {
         repository(owner:$owner,name:$name) { ref(qualifiedName:$ref) { target { oid } } } }''',
         owner=owner, name=name, ref='refs/heads/' + it['branch'])
-    ref = data['repository']['ref']
-    return ref['target']['oid'] if ref else None
+    ref = _field(_field(data, 'repository', dict), 'ref', dict, nullable=True)
+    return None if ref is None else _oid(_field(ref, 'target', dict))
 
 
 async def publication(repo: dict, item: dict) -> dict:
@@ -713,14 +788,14 @@ async def publication(repo: dict, item: dict) -> dict:
     if not first:
         return {'remote_head': head, 'absent': True}
     status, pr = await _status(r, it, first)
-    if pr['state'] == 'OPEN' and (not head or head != pr['headRefOid']):
+    if pr['state'] == 'OPEN' and head != pr['headRefOid']:
         raise EngineeringGitHubError('ENG_GH_CHANGED', f"PR #{pr['number']} {pr['url']} head {pr['headRefOid']} disagrees with branch {head or 'missing'}; inspect GitHub and refresh")
     if _queued(pr):
         status['merge_queued'] = True
     expected = it['fingerprint'] if 'fingerprint' in it else fingerprint(r, it)
     payload = _fingerprint(pr['title'], pr['body'])
     verified = (status['verified']
-                and (head == it['commit'] or (not head and status['pr_state'] in ('merged', 'closed'))))
+                and (head == it['commit'] or (head is None and status['pr_state'] in ('merged', 'closed'))))
     complete = (verified and payload == expected
                 and (pr['isDraft'] or pr['state'] != 'OPEN' or _queued(pr) or it['published_sha'] == it['commit']))
     if not complete:
@@ -779,16 +854,23 @@ async def publish(repo: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------------- status
 
 def _check_state(c: dict[str, Any]) -> str:
-    kind = c.get("__typename")
+    kind = _field(c, '__typename')
     if kind == "StatusContext":
-        return _STATUS_STATES.get(str(c.get("state") or "").upper(), "unknown")
+        _field(c, 'id')
+        _field(c, 'context')
+        _field(c, 'targetUrl', nullable=True)
+        return _STATUS_STATES.get(_field(c, 'state').upper(), 'unknown')
     if kind == "CheckRun":
-        status = str(c.get("status") or "").upper()
+        _field(c, 'id')
+        _field(c, 'name')
+        _field(c, 'detailsUrl', nullable=True)
+        status = _field(c, 'status').upper()
+        conclusion = _field(c, 'conclusion', nullable=True)
         if status in _RUN_WAITING:
             return "pending"
-        if status != "COMPLETED":
+        if status != 'COMPLETED' or conclusion is None:
             return "unknown"
-        conclusion = str(c.get("conclusion") or "").upper()
+        conclusion = conclusion.upper()
         return "failed" if conclusion in _RUN_FAILED else "passed" if conclusion in _RUN_PASSED else "unknown"
     return "unknown"
 
@@ -801,102 +883,152 @@ def _ci(contexts: list[dict[str, Any]], rollup: str | None) -> str:
     for s in ("failed", "pending", "unknown"):
         if s in states:
             return s
-    if str(rollup or "").upper() != "SUCCESS":
+    if rollup is None:
+        return 'unknown'
+    if rollup.upper() != 'SUCCESS':
         return {"FAILURE": "failed", "ERROR": "failed", "PENDING": "pending", "EXPECTED": "pending"}.get(
-            str(rollup or "").upper(), "unknown")
+            rollup.upper(), 'unknown')
     return "passed"
+
+
+def _author(node, fallback='reviewer', *, typed=False):
+    author = _field(node, 'author', dict, nullable=True)
+    if author is None:
+        return fallback
+    if typed:
+        _field(author, '__typename')
+    return _field(author, 'login')
 
 
 def _feedback(d: dict, it: dict) -> list[dict]:
     pr = d["pr"]
     out = []
 
-    def add(node: dict, text: str, head: str = "", **extra) -> None:
-        identity = node.get("id") or hashlib.sha256(json.dumps(node, sort_keys=True).encode()).hexdigest()
-        out.append({"id": identity, "head": head or pr["headRefOid"], "text": text, **extra})
+    def add(node: dict, text: str, head: str | None = None, **extra) -> None:
+        out.append({'id': _field(node, 'id'), 'head': pr['headRefOid'] if head is None else head, 'text': text, **extra})
     for rv in d["reviews"]:
-        if rv.get("state") == "CHANGES_REQUESTED":
-            who = (rv.get("author") or {}).get("login") or "reviewer"
-            add(rv, f"Changes requested by @{who}:\n{(rv.get('body') or '(no summary)').strip()}", (rv.get("commit") or {}).get("oid"))
+        if rv['state'] == 'CHANGES_REQUESTED':
+            summary = rv['body'].strip() or '(no summary)'
+            add(rv, f"Changes requested by @{_author(rv)}:\n{summary}", rv['commit']['oid'] if rv['commit'] is not None else None)
     for t in d["threads"]:
-        if t.get("isResolved") or t.get("isOutdated"):
+        _field(t, 'id')
+        path, line = _field(t, 'path'), _field(t, 'line', int, nullable=True)
+        resolved, outdated = _field(t, 'isResolved', bool), _field(t, 'isOutdated', bool)
+        cs = _field(t, 'comments', dict)
+        nodes, total = _field(cs, 'nodes', list), _field(cs, 'totalCount', int)
+        if len(nodes) != min(total, 50):
+            raise _bad('thread comment window')
+        for reply in nodes:
+            _field(reply, 'id')
+            if _field(reply, 'originalCommit', dict, nullable=True) is not None:
+                _oid(reply['originalCommit'])
+        text = '\n'.join(f"@{_author(c)}: {_field(c, 'body').strip()}" for c in nodes)
+        if resolved or outdated:
             continue
-        cs = t.get("comments") or {}
-        nodes = cs.get("nodes") or []
-        text = "\n".join(f"@{(c.get('author') or {}).get('login') or 'reviewer'}: {(c.get('body') or '').strip()}" for c in nodes)
-        more = (cs.get("totalCount") or 0) - len(nodes)
+        more = total - len(nodes)
         last = nodes[-1] if nodes else t
-        add(last, f"Unresolved review thread on {t.get('path') or '?'}:{t.get('line') or '?'}:\n{text}"
-                   + (f"\n(+{more} more replies on GitHub)" if more > 0 else ""), (last.get("originalCommit") or {}).get("oid"),
-            content=[(c.get('id'), c.get('body')) for c in nodes])
-    commits = ((pr.get("commits") or {}).get("nodes")) or []
-    since = str((((commits[-1] if commits else {}) or {}).get("commit") or {}).get("committedDate") or "")
+        original = last['originalCommit'] if nodes else None
+        add(last, f"Unresolved review thread on {path}:{line if line is not None else '?'}:\n{text}"
+                   + (f"\n(+{more} more replies on GitHub)" if more > 0 else ""), original['oid'] if original is not None else None,
+            content=[(c['id'], c['body']) for c in nodes])
+    since = _timestamp(pr['commits']['nodes'][0]['commit'], 'committedDate')
     for c in d["comments"]:
-        login = (c.get("author") or {}).get("login") or ""
-        body = (c.get("body") or "").strip()
-        if not body or (c.get('author') or {}).get('__typename') == 'Bot' or marker(it["id"]) in body:
+        _field(c, 'id')
+        login = _author(c, 'ghost', typed=True)
+        body = _field(c, 'body').strip()
+        created = _timestamp(c, 'createdAt')
+        if not body or (c['author'] is not None and c['author']['__typename'] == 'Bot') or marker(it['id']) in body:
             continue
-        if str(c.get("createdAt") or "") > since:
+        if created > since:
             add(c, f"Comment by @{login}:\n{body}")
     for c in d["checks"]:
         if _check_state(c) == "failed":
-            name = c.get("name") or c.get("context") or "check"
-            link = c.get("detailsUrl") or c.get("targetUrl") or ""
-            bad = str(c.get("conclusion") or c.get("state") or "").lower()
+            run = c['__typename'] == 'CheckRun'
+            name = c['name' if run else 'context']
+            link = c['detailsUrl' if run else 'targetUrl']
+            bad = c['conclusion' if run else 'state'].lower()
             add(c, f"Check {name} {bad}{f': {link}' if link else ''}", priority=True)
-    if pr.get("mergeable") == "CONFLICTING":
-        add({"id": "base:" + str(pr.get("baseRefOid"))}, "The branch conflicts with the base: merge the pinned base and verify again.", priority=True)
-    elif pr.get("mergeStateStatus") == "BEHIND":
-        add({"id": "base:" + str(pr.get("baseRefOid"))}, "The branch is behind the base: merge the pinned base and verify again.", priority=True)
+    if pr['mergeable'] == 'CONFLICTING':
+        add({'id': 'base:' + pr['baseRefOid']}, 'The branch conflicts with the base: merge the pinned base and verify again.', priority=True)
+    elif pr['mergeStateStatus'] == 'BEHIND':
+        add({'id': 'base:' + pr['baseRefOid']}, 'The branch is behind the base: merge the pinned base and verify again.', priority=True)
     return out
 
 
 def _approved(d: dict[str, Any]) -> bool:
     """An approval of the current head by someone, and no change request standing (GitHub's aggregate decision
     alone may be stale: it can count an approval of an earlier commit)."""
-    head = d["pr"].get("headRefOid") or ""
+    head = d['pr']['headRefOid']
     reviews = d["reviews"]
-    if d["pr"].get("reviewDecision") in ("CHANGES_REQUESTED", "REVIEW_REQUIRED"):
+    if d['pr']['reviewDecision'] in ('CHANGES_REQUESTED', 'REVIEW_REQUIRED'):
         return False
-    if any(rv.get("state") == "CHANGES_REQUESTED" for rv in reviews):
+    if any(rv['state'] == 'CHANGES_REQUESTED' for rv in reviews):
         return False
-    return bool(head) and any(rv.get("state") == "APPROVED" and ((rv.get("commit") or {}).get("oid")) == head for rv in reviews)
+    return any(rv['state'] == 'APPROVED' and rv['commit'] is not None and rv['commit']['oid'] == head for rv in reviews)
+
+
+def _pr_node(data, number):
+    pr = _field(_field(data, 'repository', dict), 'pullRequest', dict, nullable=True)
+    if pr is None:
+        raise EngineeringGitHubError('ENG_GH_NO_PR', f'PR #{number} is unavailable', status=404)
+    if _field(pr, 'number', int) != number:
+        raise _bad('PR number')
+    for key in ('url', 'title', 'body', 'headRefName', 'baseRefName', 'mergeable', 'mergeStateStatus'):
+        _field(pr, key)
+    if _field(pr, 'state') not in ('OPEN', 'CLOSED', 'MERGED'):
+        raise _bad('PR state')
+    for key in ('isDraft', 'isCrossRepository'):
+        _field(pr, key, bool)
+    _field(pr, 'reviewDecision', nullable=True)
+    for key in ('autoMergeRequest', 'mergeQueueEntry'):
+        _field(pr, key, dict, nullable=True)
+    _oid(pr, 'baseRefOid')
+    nodes = _field(_field(pr, 'commits', dict), 'nodes', list)
+    if len(nodes) != 1:
+        raise _bad('head commit')
+    commit = _field(nodes[0], 'commit', dict)
+    if _oid(commit) != _oid(pr, 'headRefOid'):
+        raise _bad('head commit oid')
+    _timestamp(commit, 'committedDate')
+    return pr
 
 
 async def _detail(r: dict[str, Any], number: int) -> dict[str, Any]:
     owner, name = r["slug"].split("/")
     v = {"owner": owner, "name": name, "number": int(number)}
-    pr = ((await _graphql(PR_QUERY, **v)).get("repository") or {}).get("pullRequest")
-    if not pr:
-        raise EngineeringGitHubError("ENG_GH_NO_PR", f"PR #{number} is not on {r['slug']}", status=404)
+    pr = _pr_node(await _graphql(PR_QUERY, **v), number)
 
     def conn(d: dict[str, Any]) -> dict[str, Any] | None:
-        c = (((d.get("repository") or {}).get("pullRequest")) or {}).get("conn")
-        if c is None:
-            raise EngineeringGitHubError("ENG_GH_ANSWER", f"GitHub answered PR #{number} without the requested list", status=502)
-        return c
+        return d['repository']['pullRequest']['conn']
 
     out: dict[str, Any] = {"pr": pr, "reviews": await _connection(REVIEWS_QUERY, conn, **v), "threads": [], "comments": [],
                            "checks": [], "rollup": None}
-    if pr.get("state") == "OPEN":
+    for review in out['reviews']:
+        for key in ('id', 'state', 'body'):
+            _field(review, key)
+        _author(review)
+        if _field(review, 'commit', dict, nullable=True) is not None:
+            _oid(review['commit'])
+    if pr['state'] == 'OPEN':
         out["threads"] = await _connection(THREADS_QUERY, conn, **v)
         out["comments"] = await _connection(COMMENTS_QUERY, conn, **v)
-    if pr.get("headRefOid"):
-        rollup: dict[str, Any] = {}
 
-        def checks(d: dict[str, Any]) -> dict[str, Any] | None:
-            roll = d['repository']['object'].get('statusCheckRollup')
-            if roll is None:
-                return None
-            rollup['state'] = roll['state']
-            return roll['conn'] if roll['conn'] is not None else {}
+    def checks(d: dict[str, Any]) -> dict[str, Any] | None:
+        obj = _field(_field(d, 'repository', dict), 'object', dict)
+        roll = obj.get('statusCheckRollup')
+        if roll is None:
+            return None
+        out['rollup'] = _field(roll, 'state')
+        return _field(roll, 'conn', dict)
 
-        out["checks"] = await _connection(CHECKS_QUERY, checks, owner=owner, name=name, oid=pr["headRefOid"])
-        out["rollup"] = rollup.get("state")
+    out['checks'] = await _connection(CHECKS_QUERY, checks, owner=owner, name=name, oid=pr['headRefOid'])
     return out
 
 
 async def _status(r: dict[str, Any], it: dict[str, Any], found=None) -> tuple[dict[str, Any], dict[str, Any]]:
+    record = r.get('_status_read')
+    if record:
+        record(None)  # a partial read supersedes earlier complete checks
     found = found or await _require_pr(r, it)
     d = await _detail(r, found["number"])
     pr = d["pr"]
@@ -904,16 +1036,17 @@ async def _status(r: dict[str, Any], it: dict[str, Any], found=None) -> tuple[di
     changed = [k for k in fields if found[k] != pr[k]]
     if changed or not _ours(pr, it):
         raise EngineeringGitHubError('ENG_GH_CHANGED', f"PR #{found['number']} {found['url']} changed during confirmation ({', '.join(changed) or 'ownership'}); inspect GitHub and refresh")
-    state = {"MERGED": "merged", "CLOSED": "closed", "OPEN": None}.get(str(pr.get("state") or ""), "unknown")
-    if state == "unknown":
-        raise EngineeringGitHubError("ENG_GH_ANSWER", f"PR #{pr.get('number')} is in state {pr.get('state')!r}", status=502)
+    state = {'MERGED': 'merged', 'CLOSED': 'closed', 'OPEN': None}[pr['state']]
     if state is None:
-        state = "conflict" if pr.get("mergeable") == "CONFLICTING" else "draft" if pr.get("isDraft") else "open"
-    events = _feedback(d, it) if pr.get("state") == "OPEN" else []
-    return {"pr_base": pr.get("baseRefName") or "", "feedback_events": events, "pr_state": state, "ci": _ci(d["checks"], d["rollup"]),
+        state = 'conflict' if pr['mergeable'] == 'CONFLICTING' else 'draft' if pr['isDraft'] else 'open'
+    events = _feedback(d, it) if pr['state'] == 'OPEN' else []
+    result = {"pr_base": pr['baseRefName'], "feedback_events": events, "pr_state": state, "ci": _ci(d["checks"], d["rollup"]),
             'verified': _verified_pr(r, it, pr), 'pr_number': pr['number'], 'pr_url': found['url'],
             "feedback": "\n\n".join(e["text"] for e in events),
-            "head_sha": pr.get("headRefOid") or "", "approved": _approved(d)}, pr
+            'head_sha': pr['headRefOid'], 'approved': _approved(d)}
+    if record:
+        record(result)
+    return result, pr
 
 
 async def check_pr(repo: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
@@ -945,7 +1078,7 @@ async def ready(repo: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
     if st["pr_state"] in ("merged", "closed"):
         raise EngineeringGitHubError(f"ENG_GH_{st['pr_state'].upper()}", f"PR #{pr['number']} is {st['pr_state']}")
     _same_head(st["head_sha"], it, pr["number"])
-    if pr.get("isDraft"):
+    if pr['isDraft']:
         it['pr_number'] = pr['number']
         await _writable(r, it, pr["number"], exact=True)
         await _set_draft(r, int(pr["number"]), False, it)
@@ -964,13 +1097,13 @@ async def _merge_method(r: dict[str, Any]) -> str:
         return want
     v = await _api(f"repos/{r['slug']}")
     for key, m in (("allow_squash_merge", "squash"), ("allow_merge_commit", "merge"), ("allow_rebase_merge", "rebase")):
-        if (v or {}).get(key):
+        if _field(v, key, bool):
             return m
     raise EngineeringGitHubError("ENG_GH_MERGE", f"{r['slug']} allows no merge method")
 
 
 def _queued(pr: dict[str, Any]) -> bool:
-    return bool(pr.get("autoMergeRequest") or pr.get("mergeQueueEntry"))
+    return pr['autoMergeRequest'] is not None or pr['mergeQueueEntry'] is not None
 
 
 async def _merge_checks(r: dict, it: dict, *, final=False) -> dict:
@@ -991,7 +1124,7 @@ async def _merge_checks(r: dict, it: dict, *, final=False) -> dict:
         raise EngineeringGitHubError("ENG_GH_MERGE_QUEUED", f"PR #{n} is queued to merge; not merged yet", status=202)
     if st["ci"] != "passed":
         raise EngineeringGitHubError("ENG_GH_CI", f"CI of PR #{n} is {st['ci']}, not passed", {"feedback": st["feedback"]})
-    if pr.get("reviewDecision") == "CHANGES_REQUESTED" or st["feedback"]:
+    if pr['reviewDecision'] == 'CHANGES_REQUESTED' or st['feedback']:
         raise EngineeringGitHubError("ENG_GH_FEEDBACK", f"PR #{n} has open feedback", {"feedback": st["feedback"]})
     if r.get("mode") == "automatic" and not st["approved"]:
         raise EngineeringGitHubError("ENG_GH_APPROVAL", f"PR #{n} has no approval of the verified commit {it['commit'][:12]}")
@@ -1013,7 +1146,7 @@ async def merge(repo: dict[str, Any], item: dict[str, Any]) -> dict:
 
     if pr['state'] == 'MERGED':
         return confirmation(pr)
-    if pr.get('isDraft'):
+    if pr['isDraft']:
         await _set_draft(r, n, False, it)
     method = await _merge_method(r)
 
