@@ -337,7 +337,7 @@ async def test_a_stale_agent_and_the_callers_of_a_changed_interface(api, setting
     assert dis["proposalStatus"] == "discarded"
 
 
-async def test_a_failed_an_unparsable_and_an_interrupted_answer(api, settings):
+async def test_a_failed_an_unparsable_and_an_interrupted_answer(api, settings, monkeypatch):
     h, p, root = await _blank(api, settings)
     start = await _working_copy(h, root)
     t = await _thread(h, root)
@@ -362,7 +362,7 @@ async def test_a_failed_an_unparsable_and_an_interrupted_answer(api, settings):
                                                                    "model_choice": LIVE}, status=(202,))
     busy = await api.post(f"{h.base}/discussions/threads/{t3}/messages", json={"text": "again", "workflow": start})
     assert busy.status_code == 409 and busy.json()["error"]["code"] == "discussion_busy"
-    discussion.RUNNING.discard(r["answer"])
+    monkeypatch.setattr(discussion, "PROCESS", "a-restarted-server")  # (the answer is another process's now)
     m = next(x for x in (await h.ok("get", f"/discussions/threads/{t3}"))["messages"] if x["message"] == r["answer"])
     assert m["status"] == "failed" and "interrupted" in m["error"]
 

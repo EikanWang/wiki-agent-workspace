@@ -620,3 +620,229 @@ async def test_a_text_only_message_keeps_the_receipt_of_earlier_versions(api, se
     again = await h.ok("post", f"/discussions/threads/{t}/messages", {**body, "requestId": "legacy-2"}, status=(202,))
     assert again == {**r, "replayed": True}
     assert len((await h.ok("get", f"/discussions/threads/{t}"))["messages"]) == 2
+
+
+def _read_after_write(api, monkeypatch, fn_name: str) -> list[list[dict]]:
+    """The thread as a concurrent reader sees it the moment the store write `fn_name` commits, before the route
+    goes on (what a GET between the two would get)."""
+    host = _host(api)
+    real = host.session.write
+    seen: list[list[dict]] = []
+
+    def write(fn, *a, **k):
+        out = real(fn, *a, **k)
+        if getattr(fn, "__name__", "") == fn_name and isinstance(out, dict) and "thread" in out:
+            actor = host.session.read(service.principal_for_token, None)
+            seen.append(host.session.read(discussion.thread_view, actor, out["thread"])["messages"])
+        return out
+    monkeypatch.setattr(host.session, "write", write)
+    return seen
+
+
+async def test_a_new_or_retried_answer_is_never_read_as_interrupted_before_the_route_returns(api, settings, monkeypatch):
+    h, p, root = await _blank(api, settings)
+    start = await _working_copy(h, root)
+    t = await _thread(h, root)
+    seen = _read_after_write(api, monkeypatch, "add_turn")
+    (_state() / "opencode_replies.json").write_text(json.dumps([{"fail": "the provider is down"},
+                                                                "```json\n" + json.dumps(REPLY) + "\n```"]))
+    r = await h.ok("post", f"/discussions/threads/{t}/messages",
+                   {"text": "Look", "workflow": start, "model_choice": LIVE, "items": [image("a.png", PNG, "image/png")]},
+                   status=(202,))
+    assert len(seen) == 1 and seen[0][1]["message"] == r["answer"]
+    assert seen[0][1]["status"] == "pending" and seen[0][1]["error"] is None, seen[0][1]
+    _, a = await _wait(h, t, 2)
+    assert a["status"] == "failed" and "the provider is down" in a["error"]
+    seen = _read_after_write(api, monkeypatch, "retry_turn")
+    await h.ok("post", f"/discussions/messages/{r['answer']}/retry", {}, status=(202,))
+    assert len(seen) == 1 and seen[0][1]["status"] == "pending" and seen[0][1]["error"] is None, seen[0][1]
+    _, a = await _wait(h, t, 2)
+    assert a["status"] == "done", a
+
+
+def _answer_row(api, msg_id: str) -> dict:
+    return _host(api).session.read(lambda db: dict(db.execute("SELECT * FROM copilot_message WHERE msg_id=?",
+                                                              (msg_id,)).fetchone()))
+
+
+async def test_a_snapshot_taken_before_the_answer_ends_still_reads_it_as_pending(api, settings, monkeypatch):
+    """The answering process is recorded with the pending answer: a read whose snapshot was taken while it was
+    pending, and that is shown after its turn has ended (its in-process marks gone), still shows it pending, never
+    interrupted. A pending answer of another process, or of an earlier version (no process recorded), was."""
+    import asyncio
+
+    h, p, root = await _blank(api, settings)
+    start = await _working_copy(h, root)
+    t = await _thread(h, root)
+    asked, release = asyncio.Event(), asyncio.Event()
+    real = discussion._ask
+
+    async def held(*a, **k):
+        out = await real(*a, **k)
+        asked.set()
+        await release.wait()
+        return out
+    monkeypatch.setattr(discussion, "_ask", held)
+    _queue(REPLY)
+    try:
+        r = await h.ok("post", f"/discussions/threads/{t}/messages",
+                       {"text": "Look", "workflow": start, "model_choice": LIVE,
+                        "items": [image("a.png", PNG, "image/png")]}, status=(202,))
+        await asyncio.wait_for(asked.wait(), 60)
+        snap = _answer_row(api, r["answer"])
+        assert snap["status"] == "pending"
+    finally:
+        release.set()
+    _, a = await _wait(h, t, 2)
+    assert a["status"] == "done", a
+    for _ in range(400):  # (the turn's last step comes after its result is recorded)
+        if r["answer"] not in discussion.RUNNING:
+            break
+        await asyncio.sleep(0.01)
+    assert r["answer"] not in discussion.RUNNING
+    late = discussion._message_view(snap)
+    assert late["status"] == "pending" and late["error"] is None, late
+    assert "process" not in _answer_row(api, r["answer"])["meta"]  # (an ended answer keeps no process)
+    meta = service.loads(snap["meta"])
+    for other in ({**meta, "process": "another-server"}, {k: v for k, v in meta.items() if k != "process"}):
+        old = discussion._message_view({**snap, "meta": service.canonical(other)})
+        assert old["status"] == "failed" and "interrupted" in old["error"], old
+
+
+def _blocked_write(api, monkeypatch, fn_name: str):
+    """Hold the store write `fn_name` (in its worker thread, before it runs) until `go` is set; `entered` is set once
+    it is held, `committed` once it has returned."""
+    import threading
+
+    host = _host(api)
+    real = host.session.write
+    entered, go, committed = threading.Event(), threading.Event(), threading.Event()
+
+    def write(fn, *a, **k):
+        if getattr(fn, "__name__", "") != fn_name:
+            return real(fn, *a, **k)
+        entered.set()
+        assert go.wait(60), "never released"
+        out = real(fn, *a, **k)
+        committed.set()
+        return out
+    monkeypatch.setattr(host.session, "write", write)
+    return entered, go, committed
+
+
+async def test_a_request_cancelled_while_its_write_is_held_still_has_its_answer_answered(api, settings, monkeypatch):
+    """The client goes away (the request is cancelled) while the message's or retry's write waits: the write still
+    commits and its answer is still asked, never left pending."""
+    import asyncio
+
+    h, p, root = await _blank(api, settings)
+    start = await _working_copy(h, root)
+    t = await _thread(h, root)
+    (_state() / "opencode_replies.json").write_text(json.dumps([{"fail": "the provider is down"},
+                                                                "```json\n" + json.dumps(REPLY) + "\n```"]))
+
+    async def cancelled(fn_name, path, body):
+        with monkeypatch.context() as m:
+            entered, go, committed = _blocked_write(api, m, fn_name)
+            req = asyncio.ensure_future(api.post(f"{h.base}{path}", json=body))
+            try:
+                assert await asyncio.to_thread(entered.wait, 60)
+                req.cancel()
+                got = await asyncio.gather(req, return_exceptions=True)
+                assert isinstance(got[0], asyncio.CancelledError), got
+            finally:
+                go.set()
+            # (the write has committed: what is read next is this request's pending answer or its result, never the
+            # status from before it)
+            assert await asyncio.to_thread(committed.wait, 60)
+    await cancelled("add_turn", f"/discussions/threads/{t}/messages",
+                    {"text": "Look", "workflow": start, "model_choice": LIVE, "items": [image("a.png", PNG, "image/png")]})
+    _, a = await _wait(h, t, 2)
+    assert a["status"] == "failed" and "the provider is down" in a["error"], a
+    await cancelled("retry_turn", f"/discussions/messages/{a['message']}/retry", {})
+    _, a = await _wait(h, t, 2)
+    assert a["status"] == "done", a
+    assert len((await h.ok("get", f"/discussions/threads/{t}"))["messages"]) == 2
+
+
+async def test_a_write_that_fails_stores_no_answer_and_keeps_a_failed_one_failed(api, settings, monkeypatch):
+    h, p, root = await _blank(api, settings)
+    start = await _working_copy(h, root)
+    t = await _thread(h, root)
+
+    def boom(choice):
+        raise RuntimeError("the store write failed")
+
+    async def post(path, body):
+        try:
+            return (await api.post(f"{h.base}{path}", json=body)).status_code
+        except RuntimeError as exc:  # (the test client raises what the app did not handle)
+            assert "the store write failed" in str(exc)
+            return 500
+    with monkeypatch.context() as m:
+        m.setattr(discussion, "_agent_meta", boom)  # (in the transaction that adds the pending answer)
+        assert await post(f"/discussions/threads/{t}/messages",
+                          {"text": "x", "workflow": start, "model_choice": LIVE, "items": [doc("a.md", "a")]}) == 500
+    assert (await h.ok("get", f"/discussions/threads/{t}"))["messages"] == []
+    (_state() / "opencode_replies.json").write_text(json.dumps([{"fail": "the provider is down"}]))
+    r = await h.ok("post", f"/discussions/threads/{t}/messages", {"text": "x", "workflow": start, "model_choice": LIVE},
+                   status=(202,))
+    _, a = await _wait(h, t, 2)
+    assert a["status"] == "failed"
+    with monkeypatch.context() as m:
+        m.setattr(discussion, "_agent_meta", boom)
+        assert await post(f"/discussions/messages/{r['answer']}/retry", {}) == 500
+    m2 = (await h.ok("get", f"/discussions/threads/{t}"))["messages"][1]
+    assert m2["status"] == "failed" and "the provider is down" in m2["error"]
+    # and the answer can be asked again
+    _queue(REPLY)
+    await h.ok("post", f"/discussions/messages/{r['answer']}/retry", {}, status=(202,))
+    _, a = await _wait(h, t, 2)
+    assert a["status"] == "done", a
+
+
+async def test_an_answer_whose_result_cannot_be_recorded_reads_as_interrupted_and_is_retried_without_a_restart(
+        api, settings, monkeypatch, caplog):
+    """The reply, and then the failure, both fail to be written: the attempt is lost, the answer reads as interrupted
+    (not pending for ever, the discussion not busy) in the same process, and a retry (a new attempt) answers it."""
+    import asyncio
+
+    h, p, root = await _blank(api, settings)
+    start = await _working_copy(h, root)
+    t = await _thread(h, root)
+    real = discussion._finish
+    tries: list[str] = []
+
+    def broken(db, msg_id, status, *rest):
+        tries.append(status)
+        raise RuntimeError("the store is read-only")
+    _queue(REPLY)
+    with monkeypatch.context() as m, caplog.at_level("WARNING", logger=discussion.log.name):
+        m.setattr(discussion, "_finish", broken)
+        r = await h.ok("post", f"/discussions/threads/{t}/messages",
+                       {"text": "Look", "workflow": start, "model_choice": LIVE,
+                        "items": [image("a.png", PNG, "image/png")]}, status=(202,))
+        _, a = await _wait(h, t, 2)
+        assert tries == ["done", "failed"]
+    assert any("could not be recorded" in x.getMessage() and r["answer"] in x.getMessage() for x in caplog.records)
+    assert a["status"] == "failed" and a["error"] == "the answer could not be recorded: send it again", a
+    raw = service.loads(_answer_row(api, r["answer"])["meta"])
+    assert _answer_row(api, r["answer"])["status"] == "pending" and raw["attempt"] in discussion.LOST
+    assert raw["process"] == discussion.PROCESS  # (of this process: no restart)
+    for _ in range(400):  # (its turn's last step, after the result it could not record)
+        if r["answer"] not in discussion.RUNNING:
+            break
+        await asyncio.sleep(0.01)
+    assert r["answer"] not in discussion.RUNNING and not _inputs_left(settings)
+    # not busy: the retry is a new attempt of this process, with the message's image again, and its result is recorded
+    _files()
+    _queue(REPLY)
+    await h.ok("post", f"/discussions/messages/{r['answer']}/retry", {}, status=(202,))
+    _, a = await _wait(h, t, 2)
+    assert a["status"] == "done" and a["text"] == REPLY["reply"], a
+    assert "attempt" not in a["meta"] and [Path(f).name for f in _files()] == ["01-a.png"]
+    # another message of the discussion is not refused as busy either
+    _queue(REPLY)
+    _, b = await _say(h, t, "And now?", workflow=start)
+    assert b["status"] == "done", b
+    assert real is discussion._finish

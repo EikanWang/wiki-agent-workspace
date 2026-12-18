@@ -47,6 +47,7 @@ import json
 import logging
 import re
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -63,7 +64,14 @@ HISTORY = 24  # earlier messages in a prompt
 REPAIRS = 2  # how often an invalid design is sent back with its diagnostics
 AGENT_LIMIT = 12
 TIMEOUT = 600.0
-# the messages a turn of this process is answering now: a pending message not in it was interrupted (a restart)
+# this process: a pending answer records the process that answers it (meta "process"); one of another process, or
+# of a version that recorded none, was interrupted (a restart). Being in the row itself, a read never takes a pending
+# answer of this process for interrupted, however its snapshot falls around the turn's end.
+PROCESS = uuid.uuid4().hex
+# the attempts (meta "attempt", one per pending write) of this process whose result could not be recorded at all
+# (the reply and then the failure both failed to write): interrupted, though of this process, so they can be retried
+LOST: set[str] = set()
+# the answers whose turn runs now in this process (their image files are in use: kept by `clean_inputs`)
 RUNNING: set[str] = set()
 ANSWERER = "copilot"  # the stored role of the agent's messages (the v9 table's value)
 FEATURE = "studio"  # agent_prefs feature of the discussion's turns
@@ -300,8 +308,9 @@ def _message_view(row, t=None) -> dict[str, Any]:
         out["items"] = [{"name": str(i.get("name") or ""), "mediaType": str(i.get("mediaType") or "")}
                         for i in meta["items"] if isinstance(i, dict)]
         out["meta"] = {k: v for k, v in meta.items() if k != "items"}
-    if out["status"] == "pending" and row["msg_id"] not in RUNNING:
-        out |= {"status": "failed", "error": "the answer was interrupted (the server restarted): send it again"}
+    if out["status"] == "pending" and not _live(meta):
+        out |= {"status": "failed", "error": "the answer was interrupted (the server restarted): send it again"
+                if meta.get("process") != PROCESS else "the answer could not be recorded: send it again"}
     # the fields every discussion of the app shows a message with (DiscussionPanel's MessageView)
     choice = meta.get("choice") or {}
     seen = (meta.get("attempts") or [{}])[-1].get("observed") or {}
@@ -396,9 +405,14 @@ def _body_of(x: Any) -> dict[str, Any]:
     return {k: v for k, v in x.items() if k not in ("id", "revision", "title")}
 
 
+def _live(meta: dict[str, Any]) -> bool:
+    """Whether a pending answer is still being answered: by this process, in an attempt whose result is not lost."""
+    return meta.get("process") == PROCESS and meta.get("attempt") not in LOST
+
+
 def _busy(db, thread_id: str) -> bool:
-    return any(r[0] in RUNNING for r in db.execute("SELECT msg_id FROM copilot_message WHERE thread_id=? AND "
-                                                   "status='pending'", (thread_id,)))
+    return any(_live(loads(r[0]) or {}) for r in db.execute(
+        "SELECT meta FROM copilot_message WHERE thread_id=? AND status='pending'", (thread_id,)))
 
 
 def check_turn(db, actor: str, thread_id: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -429,11 +443,12 @@ def check_turn(db, actor: str, thread_id: str, body: dict[str, Any]) -> dict[str
 
 
 def add_turn(db, actor: str, thread_id: str, body: dict[str, Any], choice: dict[str, Any],
-             items: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+             items: list[dict[str, Any]] | None = None, attempt: str | None = None) -> dict[str, Any]:
     """The author's message and the agent's pending answer. `workflow` is the working copy the author looks at (the
     base of a proposal), `target` the selected node path or `data:<id>`, or `targets` several of them selected
     together (none: the whole workflow); `choice` is the agent, model, reasoning level and session that answer
-    (chosen by the route); `items` the message's inputs as `check_turn` decoded them (none: decoded here)."""
+    (chosen by the route); `items` the message's inputs as `check_turn` decoded them (none: decoded here). The
+    pending answer is this process's (`PROCESS`), its `attempt` the id `answer` is given (none: a new one)."""
     t = _thread(db, actor, thread_id, "edit")
     text, mode = body.get("text"), body.get("mode", "discuss")
     target = _selection(body.get("target"), body.get("targets"))
@@ -454,7 +469,8 @@ def add_turn(db, actor: str, thread_id: str, body: dict[str, Any], choice: dict[
             if role == "author" and items:
                 meta["items"] = _store_items(db, items)
             if role == ANSWERER:
-                meta |= {"base": base, "session": choice.get("session"), **_agent_meta(choice)}
+                meta |= {"base": base, "session": choice.get("session"), **_agent_meta(choice), "process": PROCESS,
+                         "attempt": attempt or uuid.uuid4().hex}
             db.execute("INSERT INTO copilot_message(msg_id,thread_id,seq,role,mode,text,target,status,meta,created_seq) "
                        "VALUES(?,?,?,?,?,?,?,?,?,?)", (mid, thread_id, n + 1 + i, role, mode, txt, target, status,
                                                        service.canonical(meta), seq))
@@ -538,13 +554,14 @@ def check_retry(db, actor: str, msg_id: str) -> dict[str, Any]:
     return {"last": _last_choice(msgs, t), "images": images}
 
 
-def retry_turn(db, actor: str, msg_id: str, choice: dict[str, Any]) -> dict[str, Any]:
+def retry_turn(db, actor: str, msg_id: str, choice: dict[str, Any], attempt: str | None = None) -> dict[str, Any]:
     """Answer a failed message again (the same question and base), with `choice` (the author may pick another agent,
-    model or reasoning level)."""
+    model or reasoning level), by this process (`PROCESS`) in a new `attempt` (none given: a new id)."""
     row, _ = _failed(db, actor, msg_id)
     pick = {k: choice.get(k) for k in ("provider", "model", "variant")}
     meta = {k: v for k, v in (loads(row["meta"]) or {}).items() if k in ("base",)}
-    meta |= {"at": _now_iso(), "choice": pick, "session": choice.get("session"), **_agent_meta(choice)}
+    meta |= {"at": _now_iso(), "choice": pick, "session": choice.get("session"), **_agent_meta(choice), "process": PROCESS,
+             "attempt": attempt or uuid.uuid4().hex}
     db.execute("UPDATE copilot_message SET status='pending', text='', error=NULL, proposal=NULL, proposal_status=NULL, "
                "meta=? WHERE msg_id=?", (service.canonical(meta), msg_id))
     db.execute("UPDATE copilot_thread SET updated_seq=?, provider=?, model=?, variant=? WHERE thread_id=?",
@@ -558,6 +575,8 @@ def _finish(db, msg_id: str, status: str, text: str, error: str | None, proposal
         return
     m = dict(loads(row["meta"]) or {}, **meta)
     m.pop("job", None)
+    m.pop("process", None)
+    m.pop("attempt", None)
     db.execute("UPDATE copilot_message SET status=?, text=?, error=?, proposal=?, proposal_status=?, meta=? WHERE msg_id=?",
                (status, text, error, service.canonical(proposal) if proposal is not None else None,
                 "open" if proposal is not None else None, service.canonical(m), msg_id))
@@ -1682,17 +1701,25 @@ async def _close(ctx: Any, session: Any, msg_id: str, *result: Any) -> None:
     await asyncio.to_thread(session.write, _finish, msg_id, *result)
 
 
-async def answer(ctx: Any, session: Any, actor: str, msg_id: str) -> None:
-    """Answer the pending message `msg_id` (in the background): the agent's reply, a proposal realised and checked."""
+async def answer(ctx: Any, session: Any, actor: str, msg_id: str, attempt: str) -> None:
+    """Answer the pending message `msg_id` (in the background), its `attempt` (the id its pending write recorded): the
+    agent's reply, a proposal realised and checked. When neither that nor the failure can be recorded, the attempt is
+    `LOST`: the answer reads as interrupted at once (no restart needed), and can be retried."""
     RUNNING.add(msg_id)
     try:
-        await _answer(ctx, session, actor, msg_id)
-    except Cancelled:
-        await _close(ctx, session, msg_id, "failed", "", "cancelled", None, {"errorCode": "CANCELLED"})
-    except Exception as exc:  # noqa: BLE001 - every failure is the message's own result
-        log.warning("discussion turn failed: %r", exc)
-        msg = getattr(exc, "message", None) or str(exc) or type(exc).__name__
-        await _close(ctx, session, msg_id, "failed", "", msg[:2000], None, {"errorCode": "FAILED"})
+        try:
+            await _answer(ctx, session, actor, msg_id)
+        except Cancelled:
+            await _close(ctx, session, msg_id, "failed", "", "cancelled", None, {"errorCode": "CANCELLED"})
+        except Exception as exc:  # noqa: BLE001 - every failure is the message's own result
+            log.warning("discussion turn failed: %r", exc)
+            msg = getattr(exc, "message", None) or str(exc) or type(exc).__name__
+            await _close(ctx, session, msg_id, "failed", "", msg[:2000], None, {"errorCode": "FAILED"})
+    except BaseException as exc:
+        LOST.add(attempt)
+        log.warning("discussion answer %s: its result could not be recorded: %r", msg_id, exc)
+        if not isinstance(exc, Exception):
+            raise
     finally:
         _drop_inputs(ctx, msg_id)  # (also when recording the result failed)
         RUNNING.discard(msg_id)

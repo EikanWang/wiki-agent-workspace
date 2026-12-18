@@ -14,6 +14,7 @@ import asyncio
 import json
 import logging
 import threading
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -465,6 +466,21 @@ def discussion_thread(name: str, thread_id: str, request: Request, ctx: AppConte
     return h.session.read(discussion.thread_view, _actor(request, h), thread_id)
 
 
+async def _whole(ctx: AppContext, coro) -> Any:
+    """Run a discussion's write and the start of its answer to the end even when the request is cancelled meanwhile
+    (the client went away): a pending answer committed is always answered."""
+    t = asyncio.ensure_future(coro)
+    tasks: set = ctx.extra.setdefault("studio_discussion_writes", set())
+    tasks.add(t)
+
+    def done(t: asyncio.Task) -> None:
+        tasks.discard(t)
+        if not t.cancelled() and t.exception() is not None and not isinstance(t.exception(), ApiError):
+            log.warning("studio discussion write failed: %r", t.exception())
+    t.add_done_callback(done)
+    return await asyncio.shield(t)
+
+
 @router.post("/stores/{name}/discussions/threads/{thread_id}/messages", status_code=202)
 async def discussion_message(name: str, thread_id: str, request: Request, body: dict[str, Any] = Body(default_factory=dict),
                              ctx: AppContext = Depends(require_auth_mutating)):
@@ -480,11 +496,16 @@ async def discussion_message(name: str, thread_id: str, request: Request, body: 
         return got["replay"]
     choice = await discussion.choose(ctx, got["last"], body.get("model_choice"), "Studio discussion",
                                      agent=body.get("agent_config"), images=got["images"])
-    got = await asyncio.to_thread(h.session.write, discussion.add_turn, actor, thread_id, body, choice, got["items"])
-    if not got.get("replayed"):
-        discussion.RUNNING.add(got["answer"])
-        _spawn(ctx, discussion.answer(ctx, h.session, actor, got["answer"]))
-    return got
+
+    attempt = uuid.uuid4().hex  # (the pending answer's attempt: its result lost marks this one only)
+
+    async def post() -> dict[str, Any]:
+        out = await asyncio.to_thread(h.session.write, discussion.add_turn, actor, thread_id, body, choice, got["items"],
+                                      attempt)
+        if not out.get("replayed"):
+            _spawn(ctx, discussion.answer(ctx, h.session, actor, out["answer"], attempt))
+        return out
+    return await _whole(ctx, post())
 
 
 @router.post("/stores/{name}/discussions/messages/{msg_id}/retry", status_code=202)
@@ -497,10 +518,14 @@ async def discussion_retry(name: str, msg_id: str, request: Request, body: dict[
     last = got["last"] and ({**got["last"], "session": None} if body.get("session") == "new" else got["last"])
     choice = await discussion.choose(ctx, last, body.get("model_choice"), "Studio discussion",
                                      agent=body.get("agent_config"), images=got["images"])
-    got = await asyncio.to_thread(h.session.write, discussion.retry_turn, actor, msg_id, choice)
-    discussion.RUNNING.add(got["answer"])
-    _spawn(ctx, discussion.answer(ctx, h.session, actor, got["answer"]))
-    return got
+
+    attempt = uuid.uuid4().hex  # (a new attempt: an earlier one's lost result does not apply to it)
+
+    async def retry() -> dict[str, Any]:
+        out = await asyncio.to_thread(h.session.write, discussion.retry_turn, actor, msg_id, choice, attempt)
+        _spawn(ctx, discussion.answer(ctx, h.session, actor, out["answer"], attempt))
+        return out
+    return await _whole(ctx, retry())
 
 
 @router.post("/stores/{name}/discussions/messages/{msg_id}/apply", status_code=201)
