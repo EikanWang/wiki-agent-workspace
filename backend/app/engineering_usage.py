@@ -80,13 +80,19 @@ def collect(db, project: str, mission_ids: list[str]) -> dict[str, Any]:
                     "ORDER BY recorded_seq", every) if every else []
     obs = _ids(db, "SELECT * FROM usage_observation WHERE run_id IN (SELECT value FROM json_each(?)) "
                    "ORDER BY recorded_seq", every) if every else []
-    scope = usage_mod.scopes(db, atts)
     live = {r["root"] for r in _ids(db, "SELECT coalesce(root_id,id) AS root,status FROM wf_runs WHERE "
                                         "coalesce(root_id,id) IN (SELECT value FROM json_each(?))", every)
             if r["status"] not in TERMINAL and r["status"] != "waiting"} if every else set()
+    legacy = False
     if every:
-        live.update(r[0] for r in _ids(db, "SELECT run_id FROM pending_dispatch WHERE run_id IN "
-                                          "(SELECT value FROM json_each(?))", every))
+        for call, root in _ids(db, 'SELECT call_id,run_id FROM pending_dispatch WHERE run_id IN '
+                                  '(SELECT value FROM json_each(?))', every):
+            if call.startswith('interrupted:'):
+                atts.append(usage_mod.interrupted(call, root))
+            else:
+                legacy |= not call.startswith('leased:')
+                live.add(root)
+    scope = usage_mod.scopes(db, atts)
     obs_by: dict[str, list[Any]] = {}
     for o in obs:
         obs_by.setdefault(o["attempt_id"], []).append(o)
@@ -121,6 +127,8 @@ def collect(db, project: str, mission_ids: list[str]) -> dict[str, Any]:
 
     total = summarise(every)
     reasons = []
+    if legacy:
+        reasons.append('Legacy provider reservation has no worker identity; usage unknown')
     interrupted = sum(a['op_id'].startswith('interrupted:') for a in atts)
     if interrupted:
         reasons.append(f'{interrupted} provider call(s) interrupted; usage unknown. Review the issue and clear '
@@ -184,8 +192,8 @@ async def usage(app: Any, project_id: str, mission_ids: list[str], *, store: str
     return await asyncio.to_thread(read)
 
 
-def _limit(v: Any) -> float | None:
-    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else None
+def _limit(v: Any) -> int | float | None:
+    return v if type(v) in (int, float) and 0 <= v < float('inf') else None
 
 
 def budget_block(usage: dict, token_limit: int, usd_limit: float) -> str:

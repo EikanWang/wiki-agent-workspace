@@ -23,6 +23,7 @@ import hashlib
 import inspect
 import json
 import re
+import socket
 import threading
 import time
 from pathlib import Path
@@ -61,6 +62,11 @@ class LocalModel:
         return await asyncio.to_thread(self._invoke, request, tools, context)
 
     def _invoke(self, request: dict[str, Any], tools: Any, context: Any) -> dict[str, Any]:
+        # The worker thread can outlive its awaiting task, Host, and application lifespan.
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as lease:
+            return self._call(request, context, lease)
+
+    def _call(self, request, context, lease):
         hc = context
         reg: NativeRegistry = hc.registry
         role = hc.handler.role
@@ -102,7 +108,7 @@ class LocalModel:
                 access.check_dispatch(self.host, hc, request, box)
                 from .force_runner import check_engineering_dispatch
                 check_engineering_dispatch(self.host, root)
-                call_id = self.host.session.write(_reserve_dispatch, root, hc.run.id)
+                call_id = self.host.session.write(_reserve_dispatch, root, hc.run.id, lease)
                 invoked = True
                 c0 = hc.now()
                 # a provider takes the Toolbox when its `answer` accepts one (a subclass may override it without)
@@ -428,29 +434,44 @@ def _transient_count(db, op_id: str) -> int:
     return db.execute("SELECT count(*) FROM dispatch_record WHERE op_id=? AND state='transient'", (op_id,)).fetchone()[0]
 
 
-def _reserve_dispatch(db, root: str, invocation: str) -> str:
+def _reserve_dispatch(db, root: str, invocation: str, lease) -> str:
     # A parent can be waiting for its child. Cancellation and reservation share the store write lock.
     states = dict(db.execute('SELECT id,status FROM wf_runs WHERE id IN (?,?)', (root, invocation)))
     if states.get(root) not in ('running', 'waiting') or states.get(invocation) != 'running':
         raise Fail('dispatch_stopped', 'The run stopped before provider dispatch.', 'blocked')
-    call_id = service.new_id()
+    call_id = _lease_prefix() + service.new_id()
+    lease.bind('\0waw-studio-' + call_id)
     db.execute("INSERT INTO pending_dispatch(call_id,run_id) VALUES(?,?)", (call_id, root))
     return call_id
 
 
+def _lease_prefix():
+    # Abstract addresses are local to one network namespace. Another namespace cannot prove death.
+    return f"leased:{Path('/proc/self/ns/net').stat().st_ino}:"
+
+
 def interrupt_dispatches(db) -> None:
-    """Startup only, before any engines resume. Schema 017 knows only the root and call ID."""
-    now = time.time()
-    for call, root in db.execute('SELECT call_id,run_id FROM pending_dispatch').fetchall():
-        _record_dispatch(db, dict(call_id=call, run=root, op='interrupted:' + call, attempt=1,
-                                  provider='unknown', model='unknown', state='permanent',
-                                  error='Provider call interrupted; usage unknown', t0=now, t1=now,
-                                  data={}, source='unknown', usage=[]))
+    """Only release of the worker's abstract Unix address proves abandonment. A legacy
+    reservation has no such proof. Keep interruptions replaceable outside the immutable final ledger."""
+    for (call,) in db.execute('SELECT call_id FROM pending_dispatch WHERE call_id GLOB ?', (_lease_prefix() + '*',)).fetchall():
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as probe:
+            try:
+                probe.bind('\0waw-studio-' + call)
+            except OSError:
+                continue  # still owned, or unable to determine ownership
+            db.execute('UPDATE pending_dispatch SET call_id=? WHERE call_id=?',
+                       (f'interrupted:{service.tick(db)}:{call}', call))
 
 
 def _record_dispatch(db, r: dict[str, Any]) -> None:
     if r.get("call_id"):
-        db.execute("DELETE FROM pending_dispatch WHERE call_id=?", (r["call_id"],))
+        call = r['call_id']
+        deleted = db.execute('DELETE FROM pending_dispatch WHERE call_id=?', (call,)).rowcount
+        if not deleted:
+            deleted = db.execute("DELETE FROM pending_dispatch WHERE run_id=? AND call_id GLOB ?",
+                                 (r['run'], 'interrupted:*:' + call)).rowcount
+            if not deleted:
+                return  # already finalized
     calls = db.execute("SELECT count(*) FROM dispatch_record WHERE op_id=? AND attempt_no=?",
                        (r["op"], r["attempt"])).fetchone()[0]
     aid = "da_" + service.new_id()[:16]

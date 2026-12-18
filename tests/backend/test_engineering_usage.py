@@ -122,6 +122,7 @@ def test_missing_mission_or_other_project_is_unavailable_and_nothing_dispatched_
     ({'tokens': 5, 'cost_usd': 0.5, 'complete': True}, 0, 0, ''),
     ({'tokens': 5, 'cost_usd': 0.5, 'complete': True}, 6, 0.6, ''),
     ({'tokens': 5, 'cost_usd': 0.5, 'complete': True}, 5, 0, 'Token budget exhausted'),
+    ({'tokens': 9007199254740995, 'complete': True}, 9007199254740995, 0, '9,007,199,254,740,995 of 9,007,199,254,740,995'),
     ({'tokens': 5, 'cost_usd': 0.5, 'complete': True}, 0, 0.5, 'Spend budget exhausted'),
     ({'tokens': None, 'cost_usd': None, 'complete': False}, 1, 0, 'Token budget unavailable'),
     ({'tokens': 5, 'cost_usd': None, 'complete': True}, 0, 1, 'Spend budget unavailable'),
@@ -146,8 +147,8 @@ async def test_read_failure_is_unknown(monkeypatch, error):
     assert 'unreadable' in eu.budget_block(u, 100, 0)
 
 
-@pytest.mark.parametrize('before', [True, False])
-async def test_cancel_during_dispatch_keeps_usage_unknown(running_app, monkeypatch, before):
+@pytest.mark.parametrize('before,restart', [(True, False), (False, False), (False, True)])
+async def test_cancel_during_dispatch_keeps_usage_unknown(running_app, monkeypatch, before, restart):
     app = await running_app()
     entered, release = threading.Event(), threading.Event()
     original = ExpressionProvider.answer
@@ -199,6 +200,10 @@ async def test_cancel_during_dispatch_keeps_usage_unknown(running_app, monkeypat
         # The engine records cancellation as a terminal failure with exit reason 'cancelled'.
         assert runs.cancel(h, service.OWNER, rid)['status'] in eu.TERMINAL
         assert h.engine.load(rid).exit_reason == 'cancelled'
+        if restart:
+            await app.stop()
+            app = await running_app()
+            h = studio_routes._host(app.ctx, 'default')
         u = await eu.usage(app.app, project, [m['id']])
         if before:
             assert u['tokens'] == 0 and u['complete']
@@ -212,9 +217,9 @@ async def test_cancel_during_dispatch_keeps_usage_unknown(running_app, monkeypat
         assert not called
         assert not h.session.read(lambda db: db.execute('SELECT 1 FROM pending_dispatch').fetchone())
         return
-    async with asyncio.timeout(20):
-        while (await eu.usage(app.app, project, [m['id']]))['detail']['attempts'] == 0:
-            await asyncio.sleep(.05)
+    detail = (await eu.usage(app.app, project, [m['id']]))['detail']
+    assert detail['attempts'] == 1 and detail['tokensComplete'] and not detail['inFlight'], detail
+    assert len(runs.usage(h, service.OWNER, rid)['attempts']) == 1
     assert not h.session.read(lambda db: db.execute('SELECT 1 FROM pending_dispatch WHERE run_id=?', (rid,)).fetchone())
 
 
@@ -268,7 +273,8 @@ async def test_real_mission_usage_matches_studio_run_usage(running_app, monkeypa
     assert (await eu.usage(app.app, project, [])) ['complete'] is True
     missing = await eu.usage(app.app, project, ['nope'], store='absent-store')
     assert missing['complete'] is False and 'unavailable' in missing['detail']['reasons'][0]
-    h.session.write(lambda db: db.execute('INSERT INTO pending_dispatch VALUES(?,?)', (service.new_id(), min(rids))))
+    call, root = host._lease_prefix() + service.new_id(), min(rids)
+    h.session.write(lambda db: db.execute('INSERT INTO pending_dispatch VALUES(?,?)', (call, root)))
     runs.recover(h)
     runs.recover(h)
     interrupted = await eu.usage(app.app, project, [m['id']])
@@ -276,3 +282,11 @@ async def test_real_mission_usage_matches_studio_run_usage(running_app, monkeypa
     assert not interrupted['detail']['inFlight'] and not interrupted['detail']['tokensComplete']
     assert 'interrupted' in eu.budget_block(interrupted, 10**9, 0)
     assert eu.budget_block(interrupted, 0, 0) == ''
+    assert runs.usage(h, service.OWNER, root)['attempts'][-1]['op'] == 'interrupted:' + call
+    late = dict(call_id=call, run=root, op='late', attempt=1, provider='test', model='test', state='succeeded',
+                error=None, t0=1, t1=2, data={}, source='test', usage=[])
+    h.session.write(host._record_dispatch, late)
+    h.session.write(host._record_dispatch, late)
+    final = await eu.usage(app.app, project, [m['id']])
+    assert final['detail']['attempts'] == interrupted['detail']['attempts']
+    assert 'interrupted' not in eu.budget_block(final, 10**9, 0)

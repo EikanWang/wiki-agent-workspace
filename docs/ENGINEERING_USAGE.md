@@ -36,10 +36,13 @@ What is counted:
     `pending_dispatch(call_id, run_id)` for each invocation and its root run. A reservation is removed in
     the same transaction that records usage. Cancellation before reservation prevents the call. If reservation
     wins first, even a cancelled run remains in flight until finalization. An audit or usage extraction failure
-    records the provider attempt with unknown usage. At server startup, before engines resume, Studio converts
-    each orphan reservation into one permanent dispatch record marked interrupted, with unknown usage. Schema
-    017 has only a call ID and root run, so these records use an `interrupted:<call ID>` operation, unknown
-    provider and model, and the recovery time;
+    records the provider attempt with unknown usage. Each worker holds a Linux abstract Unix socket until it
+    finishes, even if the application restarts. Before resuming engines, Studio checks whether the address
+    can be bound again in the same network namespace. Only then does it mark the reservation interrupted.
+    Studio and Engineering count that marker once as `interrupted:<call ID>` with unknown usage. A late
+    final report replaces the marker atomically. The final dispatch ledger remains immutable. Legacy reservations
+    without a worker identity and reservations outside the current namespace stay pending when ownership cannot
+    be established;
   * a mission ID that is not in the project;
   * a Studio store that cannot be opened.
 * **Dollars.** No Studio record stores a dollar amount, and no prices are assumed. `cost_usd` is therefore

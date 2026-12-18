@@ -58,7 +58,7 @@ def test_a_store_of_schema_8_upgrades_to_9_keeping_everything(tmp_path, monkeypa
     monkeypatch.setattr(store.migrate, "__defaults__", (None, m8))
     # Schema 8 predated both Task Forces and dispatch reservations.
     monkeypatch.setattr(force_runner, 'check_engineering_dispatch', lambda h, root: None)
-    monkeypatch.setattr(host, '_reserve_dispatch', lambda db, root, invocation: None)
+    monkeypatch.setattr(host, '_reserve_dispatch', lambda db, root, invocation, lease: None)
     old = Studio(path)
     def_id, rev, body = _wiki_reader(old)
     first = _ask(old, rev)

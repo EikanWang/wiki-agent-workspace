@@ -182,3 +182,11 @@ def limit_problems(limits: Any, providers: dict[str, dict[str, Any]], bounds: li
         else:
             out.append({"path": f"limits.{k}", "code": "unknown_limit", "message": f"{k} is not a limit of a launch"})
     return out
+
+
+def interrupted(call, root):
+    """Project the durable interruption marker until a late final ledger write replaces it."""
+    _, seq, identity = call.split(':', 2)
+    return dict(attempt_id='da_' + identity.rsplit(':', 1)[-1], run_id=root, op_id='interrupted:' + identity,
+                attempt_no=1, call_no=1, provider='unknown', model_ref='unknown', state='permanent',
+                error='Provider call interrupted; usage unknown', duration_ms=0, recorded_seq=int(seq))

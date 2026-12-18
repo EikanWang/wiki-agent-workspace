@@ -984,6 +984,11 @@ def usage(host: Host, actor: str, rid: str, cut: int | None = None) -> dict[str,
     def get(db):
         atts = db.execute("SELECT * FROM dispatch_record WHERE run_id=? AND (? IS NULL OR recorded_seq<=?) "
                           "ORDER BY recorded_seq", (rid, cut, cut)).fetchall()
+        for (call,) in db.execute("SELECT call_id FROM pending_dispatch WHERE run_id=? AND call_id GLOB 'interrupted:*'", (rid,)):
+            marker = usage_mod.interrupted(call, rid)
+            if cut is None or marker['recorded_seq'] <= cut:
+                atts.append(marker)
+        atts.sort(key=lambda a: a['recorded_seq'])
         obs = db.execute("SELECT * FROM usage_observation WHERE run_id=? AND (? IS NULL OR recorded_seq<=?) "
                          "ORDER BY recorded_seq", (rid, cut, cut)).fetchall()
         return atts, obs, usage_mod.scopes(db, atts)
