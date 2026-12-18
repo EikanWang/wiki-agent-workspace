@@ -181,6 +181,7 @@ JSON values by key (`backend/app/kv.py`). `<repo>` is `owner/name` in lower case
 
 | Key | Value |
 | --- | --- |
+| `engineering:pin_store` | Stable UUID (32 hex digits) identifying this database's private Git base refs. |
 | `agent_defaults` | Default agent for new sessions: `{provider, model, variant}`. Also the provider / model / variant of the global layer of agent preferences. |
 | `agent_prefs` | Agent preferences (`agent_prefs.py`): `{global: {system_id?, instructions?}, features: {<feature>: config}}`. A config is a partial `{provider, model, variant, system_id, instructions}` (strings; a missing field is inherited, `""` clears it; a model / variant is only stored with its provider). `<feature>` is one of `discussion`, `chat`, `local`, `machine`, `review`, `development`, `root_cause`, `diff`, `commit`, `preview`, `rendering`, `learning`, `analysis`, `background`, `studio`. |
 | `agent_prefs:project:<project>` | Per-project agent preferences `{<feature>: config}`; `<project>` defaults to a `workspaces.id`. |
@@ -321,6 +322,7 @@ its runs to a merged pull request.
 | `publication_started` | BOOLEAN | A publication may have written remotely and has not been confirmed. Discover the marked PR before abandoning. |
 | `feedback_events` | TEXT (JSON) | Up to 128 pending `{id, key, text}` observations after removing events in mission history. Key hashes identity, original commit and content. Text retains up to 3,001 characters to detect overflow. |
 | `feedback_omitted` | INTEGER | Number of observations omitted from the displayed feedback summary, zero for an untruncated summary. |
+| `feedback_oversized` | INTEGER | Count of distinct outstanding events exceeding the revision budget, computed before the 128-event storage limit. |
 | `closed_from` | TEXT (JSON) | Status, detail and reason code before confirmed issue closure, restored on reopen. |
 | `reason_code` | TEXT | Stable [queue reason](ENGINEERING_QUEUE.md#reason-codes) for the current detail, empty for ordinary progress. |
 | `held_from` | VARCHAR(10) | Status to resume on release. Closed PRs retain their identity until explicit abandonment. |
@@ -337,11 +339,11 @@ its runs to a merged pull request.
 | `ci` | VARCHAR(10) | `pending`, `passed`, `failed`, `unknown`. |
 | `feedback` | TEXT | The pull request's actionable feedback, or what a queued revision addresses. |
 | `abandoned_prs` | TEXT (JSON) | Confirmed abandonment history: `{attempt, pr_number, pr_url, pr_state, head_sha, pr_base, detail, marked?}`. One row per candidate, `marked` reports a branch, repository and marker match. Preserved when starting over. |
-| `revised_head` | VARCHAR(64) | The pull request head when the last revision was queued. |
+| `revised_head` | VARCHAR(64) | PR head when the last revision was queued, or `reselect` after confirmed non-delivery of feedback, including a refunded attempt. Explicit Revise replaces this flag. |
 | `head_sha` | VARCHAR(64) | The pull request's head commit at the last check. |
 | `published_sha` | VARCHAR(64) | The commit last published successfully (the run's `commit`); kept across revisions, apart from `head_sha`. |
 | `approved` | BOOLEAN | Approved at the last check. |
-| `intent` | TEXT (JSON) | GitHub journal. Active action: `{op: publish / ready / merge, step, key, repo, base, branch, expected_head, commit, pr_number, fingerprint, at}`. Step records a possible write; fingerprint identifies the publication title and body. Optional `publication` retains the original proof after identification or absence, `confirmation` holds one latest PR, branch or candidate observation, `new_branch` marks a name collision. Only the active operation name is public. |
+| `intent` | TEXT (JSON) | GitHub journal for `work: [attempt, branch, commit]`. Action: `{op: publish / ready / merge, step, key, repo, base, branch, expected_head, commit, pr_number, fingerprint, at}`. Step records a possible write. `publication` retains incomplete or absent publication proof. `confirmation` holds the latest identity, optional remote head (null for absent), incomplete payload digest or sorted candidates. `detaching` records a pending owner decision; `new_branch` marks a name collision. The API exposes the operation name and candidates separately. |
 | `checked_at` | DATETIME, nullable | Last check of the pull request (null: needs one before automatic merges and revisions). |
 | `created_at` | DATETIME | Added. |
 | `updated_at` | DATETIME | Last change. |

@@ -85,7 +85,7 @@ class World:
 
     def pr(self, **kw) -> None:
         current = self.read()['prs'][0]
-        if current['state'] == 'OPEN' and kw.get('state') in ('CLOSED', 'MERGED'):
+        if current['state'] == 'OPEN' and kw.get('state') in ('CLOSED', 'MERGED') and current.get('headRepo', SLUG) == SLUG:
             kw.setdefault('headRefOid', self.remote_head(current['headRefName']) or current['headRefOid'])
         if "checks" in kw:
             kw.setdefault("checks_for", self.remote_head(self.read()["prs"][0]["headRefName"]))
@@ -476,6 +476,45 @@ signal.pause()'''
             await writer.wait_closed()
 
 
+async def test_cancel_during_timeout_cleanup(tmp_path, monkeypatch):
+    path = tmp_path / 'term.sock'
+    ack = asyncio.Event()
+    processes = []
+    spawn = asyncio.create_subprocess_exec
+
+    async def started(*args, **kwargs):
+        proc = await spawn(*args, **kwargs)
+        processes.append(proc)
+        assert await asyncio.wait_for(proc.stdout.readline(), 5) == b'ready\n'
+        return proc
+
+    def connected(reader, writer):
+        ack.set()
+        writer.close()
+
+    monkeypatch.setattr(asyncio, 'create_subprocess_exec', started)
+    program = f'''import signal, socket
+s = socket.socket(socket.AF_UNIX)
+signal.signal(signal.SIGTERM, lambda *_: s.connect({str(path)!r}))
+print('ready', flush=True)
+while True: signal.pause()'''
+    async with await asyncio.start_unix_server(connected, path):
+        task = asyncio.create_task(eg._process(sys.executable, '-c', program, timeout=0))
+        try:
+            await asyncio.wait_for(ack.wait(), 10)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 6)
+            assert processes[0].returncode == -signal.SIGKILL and processes[0]._transport.is_closing()
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            for proc in processes:
+                if proc.returncode is None:
+                    proc.kill()
+                    await proc.communicate()
+
+
 async def test_cancel_reaps_subprocess(monkeypatch):
     started = asyncio.Event()
     spawn = asyncio.create_subprocess_exec
@@ -579,7 +618,7 @@ async def test_base_pin_and_shallow_ancestry(world):
         return git(world.path, 'for-each-ref', '--format=%(refname)', 'refs/waw-engineering/bases/')
 
     assert await eg.fetch_base(world.repo) == world.base and not refs()
-    repo = {**world.repo, '_claim': True}
+    repo = {**world.repo, '_claim': 'a' * 32}
     assert await eg.fetch_base(repo) == world.base and refs() == repo['base_ref']
     assert git(world.path, 'rev-parse', refs()) == world.base
     await eg.release_base(repo)
@@ -676,7 +715,7 @@ async def test_startup_prunes_private_refs(world, running_app, settings, monkeyp
     repo = q.create_repo(h.ctx, SLUG, str(world.path), 'main')
     q.create_repo(h.ctx, 'acme/other', str(world.path), 'main')
     it = await task(h, repo, 'Reserved')
-    prefix = 'refs/waw-engineering/bases/'
+    prefix = f'refs/waw-engineering/bases/{q._store_id(h.ctx)}/'
     live, orphan, locked = [prefix + c * 32 for c in 'abc']
     for ref in (live, orphan, locked, prefix + 'owner'):
         git(world.path, 'update-ref', ref, world.base)
@@ -693,6 +732,115 @@ async def test_startup_prunes_private_refs(world, running_app, settings, monkeyp
     assert refs() == {live, prefix + 'owner'}
 
 
+async def test_pin_store_and_strict_root(world, running_app, settings, workspace):
+    from backend.app import engineering_queue as q
+    from conftest import make_settings
+    from test_engineering import task, as_owner, set_item
+
+    a = await running_app(settings)
+    as_owner(a)
+    repo = q.create_repo(a.ctx, SLUG, str(world.path), 'main')
+    it = await task(a, repo, 'Live')
+    store = q._store_id(a.ctx)
+    claim = dict(repo, _claim=store)
+    await eg.fetch_base(claim)
+    live = claim['base_ref']
+    set_item(a, it['id'], status='running', attempt=1, launch_input=json.dumps([claim, it]))
+    await a.stop()
+    prefix = 'refs/waw-engineering/bases/'
+    legacy = prefix + 'b' * 32
+    git(world.path, 'update-ref', legacy, world.base)
+    other = make_settings(world.tmp / 'second', workspace)
+    b = await running_app(other)
+    linked = world.tmp / 'linked'
+    git(world.path, 'worktree', 'add', '--detach', str(linked), world.base)
+    q.create_repo(b.ctx, SLUG, str(linked), 'main')
+    assert store != q._store_id(b.ctx)
+    await b.stop()
+    b = await running_app(other)
+    for name in (live, legacy):
+        assert git(world.path, 'rev-parse', '--verify', name) == world.base
+    await b.stop()
+    a = await running_app(settings)
+    assert store == q._store_id(a.ctx) and live.startswith(prefix + store + '/')
+    nested = world.path / 'gone'
+    nested.mkdir()
+    await eg.prune_bases(str(nested), store, set())
+    assert git(world.path, 'rev-parse', '--verify', live) == world.base
+
+
+async def test_startup_recovery_failure(running_app, monkeypatch):
+    from backend.app import engineering_queue as q
+    from test_engineering import as_owner, items
+
+    def fail(ctx):
+        raise RuntimeError('recovery unavailable')
+
+    monkeypatch.setattr(q, 'recover', fail)
+    h = await running_app()
+    as_owner(h)
+    assert await items(h) == {} and q.state(h.ctx)['task'] is None
+
+
+async def test_startup_bad_checkout(world, running_app, settings, monkeypatch):
+    from backend.app import engineering_queue as q
+    from test_engineering import as_owner, items
+
+    h = await running_app(settings)
+    bad = world.tmp / 'loop'
+    bad.mkdir()
+    git(bad, 'init', '-q')
+    q.create_repo(h.ctx, 'acme/bad', str(bad), 'main')
+    q.create_repo(h.ctx, SLUG, str(world.path), 'main')
+    claim = dict(world.repo, _claim=q._store_id(h.ctx))
+    await eg.fetch_base(claim)
+    await h.stop()
+    bad.rename(world.tmp / 'former')
+    bad.symlink_to(bad)
+    warnings = []
+    monkeypatch.setattr(q.log, 'warning', lambda *args: warnings.append(args))
+    h = await running_app(settings)
+    as_owner(h)
+    assert await items(h) == {} and any(str(bad) in args for args in warnings)
+    assert not git(world.path, 'for-each-ref', claim['base_ref'])
+
+
+async def test_item_marker_matches_discovery_errors(world, running_app, monkeypatch):
+    from backend.app import engineering_queue as q
+    from test_engineering import act, as_owner, by_title, set_item, task
+
+    h = await running_app()
+    as_owner(h)
+    monkeypatch.setattr(gh_limits.LIMITER.cfg, 'mutation_gap', 0.0)
+    repo = q.create_repo(h.ctx, SLUG, str(world.path), 'main')
+    it = await task(h, repo, 'Marker')
+    assert it['marker'] == eg.marker(it['id'])
+    await eg.publish(repo, world.item())
+    set_item(h, it['id'], status='held', held_from='verified', publication_started=True, branch='waw/it-1',
+             commit=world.commit, verified_base='main', base_sha=world.base)
+    failure = (await act(h, it, 'refresh', status=409))['error']
+    row = await by_title(h, 'Marker')
+    assert failure['details']['marker'] == row['marker'] == it['marker']
+    assert failure['details']['candidates'] == row['candidates'] and row['candidates'][0]['marked'] is False
+    with pytest.raises(ApiError) as exc:
+        await eg.check_pr(repo, world.item(id='odd id!', pr_number=101))
+    assert exc.value.details['marker'] == '<!-- waw-engineering-item: odd_id_ -->'
+
+
+async def test_fork_head_and_duplicate_scope(world):
+    await eg.publish(world.repo, world.item())
+    world.pr(headRepo='fork/widgets', headRefOid=world.base)
+    assert (await eg._rest_view(world.repo, 101))['headRefOid'] == world.base
+    detail = (await eg._detail(world.repo, 101))['pr']
+    assert detail['isCrossRepository'] and detail['headRefOid'] == world.base
+    own = await eg.publish(world.repo, world.item())
+    assert own['pr_number'] == 102 and own['head_sha'] == world.commit
+    different = await eg._create(dict(world.repo, base='release'), world.item(), 'different target')
+    assert different['number'] == 103
+    with pytest.raises(ApiError, match='already exists'):
+        await eg._create(world.repo, world.item(), 'duplicate')
+
+
 async def test_fake_closure_and_pull_filters(world):
     await eg.publish(world.repo, world.item())
     revised = world.revise('second')
@@ -706,6 +854,60 @@ async def test_fake_closure_and_pull_filters(world):
     for state in ('closed', 'all'):
         row, = await eg._pages(path + '&state=' + state)
         assert row['number'] == 101 and row['head']['sha'] == revised
+
+
+@pytest.mark.parametrize('case', ['direct', 'lost', 'edited', 'restored-open'])
+async def test_merge_ownership_and_payload_lifetime(world, running_app, monkeypatch, case):
+    from backend.app import engineering_queue as q
+    from test_engineering import act, as_owner, by_title, set_item, task, db_item
+
+    h = await running_app()
+    monkeypatch.setattr(gh_limits.LIMITER.cfg, 'mutation_gap', 0.0)
+    as_owner(h)
+    repo = q.create_repo(h.ctx, SLUG, str(world.path), 'main')
+    it = await task(h, repo, 'Widget')
+    set_item(h, it['id'], status='verified', branch='waw/it-1', verified_base='main', base_sha=world.base,
+             commit=world.commit, evidence='tests passed')
+    if case == 'restored-open':
+        create = eg._create
+
+        async def lost(*args):
+            await create(*args)
+            raise ApiError(504, 'GH_TIMEOUT', 'lost')
+
+        monkeypatch.setattr(eg, '_create', lost)
+        await act(h, it, 'publish', status=504)
+        world.pr(title='edited')
+        assert (await act(h, it, 'refresh'))['reason_code'] == 'publication_incomplete'
+        world.pr(title='Widget')
+        assert (await act(h, it, 'refresh'))['held_from'] == 'review'
+        assert not db_item(h, it['id']).intent
+        await act(h, it, 'queue')
+    else:
+        await act(h, it, 'publish')
+    row = await act(h, it, 'ready')
+    _green(world)
+    if case in ('edited', 'restored-open'):
+        world.pr(title='maintainer edit')
+        await eg.merge(dict(repo, merge_method='squash'), row)
+        assert world.remote_head('main') != world.commit
+        landed = await act(h, it, 'refresh')
+        assert landed['status'] == 'merged' and landed['reason_code'] == ''
+        return
+    real = eg._rest_view
+
+    async def read(r, n):
+        if world.calls('pr', 'merge'):
+            world.pr(body='removed')
+        return await real(r, n)
+
+    world.update(lambda st: st.update(lose_merge=case == 'lost'))
+    monkeypatch.setattr(eg, '_rest_view', read)
+    await act(h, it, 'merge', status=409)
+    held = await by_title(h, 'Widget')
+    assert held['status'] == 'held' and held['intent'] == 'merge' and len(world.calls('pr', 'merge')) == 1
+    await act(h, it, 'refresh', status=409)
+    assert (await by_title(h, 'Widget'))['candidates'][0]['marked'] is False
 
 
 @pytest.mark.parametrize('case', ['closed', 'closed-recovery', 'merged-other', 'queue', 'confirmation', 'changed-body',
@@ -843,13 +1045,16 @@ async def test_real_publication_identity_and_recovery(world, running_app, monkey
     assert not (await act(h, row, 'abandon'))['pr_number']
 
 
-@pytest.mark.parametrize('method', ['merge', 'squash'])
+@pytest.mark.parametrize('method', ['merge', 'squash', 'rebase'])
 async def test_fake_merge_preserves_new_base_files(world, method):
     await eg.publish(world.repo, world.item())
     base = commit(world.path, 'new', 'keep me', 'new base file')
     git(world.path, 'push', 'origin', 'main')
     _green(world)
     await eg.merge({**world.repo, 'merge_method': method}, world.item(published_sha=world.commit))
+    assert world.remote_head('main') not in (world.commit, base)
+    observed = await eg.check_pr(world.repo, world.item())
+    assert observed['pr_state'] == 'merged' and observed['head_sha'] == world.commit
     assert git(world.remote, 'show', 'main:new') == 'keep me'
     assert git(world.remote, 'show', 'main:fix.py') == 'fixed = True'
     assert git(world.remote, 'show', '-s', '--format=%P', 'main').split() == ([base, world.commit] if method == 'merge' else [base])
@@ -981,7 +1186,8 @@ async def test_check_pr_reports_state_ci_feedback_and_approval(world):
     assert 'author { __typename login }' in eg.COMMENTS_QUERY
     await eg.publish(world.repo, world.item())
     st = await eg.check_pr(world.repo, world.item())
-    assert st == {"pr_base": "main", "feedback_events": [], "pr_state": "draft", "ci": "unknown", "feedback": "", "head_sha": world.commit, "approved": False}
+    assert st == {"pr_base": "main", "feedback_events": [], "pr_state": "draft", "ci": "unknown", "feedback": "", "head_sha": world.commit, "approved": False,
+                  'verified': True, 'pr_number': 101, 'pr_url': world.read()['prs'][0]['url']}
 
     world.pr(isDraft=False, reviewDecision="CHANGES_REQUESTED",
              checks=[_run("tests", "FAILURE", detailsUrl="https://ci/1"), _status("lint", "PENDING")],
@@ -1114,7 +1320,7 @@ async def test_automatic_merge_requires_an_approval_of_the_verified_head(world):
     assert e.value.code == "ENG_GH_APPROVAL" and world.calls("pr", "merge") == []
 
     world.pr(latestReviews=[_review("APPROVED", world.commit)])
-    assert await eg.merge(auto, world.item(published_sha=world.commit)) is None
+    assert (await eg.merge(auto, world.item(published_sha=world.commit)))['verified']
     assert world.read()["prs"][0]["state"] == "MERGED"
 
 
@@ -1128,13 +1334,13 @@ async def test_merge_readies_and_merges_once_under_protections(world):
     assert "policy prohibits" in e.value.message and all("--admin" not in c for c in world.calls("pr", "merge"))
 
     world.update(lambda s: s.update(merge_block=None, lose_merge=True))
-    assert await eg.merge(world.repo, world.item(published_sha=world.commit)) is None  # the lost answer is reconciled, not replayed
+    assert (await eg.merge(world.repo, world.item(published_sha=world.commit)))['verified']  # reconciled, not replayed
     st = world.read()
     assert st["prs"][0]["state"] == "MERGED" and st["merged_with"] == [[st["prs"][0]["number"], ["--merge"]]]
     merges = world.calls("pr", "merge")
     assert len(merges) == 2 and merges[-1][merges[-1].index("--match-head-commit") + 1] == world.commit
 
-    assert await eg.merge(world.repo, world.item(published_sha=world.commit)) is None
+    assert (await eg.merge(world.repo, world.item(published_sha=world.commit)))['verified']
     assert len(world.calls("pr", "merge")) == 2
 
 
@@ -1159,7 +1365,7 @@ async def test_a_queued_merge_is_not_done_until_merged_at_the_head(world):
     assert e.value.code == "ENG_GH_MERGE_QUEUED" and len(world.calls("pr", "merge")) == 1
 
     world.pr(state="MERGED", headRefOid=world.commit, mergeQueueEntry=None)
-    assert await eg.merge(world.repo, world.item(published_sha=world.commit)) is None
+    assert (await eg.merge(world.repo, world.item(published_sha=world.commit)))['verified']
     world.pr(headRefOid=world.base)
     with pytest.raises(ApiError) as e:
         await eg.merge(world.repo, world.item(published_sha=world.commit))

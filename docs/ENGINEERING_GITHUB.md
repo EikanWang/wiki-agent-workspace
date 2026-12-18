@@ -37,9 +37,9 @@ Errors are `ApiError`s: the `ENG_GH_*` / `ENG_GIT_*` codes below, or the usual `
 | `sync_issues(repo)` | every open issue (REST), paged until the last page (no cap; more than 100 000 raises `ENG_GH_TOO_MANY`), pull requests left out, each issue's comments appended to its body (author and time) | `[{number, title, body, labels: [str], url}]`, oldest first |
 | `eligible(repo, item)` | reads the issue again (REST `issues/{number}`) right before an autonomous run: it must still exist in this repository (not transferred — the answer's `repository_url` is checked — or deleted), match `item["url"]` when given, be open, be an issue, not be locked, and pass `repo["labels"]` and any additional `filters` | `bool` (`False` for an item without an issue number) |
 | `publish(repo, item)` | pushes the commit to the item branch, then creates the draft PR (`Fixes #number`, evidence, commit, hidden marker `<!-- waw-engineering-item: id -->`) or updates title and body through REST. Shortens the description first and neutralizes closing keywords in copied text. | `{pr_number, pr_url, pr_base, published_sha}` |
-| `check_pr(repo, item)` | reads the PR, reviews, threads, comments and head checks | `{pr_state, pr_base, ci, feedback, feedback_events, head_sha, approved, merge_queued?}` |
+| `check_pr(repo, item)` | reads the PR, reviews, threads, comments and head checks | `{pr_number, pr_url, pr_state, pr_base, ci, feedback, feedback_events, head_sha, verified, approved, merge_queued?, remote_head?}` |
 | `ready(repo, item)` | marks the draft ready for review, only when it is at the verified commit | `{pr_number, pr_url, pr_base, pr_state}` |
-| `merge(repo, item)` | merges, see below | `None`, only once merged |
+| `merge(repo, item)` | confirms the merged PR, including after a lost response | `{pr_number, pr_url, pr_state: "merged", pr_base, head_sha, verified: true}` |
 | `fetch_base(repo)` | fetches the scoped remote base into a fresh private ref under `refs/waw-engineering/bases/`, with no configured ref mapping | commit SHA |
 | `validate_checkout(repo, commits)` | validates configured and effective remote URLs, required objects and `merge-base --is-ancestor` for verified base/commit pairs, as at publication | `None` |
 | `issue_closed(repo, number)` | confirms closure in the original repository | boolean |
@@ -79,7 +79,7 @@ next `publish`: it is the lease for the push (see Safety), and a commit other th
     then seen at the commit, else `ENG_GH_PUSH`.
   - PR: without a recorded number list **every** PR from the branch across all states using REST. Missing
     markers and multiple candidates raise `ENG_GH_AMBIGUOUS` with the expected marker and sorted candidates
-    (`details.candidates`: number, URL, state, head, base and ownership match). Only an empty list gives
+    (`details.marker` and `details.candidates`: number, URL, state, head, base and ownership match). Only an empty list gives
     `absent: true`. A recorded or explicitly selected number must identify this branch, repository and marker
     (`ENG_GH_NOT_OURS`). Closed PRs are never replaced. A merged PR must pass the same completion checks.
   - draft: on a revision the PR's draft state is read and set back to draft on every call, not only when this call
@@ -112,20 +112,28 @@ next `publish`: it is the lease for the push (see Safety), and a commit other th
   unresolved. On timeout or cancellation send SIGTERM to the process group, allow two seconds for cleanup, then
   use SIGKILL on surviving group members even after the leader and its pipes exit. Never unlink another process's lock.
   Bound the last pipe drain to 250 ms, close the transport and reap the leader even when a child left the group.
+  Shield termination, escalation and reaping from cancellation, including cancellation during timeout cleanup.
 - **Real history.** Every Git command in this adapter uses `GIT_NO_REPLACE_OBJECTS=1`. Refuse legacy
   `info/grafts` in scoped checkouts, including during replacement validation and publication.
 - **Base refs.** Remove private fetch refs on unclaimed paths. Carry a claimed pin in the frozen launch input
   through replay and inspection; remove it on completion, initial launch rejection, refund or release.
-  Before scheduling fetches at startup, prune orphan UUID refs once per configured checkout, protecting the
-  union of all running snapshots across linked worktrees. Log failures and retry on the next startup.
+  Use `refs/waw-engineering/bases/<store UUID>/<pin UUID>` for claims. The store UUID lives in `kv_settings`
+  under `engineering:pin_store`. Before scheduling fetches prune only this store's orphan UUIDs at actual
+  checkout roots. Protect running snapshots across linked worktrees. Leave other stores and legacy unscoped
+  refs alone. Log per-path failures and retry next startup. Never prune a parent discovered above a lost checkout.
 - **Publication recovery.** Read the marked PR and branch ref from GitHub even if the checkout disappeared.
   Publish returns the same observation as recovery plus `published_sha`. Check REST against GraphQL identity,
   state, draft flag, payload and refs. Contradictions raise `ENG_GH_CHANGED`. Compare the GraphQL title and body
   against the SHA-256 fingerprint of the original payload. Check both PR and branch SHA; only a closed or merged
   PR can have a deleted branch. A queued PR may already have left draft. Preserve ordinary prose and evidence:
   only closing commands followed by numeric issue references or GitHub issue URLs are neutralized.
-  For an otherwise verified merge with only a title/body difference, return `changed_payload` (observed
-  digest) with `complete: false`. This permits explicit owner acceptance after an identical reread.
+  Only during incomplete publication, return `payload` (observed digest) and, for an otherwise verified merge
+  with only a title/body difference, `changed_payload` with `complete: false`. This permits explicit acceptance
+  after an identical reread. After completion, including restoration of an incomplete open PR, title and prose
+  can change freely. Every merge confirmation checks the PR number in the configured repository, same head
+  repository, head branch, marker, verified PR head SHA and target. Squash and rebase change the base SHA;
+  never compare the merge commit with the verified PR head. A branch lookup is repeated for a confirmation
+  that observed the live branch; ordinary known-PR reads remain independent of branch deletion.
 - **Feedback.** `feedback_events` carries `{id, head, text}` per actionable review, thread (latest reply),
   comment, failed check and base conflict. Reviews retain the reviewed commit; checks use their queried SHA.
   Thread `content` excludes rendered position. Comment authors use GraphQL `__typename` to identify bots.

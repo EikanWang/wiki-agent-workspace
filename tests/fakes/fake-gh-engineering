@@ -34,7 +34,7 @@ def fields(args):
 
 
 def head(st, pr):
-    if pr['state'] == 'OPEN':
+    if pr['state'] == 'OPEN' and pr.get('headRepo', st['slug']).lower() == st['slug'].lower():
         pr['headRefOid'] = head_of(st, pr['headRefName']) or pr['headRefOid']
     return pr['headRefOid']
 
@@ -85,6 +85,8 @@ def graphql(st, v, q):
                                      "isCrossRepository", "mergeable", "mergeStateStatus", "reviewDecision",
                                      "autoMergeRequest", "mergeQueueEntry")}
         out["headRefOid"] = head(st, p)
+        if p.get('headRepo', st['slug']).lower() != st['slug'].lower():
+            out['isCrossRepository'] = True
         out["baseRefOid"] = head_of(st, p["baseRefName"])
         stamp = subprocess.check_output(["git", "--git-dir", st["remote"], "show", "-s", "--format=%ct", out["headRefOid"]], text=True)
         date = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(stamp)))
@@ -171,7 +173,8 @@ def pr(st, args):
         hd, base = opt(rest, "--head"), opt(rest, "--base")
         if not head_of(st, hd):
             return fail(f"pull request create failed: GraphQL: Head sha can't be blank, No commits between {base} and {hd}")
-        if any(p["headRefName"] == hd and p["state"] == "OPEN" for p in st["prs"]):
+        if any(p['headRefName'] == hd and p['state'] == 'OPEN' and p['baseRefName'] == base
+               and p.get('headRepo', st['slug']).lower() == st['slug'].lower() for p in st['prs']):
             return fail(f"a pull request for branch \"{hd}\" into branch \"{base}\" already exists")
         n = max([p["number"] for p in st["prs"]] + [st.get("next", 100)]) + 1
         url = f"https://github.com/{st['slug']}/pull/{n}"
@@ -199,7 +202,7 @@ def pr(st, args):
             return fail(f"Pull request #{n} is not mergeable")
         if st.get("merge_block"):
             return fail(st["merge_block"])
-        if opt(rest, "--match-head-commit") != head_of(st, p["headRefName"]):
+        if opt(rest, "--match-head-commit") != head(st, p):
             return fail("GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)")
         st.setdefault("merged_with", []).append([n, [a for a in rest if a in ("--squash", "--merge", "--rebase")]])
         if st.get("queue_merges"):
@@ -207,13 +210,18 @@ def pr(st, args):
             return 0
         if st.get("pending_merge"):
             return 0
-        p["headRefOid"] = head_of(st, p["headRefName"])
         git = ["git", "--git-dir", st["remote"]]
         base = head_of(st, p["baseRefName"])
         if '--rebase' in rest:
-            if subprocess.run([*git, 'merge-base', '--is-ancestor', base, p['headRefOid']]).returncode:
-                return fail('fake gh only supports fast-forward rebases')
-            merged = p['headRefOid']
+            merged = base
+            commits = subprocess.check_output([*git, 'rev-list', '--reverse', '--no-merges', base + '..' + p['headRefOid']], text=True)
+            for sha in commits.splitlines():
+                result = subprocess.run([*git, 'merge-tree', '--write-tree', '--merge-base=' + sha + '^', merged, sha], capture_output=True, text=True)
+                if result.returncode:
+                    return fail('Cannot rebase these histories')
+                message = subprocess.check_output([*git, 'log', '-1', '--format=%B', sha], text=True)
+                merged = subprocess.check_output([*git, '-c', 'user.name=GitHub', '-c', 'user.email=github@example.com',
+                                                  'commit-tree', result.stdout.strip(), '-p', merged, '-m', message], text=True).strip()
         else:
             result = subprocess.run([*git, 'merge-tree', '--write-tree', base, p['headRefOid']], capture_output=True, text=True)
             if result.returncode:

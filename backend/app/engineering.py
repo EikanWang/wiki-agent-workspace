@@ -15,7 +15,7 @@ from .github_hub import require_owner, require_owner_mutating
 
 router = APIRouter(prefix="/engineering")
 
-ACTIONS = ("queue", "hold", "retry", "publish", "refresh", "merge", "revise", "edit", "ready", "abandon", "release-launch")
+ACTIONS = q.ACTIONS
 
 
 def _body(body: Any) -> dict[str, Any]:
@@ -117,21 +117,32 @@ async def dispatch(rid: str, request: Request, body: Any = Body(None), auth: tup
     ctx = auth[0]
     b = _body(body)
     ids = b.get("ids")
+    observations = b.get('observation', {})
+    if not isinstance(observations, dict) or not all(isinstance(v, str) for v in observations.values()):
+        raise ApiError(400, 'VALIDATION_ERROR', 'observation: a map of item ids to tokens', location='observation')
     if ids is not None and (not isinstance(ids, list) or len(ids) > 5000 or not all(isinstance(x, str) for x in ids)):
         raise ApiError(400, "VALIDATION_ERROR", "ids: a list of item ids", location="ids")
     with ctx.db.read() as s:
         q._repo(s, rid)
         rows = q._repo_items(s, rid)
-        pick = [i.id for i in rows if (i.id in ids if ids is not None else i.status == "backlog")]
+        pick = {i.id: i.status for i in rows if (i.id in ids if ids is not None else i.status == 'backlog')}
     if ids is not None and len(pick) != len(set(ids)):
         raise ApiError(400, "VALIDATION_ERROR", "ids: items of this repository", location="ids")
-    queued, skipped = [], []
-    for iid in pick:
+    results = {'queued': [], 'merged': [], 'released': [], 'skipped': [], 'statuses': {}}
+    for iid, prior in pick.items():
         try:
-            queued.append((await q.queue_item(request.app, iid))['id'])
+            row = await q.queue_item(request.app, iid, observations.get(iid, ''))
+            status = results['statuses'][iid] = row['status']
+            if status == prior or status == 'held':
+                results['skipped'].append(dict(id=iid, code=row['reason_code'], message=row['detail']))
+            else:
+                results[status if status in ('queued', 'merged') else 'released'].append(iid)
         except ApiError as exc:
-            skipped.append({"id": iid, "code": exc.code, "message": exc.message})
-    return {"queued": queued, "skipped": skipped}
+            with ctx.db.read() as s:
+                current = s.get(q.Item, iid)
+                results['statuses'][iid] = current.status if current else None
+            results['skipped'].append({"id": iid, "code": exc.code, "message": exc.message})
+    return results
 
 
 @router.post("/items/{iid}/{action}")
@@ -142,7 +153,7 @@ async def item_action(iid: str, action: str, request: Request, body: Any = Body(
     if action not in ACTIONS:
         raise ApiError(404, "NOT_FOUND", f"unknown action {action}")
     if action == "queue":
-        return await q.queue_item(app, iid)
+        return await q.queue_item(app, iid, b.get('observation', ''))
     if action == "hold":
         return q.hold_item(ctx, iid)
     if action == "retry":
@@ -160,7 +171,8 @@ async def item_action(iid: str, action: str, request: Request, body: Any = Body(
     if action == 'release-launch':
         return await q.release_launch(app, iid)
     try:
-        return (await q.refresh_item(app, iid, abandon=action == 'abandon', number=b.get('pr_number'))) or {'ok': True}
+        return (await q.refresh_item(app, iid, abandon=action == 'abandon', number=b.get('pr_number'),
+                                     observation=b.get('observation', ''))) or {'ok': True}
     except ApiError:
         raise
     except Exception as exc:  # noqa: BLE001

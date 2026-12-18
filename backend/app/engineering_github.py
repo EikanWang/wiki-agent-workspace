@@ -179,9 +179,8 @@ async def _process(*args: str, timeout: float, **kwargs: Any) -> tuple[int, str,
     proc = await asyncio.create_subprocess_exec(*args, **kwargs, start_new_session=True,
                                                 stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
                                                 stderr=asyncio.subprocess.PIPE)
-    try:
-        out, err = await asyncio.wait_for(proc.communicate(), timeout)
-    except (asyncio.CancelledError, TimeoutError):
+
+    async def cleanup():
         try:
             os.killpg(proc.pid, signal.SIGTERM)
         except ProcessLookupError:
@@ -205,7 +204,21 @@ async def _process(*args: str, timeout: float, **kwargs: Any) -> tuple[int, str,
                 await asyncio.wait_for(proc.communicate(), 0.25)
             except TimeoutError:
                 proc._transport.close()
-                await asyncio.wait_for(proc.wait(), 1)
+                await proc.wait()
+
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), timeout)
+    except (asyncio.CancelledError, TimeoutError):
+        task = asyncio.create_task(cleanup())
+        cancelled = None
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError as exc:
+                cancelled = exc
+        task.result()
+        if cancelled:
+            raise cancelled
         raise
     return proc.returncode or 0, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
 
@@ -420,7 +433,8 @@ async def issue_closed(repo: dict, number: int) -> bool:
 async def fetch_base(repo: dict) -> str:
     r = _repo(repo)
     remote = await scoped_remote(r)
-    ref = f"refs/waw-engineering/bases/{uuid.uuid4().hex}"
+    store = repo.get('_claim') or uuid.uuid4().hex
+    ref = f"refs/waw-engineering/bases/{uuid.UUID(hex=store).hex}/{uuid.uuid4().hex}"
     try:
         await _git(r["path"], "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--no-prune",
                    "--refmap=", "--", remote, f"+refs/heads/{r['base']}:{ref}")
@@ -437,14 +451,18 @@ async def fetch_base(repo: dict) -> str:
 
 async def release_base(repo: dict) -> None:
     ref = repo.get('base_ref', '')
-    if (re.fullmatch(r'refs/waw-engineering/bases/[0-9a-f]{32}', ref)
+    if (re.fullmatch(r'refs/waw-engineering/bases/[0-9a-f]{32}/[0-9a-f]{32}', ref)
             and not (await _git(repo['path'], 'show-ref', '--verify', '--quiet', ref, check=False))[0]):
         await _git(repo['path'], 'update-ref', '--no-deref', '-d', ref)
 
 
-async def prune_bases(path: str, live: set[str]) -> None:
-    """Only the private UUID namespace belongs to Engineering. Never follow symbolic refs."""
-    _, refs, _ = await _git(path, 'for-each-ref', '--format=%(refname)', 'refs/waw-engineering/bases/')
+async def prune_bases(path: str, store: str, live: set[str]) -> None:
+    """Only prune this database's namespace, never refs in a discovered ancestor."""
+    _, root, _ = await _git(path, 'rev-parse', '--show-toplevel')
+    if root.rstrip('\n') != path:
+        return
+    prefix = f'refs/waw-engineering/bases/{uuid.UUID(hex=store).hex}/'
+    _, refs, _ = await _git(path, 'for-each-ref', '--format=%(refname)', prefix)
     errors = []
     for ref in set(refs.splitlines()) - live:
         try:
@@ -508,7 +526,14 @@ def _rest_pr(p: dict[str, Any], slug: str) -> dict[str, Any]:
 
 
 def _ours(pr: dict[str, Any], it: dict[str, Any]) -> bool:
-    return marker(it["id"]) in (pr.get("body") or "") and not pr.get("isCrossRepository") and pr.get("headRefName") == it["branch"]
+    return (not it.get('pr_number') or pr['number'] == it['pr_number']) and marker(it['id']) in (pr.get('body') or '') and (
+        not pr.get('isCrossRepository') and pr.get('headRefName') == it['branch'])
+
+
+def _verified_pr(r: dict, it: dict, pr: dict) -> bool:
+    """H. Positive confirmations always verify ownership, target and PR head, never the merge commit."""
+    return (_ours(pr, it) and pr['baseRefName'] == r['base'] and bool(it['commit'])
+            and pr['headRefOid'] == it['commit'])
 
 
 def _pulls_path(r: dict[str, Any], branch: str) -> str:
@@ -536,14 +561,14 @@ async def _find(r: dict, it: dict) -> dict | None:
         prs = [_rest_pr(x, r['slug']) for x in rows]
     if not prs:
         return None
-    if len(prs) != 1 or not _ours(prs[0], it) or (it['pr_number'] and prs[0]['number'] != it['pr_number']):
+    if len(prs) != 1 or not _ours(prs[0], it):
         candidates = [dict(pr_number=p['number'], pr_url=p['url'], pr_state=p['state'].lower(),
                            head_sha=p['headRefOid'], pr_base=p['baseRefName'], marked=_ours(p, it))
                       for p in sorted(prs, key=lambda row: row['number'])]
         seen = ', '.join(f"#{p['pr_number']} {p['pr_url']} ({p['pr_state']}, head {p['head_sha']})" for p in candidates)
         code = 'ENG_GH_NOT_OURS' if it['pr_number'] else 'ENG_GH_AMBIGUOUS'
         raise EngineeringGitHubError(code, f"Cannot identify the PR for {it['branch']}: {seen}. Expected marker: {marker(it['id'])}",
-                                     {'candidates': candidates})
+                                     {'candidates': candidates, 'marker': marker(it['id'])})
     return prs[0]
 
 
@@ -659,16 +684,20 @@ async def _publication_pr(r, it):
     return pr
 
 
-async def publication(repo: dict, item: dict) -> dict:
-    """Read-only recovery, including a push without a PR and a partially updated revision."""
-    r, it = _repo(repo, local=False), _item(item, commit=False)
-    first = await _find(r, it)
+async def _branch_head(r: dict, it: dict) -> str | None:
     owner, name = r['slug'].split('/')
     data = await _graphql('''query EngineeringBranch($owner:String!, $name:String!, $ref:String!) {
         repository(owner:$owner,name:$name) { ref(qualifiedName:$ref) { target { oid } } } }''',
         owner=owner, name=name, ref='refs/heads/' + it['branch'])
     ref = data['repository']['ref']
-    head = ref['target']['oid'] if ref else None
+    return ref['target']['oid'] if ref else None
+
+
+async def publication(repo: dict, item: dict) -> dict:
+    """Read-only recovery, including a push without a PR and a partially updated revision."""
+    r, it = _repo(repo, local=False), _item(item, commit=False)
+    first = await _find(r, it)
+    head = await _branch_head(r, it)
     if not first:
         return {'remote_head': head, 'absent': True}
     status, pr = await _status(r, it, first)
@@ -678,10 +707,12 @@ async def publication(repo: dict, item: dict) -> dict:
         status['merge_queued'] = True
     expected = it['fingerprint'] if 'fingerprint' in it else fingerprint(r, it)
     payload = _fingerprint(pr['title'], pr['body'])
-    verified = (pr['baseRefName'] == r['base'] and pr['headRefOid'] == it['commit']
+    verified = (status['verified']
                 and (head == it['commit'] or (not head and status['pr_state'] in ('merged', 'closed'))))
     complete = (verified and payload == expected
                 and (pr['isDraft'] or pr['state'] != 'OPEN' or _queued(pr) or it['published_sha'] == it['commit']))
+    if not complete:
+        status['payload'] = payload
     if verified and pr['state'] == 'MERGED' and expected and payload != expected:
         status['changed_payload'] = payload
     return {**status, "remote_head": head, "pr_number": pr["number"], "pr_url": pr["url"], "complete": complete}
@@ -868,6 +899,7 @@ async def _status(r: dict[str, Any], it: dict[str, Any], found=None) -> tuple[di
         state = "conflict" if pr.get("mergeable") == "CONFLICTING" else "draft" if pr.get("isDraft") else "open"
     events = _feedback(d, it) if pr.get("state") == "OPEN" else []
     return {"pr_base": pr.get("baseRefName") or "", "feedback_events": events, "pr_state": state, "ci": _ci(d["checks"], d["rollup"]),
+            'verified': _verified_pr(r, it, pr), 'pr_number': pr['number'], 'pr_url': found['url'],
             "feedback": "\n\n".join(e["text"] for e in events),
             "head_sha": pr.get("headRefOid") or "", "approved": _approved(d)}, pr
 
@@ -875,6 +907,8 @@ async def _status(r: dict[str, Any], it: dict[str, Any], found=None) -> tuple[di
 async def check_pr(repo: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
     """Where the item's PR stands: pr_state, ci, actionable feedback, head_sha, approved (of that head)."""
     st, pr = await _status(_repo(repo, local=False), _item(item, commit=False))
+    if item.get('_track_branch'):
+        st['remote_head'] = await _branch_head(repo, item)
     if _queued(pr):
         st["merge_queued"] = True
     return st
@@ -946,37 +980,45 @@ async def _merge_checks(r: dict, it: dict, *, final=False) -> dict:
     return pr
 
 
-async def merge(repo: dict[str, Any], item: dict[str, Any]) -> None:
+async def merge(repo: dict[str, Any], item: dict[str, Any]) -> dict:
     r, it = _repo(repo), _item(item)
     it['require_lease'] = True
     pr = await _merge_checks(r, it)
-    if pr['state'] == 'MERGED':
-        return None
     n = it['pr_number'] = int(pr['number'])
+
+    def confirmation(p):
+        _target(r, p)
+        _same_head(p['headRefOid'], it, n)
+        if not _verified_pr(r, it, p):
+            raise EngineeringGitHubError('ENG_GH_NOT_OURS', f"Pull request changed or closed; refresh it. Expected marker: {marker(it['id'])}")
+        return dict(pr_number=n, pr_url=p['url'], pr_state='merged', pr_base=r['base'], head_sha=p['headRefOid'], verified=True)
+
+    if pr['state'] == 'MERGED':
+        return confirmation(pr)
     if pr.get('isDraft'):
         await _set_draft(r, n, False, it)
     method = await _merge_method(r)
 
     async def merged():
-        p = await _rest_view(r, n)
-        _target(r, p)
-        return "done" if p["state"] == "MERGED" and p["headRefOid"] == it["commit"] else None
+        p = await _require_pr(r, it)
+        if p['state'] == 'MERGED':
+            confirmation(p)
+            return 'done'
 
     await _gh(["pr", "merge", str(n), "--repo", r["slug"], f"--{method}", "--match-head-commit", it["commit"]],
               repo=r, step="merge", reconcile=merged, validate=lambda: _merge_checks(r, it, final=True))
-    after = await _rest_view(r, n)
+    after = await _require_pr(r, it)
     _target(r, after)
 
     if after["state"] == "MERGED":
-        _same_head(after["headRefOid"], it, n)
-        return None
+        return confirmation(after)
     # A successful CLI exit alone does not establish a queue entry. Without a positive observation,
     # a later OPEN result cannot distinguish queue removal from a still-pending request.
     latest, current = await _status(r, it)
     _target(r, current)
     _same_head(latest["head_sha"], it, n)
     if latest["pr_state"] == "merged":
-        return None
+        return confirmation(current)
     if _queued(current):
         raise EngineeringGitHubError("ENG_GH_MERGE_QUEUED", f"GitHub queued PR #{n} to merge", status=202)
     raise EngineeringGitHubError("GH_UNCERTAIN", f"GitHub has not confirmed merge or queue entry for PR #{n}", status=502)
