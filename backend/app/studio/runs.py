@@ -256,6 +256,8 @@ def _check_bindings(db, actor: str, project: str, rev_id: str) -> None:
 
 def recover(host: Host) -> list[str]:
     """After a restart: complete interrupted launches. (The engine's own `recover` resumes the runs.)"""
+    from .host import interrupt_dispatches
+    host.session.write(interrupt_dispatches)
     # The mission driver reconciles its own reservations. A cancelled attempt must be discarded
     # before an interrupted launch can start. Other Studio launches recover as usual.
     rids = host.session.read(lambda db: [r[0] for r in db.execute(

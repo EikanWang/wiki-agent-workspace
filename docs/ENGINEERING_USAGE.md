@@ -34,7 +34,12 @@ What is counted:
   * an attempt with a missing or `absent` report, such as an attempt of the host CLI provider;
   * a running engine or an outstanding provider call, even after cancellation. Studio migration 017 adds
     `pending_dispatch(call_id, run_id)` for each invocation and its root run. A reservation is removed in
-    the same transaction that records usage. An interrupted call without a final record remains unknown;
+    the same transaction that records usage. Cancellation before reservation prevents the call. If reservation
+    wins first, even a cancelled run remains in flight until finalization. An audit or usage extraction failure
+    records the provider attempt with unknown usage. At server startup, before engines resume, Studio converts
+    each orphan reservation into one permanent dispatch record marked interrupted, with unknown usage. Schema
+    017 has only a call ID and root run, so these records use an `interrupted:<call ID>` operation, unknown
+    provider and model, and the recovery time;
   * a mission ID that is not in the project;
   * a Studio store that cannot be opened.
 * **Dollars.** No Studio record stores a dollar amount, and no prices are assumed. `cost_usd` is therefore
@@ -55,4 +60,7 @@ limit of `0` disables that limit. A negative or non-numeric limit blocks with an
 
 A dollar limit therefore blocks every further attempt after the first dispatch until a provider records
 dollar amounts. In-progress attempts continue; the gate applies only to new attempts. Raising or clearing a
-limit is an explicit owner decision.
+limit is an explicit owner decision. Raising a limit can resolve exhaustion when usage is known. An interrupted
+call leaves the issue's total incomplete permanently. Review the mission and clear the repository token limit
+(`0`) to authorize another attempt with unknown usage. This disables the gate for **all** issues in that
+repository until you set a limit again.

@@ -121,6 +121,12 @@ def collect(db, project: str, mission_ids: list[str]) -> dict[str, Any]:
 
     total = summarise(every)
     reasons = []
+    interrupted = sum(a['op_id'].startswith('interrupted:') for a in atts)
+    if interrupted:
+        reasons.append(f'{interrupted} provider call(s) interrupted; usage unknown. Review the issue and clear '
+                       'the repository token limit to allow another attempt')
+    if any('usage extraction failed' in (dict(a).get('error') or '') for a in atts):
+        reasons.append('Provider audit or usage extraction failed; usage unknown')
     if missing:
         reasons.append(f"{len(missing)} mission(s) not found in this project")
     if total["opaque"]:

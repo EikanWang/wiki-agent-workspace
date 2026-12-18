@@ -32,6 +32,10 @@ rehearsal. With `live_model={"provider": ..., "model": ...}` the engineer and QA
 provider is enabled. The closing summary is always canned: the team's coordinator makes no decision. Replaying the
 same `request_id` returns the same team.
 
+`teams()` and `provision()` return `project_id`, `project_name`, `team_id`, `name`, `description`,
+`rehearsal` and `provider`. A rehearsal has `rehearsal: true`, an empty provider and a description that
+identifies the simulation. The provider comes from the workers' pinned live models, excluding the coordinator.
+
 A real engineer must be able to edit files and run `git commit` in its working directory. QA only needs to read
 and run commands. Configure the agent CLI's own permissions accordingly; Studio does not sandbox the CLI.
 
@@ -39,27 +43,35 @@ and run commands. Configure the agent CLI's own permissions accordingly; Studio 
 
 `launch(app, repo, item)` creates one mission per issue attempt. Its request id is derived from `repo.id`,
 `item.id` and `item.attempt`, so a repeated call, a second caller or a call after a restart finds the same mission.
-A replay with another team, or one whose recorded mission no longer matches, is refused (fail closed).
+The receipt covers the complete frozen `repo` and `item` objects. Changing any field under that key causes
+a conflict. An older receipt that cannot prove the input also conflicts; inspect the original mission by identity.
 
 1. **Snapshot.** The team is frozen as Studio freezes any launch. `repo.path` at `repo.base` is resolved to a
    commit (`base_sha`) and set as the target of both pools in the mission's snapshot only; the library is not
-   changed.
+   changed. When resolving by name, only `refs/heads/<base>` qualifies. A tag cannot stand in for a branch.
 2. **Engineer worktree.** The mission starts paused. In the background the engineer's worktree is created under
    `<state>/task-forces/<store>/<mission>/worktrees/` on branch `waw-force/<mission>/implement`. It starts at
    `base_sha`, or at `item.commit` when that commit contains `base_sha` (a follow-up attempt). Then `repo.setup`
    runs there with `/bin/sh -c` and `WAW_ENGINEERING_ROLE=engineer`. Setup must exit 0 and leave tracked files
    unchanged; build outputs should be git-ignored. If setup fails, the mission is cancelled and reported as failed
-   with the log tail. Only after that is the mission resumed.
+   with the last 4,000 bytes of combined output, decoded with replacement. Setup has a 30-minute limit;
+   its process group is stopped and reaped on exit, timeout or cancellation. Git status is limited to 256 KiB
+   and setup may leave at most 500 untracked files. Ignore generated files if the checkout exceeds these limits.
+   Only after successful setup is the mission resumed.
 3. **Engineer handoff.** When the engineer's attempt passes its stage gate, the integration checks that the
    worktree is still on its branch, that it has no uncommitted or untracked files (beyond those setup left), that
    HEAD is a new commit on top of `base_sha`, and that any `Commit: <sha>` line in the reply names HEAD. If any
    check fails, the attempt is sent back (`revise`) with the reason.
-4. **QA checkout.** The QA branch `waw-force/<mission>/verify` is created or hard-reset to the engineer's commit,
-   cleaned (`git clean -fd`), and setup runs again (`WAW_ENGINEERING_ROLE=qa`). Only then is `implement`
-   approved, so QA always starts on a fresh checkout of the actual SHA.
-5. **QA verdict.** QA passes with `Verdict: PASS` plus an `Evidence:` line. The integration accepts it only if
-   the QA checkout is still exactly that commit with no changes, and the engineer branch has not moved. Otherwise
-   the checkout is reset and QA runs again. `REWORK: <reason>` returns the work to the engineer. Each new engineer
+4. **QA checkout.** Before every QA attempt, including retries, the integration checks the previous checkout,
+   clears generated output including ignored files (`git clean -ffdx` in the dedicated QA worktree), checks out
+   the candidate on `waw-force/<mission>/verify`, runs setup (`WAW_ENGINEERING_ROLE=qa`) and records the new
+   untracked baseline. It checks the repository, branch, exact HEAD and cleanliness after setup, before each
+   dispatch (including resumed turns) and at completion. The handoff and QA attempt record the observed HEAD.
+   A changed revision or edits stop the mission. Inspect the preserved worktree before starting another attempt.
+5. **QA verdict.** QA must give exactly one `Verdict: PASS` line and one `Evidence: <full SHA> <commands>: passed`
+   line. The result may include a count, e.g. `pytest: 3 passed`. Conflicting verdicts, a different SHA,
+   truncated output or missing checks cannot authorize publication. A failed run or unclear report on a clean
+   checkout gets a freshly prepared retry while attempts remain. `REWORK: <reason>` returns the work to the engineer. Each new engineer
    commit supersedes the previous handoff, so earlier QA results and evidence never count for it.
 6. **Result.** Once QA is accepted, the mission is `verified` with the commit, the engineer branch, `base_sha`
    and the evidence. Studio then writes its closing summary; the result does not wait for it.

@@ -100,7 +100,9 @@ class LocalModel:
             request["tools"] = box.manifest()
             try:
                 access.check_dispatch(self.host, hc, request, box)
-                call_id = self.host.session.write(_reserve_dispatch, root)
+                from .force_runner import check_engineering_dispatch
+                check_engineering_dispatch(self.host, root)
+                call_id = self.host.session.write(_reserve_dispatch, root, hc.run.id)
                 invoked = True
                 c0 = hc.now()
                 # a provider takes the Toolbox when its `answer` accepts one (a subclass may override it without)
@@ -163,20 +165,32 @@ class LocalModel:
             raise
         finally:
             t1 = time.time()
+            audit_failed = False
             if box is not None:
-                access.record_assembled(self.host, hc, box, request, invoked, error or state)
+                try:
+                    access.record_assembled(self.host, hc, box, request, invoked, error or state)
+                except Exception:
+                    audit_failed = True
             # the ledger holds only requests a provider saw (an injected failure stands for the test double's own);
             # nothing for an attempt refused or failed before dispatch
             if invoked or state == "transient" or str(error).startswith("provider_failed:"):
+                try:
+                    reports = (inst.usage(request, reply) if hasattr(inst, 'usage') and reply else
+                               [{"metric": m, "report": "absent", "value": None, "unit": "token"}
+                                for m in getattr(inst, "reports", ())])
+                    estimates = usage.estimates(pdesc, data, reply)
+                except Exception:
+                    audit_failed = True
+                if audit_failed:
+                    reports, estimates = [], []
+                    error = (error or '') + ' audit or usage extraction failed; usage unknown'
                 self.host.session.write(_record_dispatch, {
                     "call_id": call_id,
                     "run": root, "op": hc.op_id, "attempt": attempt, "provider": prof.get("provider") or "",
                     "model": role.model, "state": state, "error": error, "t0": t0, "t1": t1, "data": data,
-                    "usage": inst.usage(request, reply) if inst is not None and hasattr(inst, "usage") and reply else
-                    [{"metric": m, "report": "absent", "value": None, "unit": "token"}
-                     for m in getattr(inst, "reports", ())] if inst is not None else [],
+                    "usage": reports,
                     "source": pdesc.get("ref") if pdesc else "", "mode": settings.get("usageMode"),
-                    "estimate": usage.estimates(pdesc, data, reply)})
+                    "estimate": estimates})
 
 
 class Toolbox:
@@ -414,10 +428,24 @@ def _transient_count(db, op_id: str) -> int:
     return db.execute("SELECT count(*) FROM dispatch_record WHERE op_id=? AND state='transient'", (op_id,)).fetchone()[0]
 
 
-def _reserve_dispatch(db, root: str) -> str:
+def _reserve_dispatch(db, root: str, invocation: str) -> str:
+    # A parent can be waiting for its child. Cancellation and reservation share the store write lock.
+    states = dict(db.execute('SELECT id,status FROM wf_runs WHERE id IN (?,?)', (root, invocation)))
+    if states.get(root) not in ('running', 'waiting') or states.get(invocation) != 'running':
+        raise Fail('dispatch_stopped', 'The run stopped before provider dispatch.', 'blocked')
     call_id = service.new_id()
     db.execute("INSERT INTO pending_dispatch(call_id,run_id) VALUES(?,?)", (call_id, root))
     return call_id
+
+
+def interrupt_dispatches(db) -> None:
+    """Startup only, before any engines resume. Schema 017 knows only the root and call ID."""
+    now = time.time()
+    for call, root in db.execute('SELECT call_id,run_id FROM pending_dispatch').fetchall():
+        _record_dispatch(db, dict(call_id=call, run=root, op='interrupted:' + call, attempt=1,
+                                  provider='unknown', model='unknown', state='permanent',
+                                  error='Provider call interrupted; usage unknown', t0=now, t1=now,
+                                  data={}, source='unknown', usage=[]))
 
 
 def _record_dispatch(db, r: dict[str, Any]) -> None:

@@ -12,7 +12,7 @@ docs/ENGINEERING_TEAMS.md, `problems`). One issue attempt is one mission of a `h
   exact commit and prepares (reset, clean, setup) before it approves `implement`; QA cannot start earlier. QA
   answers `Verdict: PASS` with an `Evidence:` line, or `REWORK: <reason>`, which returns the work to the engineer
   (Studio's stage rework) and invalidates the handoff. A QA result counts only when the QA checkout still is that
-  commit, clean, and the engineer branch has not moved; anything else resets the QA checkout and runs QA again.
+  commit, clean, and the engineer branch has not moved. Preserve changed checkouts for diagnosis.
 
 Everything is durable in the store: the mission is created paused under a deterministic request id of (repo id,
 item id, attempt) together with its `engineering` state, so a replay, a second caller or a restart finds the same
@@ -29,13 +29,18 @@ import json
 import logging
 import os
 import re
+import selectors
+import signal
 import subprocess
+import sys
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
 from .errors import ApiError
 from .studio import force_catalog, force_insights, force_runner, force_runtime as runtime, force_schedule
-from .studio import force_stage, service
+from .studio import force_stage, release, service
 
 log = logging.getLogger(__name__)
 
@@ -46,12 +51,13 @@ OWNER = service.OWNER
 GIT_TIMEOUT = 120
 SETUP_TIMEOUT = 1800
 MAX_UNTRACKED = 500
+STATUS_LIMIT = 256 * 1024
 LOG_TAIL = 4000
 PREP_ATTEMPT = {"id": "prep", "template": ""}  # a targeted task's worktree does not depend on its attempt
 BODY_LIMIT = 12000
 SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 COMMIT_LINE = re.compile(r"[-*+]?\s*\**commit\**\s*:\s*`?([0-9a-fA-F]{7,64})`?\.?", re.I)
-VERDICT_LINE = re.compile(r"[-*+]?\s*\**verdict\**\s*:\s*\**\s*(pass|passed|fail|failed)\b.*", re.I)
+VERDICT_LINE = re.compile(r"verdict:\s*(pass|fail)", re.I)
 
 
 # ====================================================================== store access
@@ -119,6 +125,26 @@ def _describe(force: dict[str, Any]) -> str:
             f"{force['maxAttempts']} attempts per stage.")
 
 
+def _provider(db, lib, force) -> str:
+    """Follow the saved workers' immutable pins, excluding the canned coordinator."""
+    templates = {p['template'] for p in force['pools'] if any(s['pool'] == p['id'] for s in force['stages'])}
+    todo = [t['workflow'] for t in lib['templates'] if t['id'] in templates]
+    seen, providers = set(), set()
+    while todo:
+        rid = todo.pop()
+        if rid in seen:
+            continue
+        seen.add(rid)
+        row = release._rev(db, rid)
+        if row and row['kind'] == 'model':
+            body = json.loads(row['body'])
+            if body.get('provider') == 'provider.host-cli@1':
+                providers.add(body['settings']['provider'])
+        else:
+            todo.extend(pin for _, pin in release._pins(db, rid))
+    return ', '.join(sorted(providers))
+
+
 def _teams(db) -> list[dict[str, Any]]:
     out = []
     for p in service.list_projects(db, OWNER):
@@ -127,8 +153,11 @@ def _teams(db) -> list[dict[str, Any]]:
         _, lib = force_catalog._stored(db, p["project"])
         for f in lib["forces"]:
             if not problems(f):
+                provider = _provider(db, lib, f)
                 out.append({"project_id": p["project"], "team_id": f["id"], "name": f["name"],
-                            "description": _describe(f)})
+                            "project_name": p['name'], "provider": provider, "rehearsal": not provider,
+                            "description": _describe(f) if provider else
+                            'Simulated rehearsal: workers give scripted replies and make no code changes.'})
     return out
 
 
@@ -156,7 +185,7 @@ async def teams(app: Any) -> list[dict[str, Any]]:
 # ====================================================================== git
 def _git(cwd: Path | str, *args: str, check: bool = True) -> subprocess.CompletedProcess:
     try:
-        p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=GIT_TIMEOUT,
+        p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, errors='replace', timeout=GIT_TIMEOUT,
                            stdin=subprocess.DEVNULL, env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"})
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ApiError(409, "engineering_git", f"git {args[0]} failed in {cwd}: {exc}") from None
@@ -176,23 +205,107 @@ def _ancestor(cwd: Path | str, older: str, newer: str) -> bool:
     return _git(cwd, "merge-base", "--is-ancestor", older, newer, check=False).returncode == 0
 
 
+# Linux: only the private supervisor adopts setup's orphaned grandchildren. Setting PR_SET_CHILD_SUBREAPER
+# on the server itself would interfere with unrelated CLI processes. The supervisor is outside the shell group.
+_SUPERVISE = '''
+import ctypes, os, signal, subprocess, sys
+if ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) != 0:
+    sys.exit('Could not supervise repository setup')
+stopping = False
+def stop(*args):
+    global stopping
+    stopping = True
+signal.signal(signal.SIGTERM, stop)
+shell = subprocess.Popen(sys.argv[1:], process_group=0)
+while not stopping:
+    try:
+        shell.wait(timeout=.1)
+        break
+    except subprocess.TimeoutExpired:
+        pass
+try:
+    os.killpg(shell.pid, signal.SIGKILL)
+except ProcessLookupError:
+    pass
+rc = shell.wait()
+while True:
+    try:
+        os.waitpid(-shell.pid, 0)
+    except ChildProcessError:
+        break
+sys.exit(rc)
+'''
+
+
+def _stream(ws, args, timeout, *, role=None, cancelled=None):
+    """Bound memory while draining the pipe. Keep status whole or refuse it; keep only setup's tail."""
+    env = {**os.environ, 'GIT_TERMINAL_PROMPT': '0'}
+    if role:
+        env['WAW_ENGINEERING_ROLE'] = role
+        args = [sys.executable, '-I', '-S', '-c', _SUPERVISE, *args]
+    else:
+        env['LC_ALL'] = 'C'
+    buf, err = bytearray(), bytearray()
+    deadline = time.monotonic() + timeout
+    with subprocess.Popen(args, cwd=ws, env=env, start_new_session=True, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT if role else subprocess.PIPE) as p, \
+            selectors.DefaultSelector() as sel:
+        sel.register(p.stdout, selectors.EVENT_READ)
+        if p.stderr:
+            sel.register(p.stderr, selectors.EVENT_READ)
+        try:
+            while sel.get_map() or p.poll() is None:
+                if cancelled and cancelled():
+                    raise ApiError(409, 'engineering_setup', 'Repository setup cancelled.')
+                if time.monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired(args, timeout, bytes(buf))
+                for key, _ in sel.select(.1):
+                    chunk = os.read(key.fd, 65536)
+                    if not chunk:
+                        sel.unregister(key.fd)
+                    if key.fileobj is p.stderr:
+                        err.extend(chunk)
+                        del err[:-LOG_TAIL]
+                        continue
+                    buf.extend(chunk)
+                    if role:
+                        del buf[:-LOG_TAIL]
+                    elif len(buf) > STATUS_LIMIT:
+                        raise ApiError(409, 'engineering_git', 'Git status too large; inspect the checkout and ignore generated files.')
+        finally:
+            try:
+                if role:
+                    p.terminate()
+                elif p.returncode is None:
+                    os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            p.wait()
+    return p.returncode, bytes(err if p.returncode and err else buf)
+
+
 def _status(ws: Path) -> tuple[list[str], list[str]]:
     """(tracked changes, untracked files) of a worktree; ignored files are not listed."""
-    raw = _git(ws, "status", "--porcelain=v1", "-z", "--untracked-files=all").stdout
+    try:
+        rc, raw = _stream(ws, ['git', 'status', '--porcelain=v1', '-z', '--untracked-files=all'], GIT_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ApiError(409, 'engineering_git', f'Git status failed: {exc}') from None
+    if rc or (raw and not raw.endswith(b'\0')):
+        raise ApiError(409, 'engineering_git', 'Cannot read Git status: ' + raw[-400:].decode(errors='replace'))
     tracked, untracked = [], []
-    parts = raw.split("\0")
+    parts = raw.split(b"\0")
     i = 0
     while i < len(parts):
         entry = parts[i]
         i += 1
         if len(entry) < 4:
             continue
-        code, path = entry[:2], entry[3:]
-        if code == "??":
+        code, path = entry[:2], entry[3:].replace(b'\\', b'\\\\').decode(errors='backslashreplace')
+        if code == b"??":
             untracked.append(path)
         else:
             tracked.append(path)
-            if code[0] in "RC":
+            if code[0] in b"RC":
                 i += 1  # the rename's source path
     return tracked, sorted(untracked)
 
@@ -216,24 +329,22 @@ def _dirt(ws: Path, baseline: list[str]) -> list[str]:
     return out
 
 
-def _setup(ws: Path, command: str | None, role: str) -> tuple[list[str], str]:
+def _setup(ws: Path, command: str | None, role: str, cancelled=None) -> tuple[list[str], str]:
     """Run the owner's setup command in `ws`; (untracked files it leaves, its log). Raises ApiError on failure."""
     text = ""
     if command and command.strip():
         try:
-            p = subprocess.run(["/bin/sh", "-c", command], cwd=ws, capture_output=True, text=True,
-                               timeout=SETUP_TIMEOUT, stdin=subprocess.DEVNULL,
-                               env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "WAW_ENGINEERING_ROLE": role})
+            rc, output = _stream(ws, ['/bin/sh', '-c', command], SETUP_TIMEOUT, role=role, cancelled=cancelled)
         except subprocess.TimeoutExpired as exc:
             out = exc.stdout.decode(errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
             raise ApiError(409, "engineering_setup", f"The repository setup timed out after {SETUP_TIMEOUT} s in "
                            f"the {role} worktree.\n{_tail(out)}") from None
         except OSError as exc:
             raise ApiError(409, "engineering_setup", f"The repository setup could not start: {exc}") from None
-        text = _tail((p.stdout or "") + (p.stderr or ""))
-        if p.returncode != 0:
+        text = output.decode(errors='replace')
+        if rc != 0:
             raise ApiError(409, "engineering_setup",
-                           f"The repository setup failed with exit code {p.returncode} in the {role} worktree.\n{text}")
+                           f"The repository setup failed with exit code {rc} in the {role} worktree.\n{text}")
     tracked, untracked = _status(ws)
     if tracked:
         raise ApiError(409, "engineering_setup", "The repository setup changed tracked files ("
@@ -332,7 +443,7 @@ VERIFY_CRITERIA = (
     "Your worktree is checked out at the engineer's commit (see the dependency result). Verify independently "
     "that the commit resolves the issue: read the diff against the base, run the tests and checks. Do not edit, "
     "commit, stash or leave files: your checkout must stay exactly at that commit. Answer `Verdict: PASS` with an "
-    "`Evidence:` line naming the commit, the commands run and their results, or a line of its own "
+    "single line `Evidence: <full HEAD SHA> <commands run>: passed` or a line of its own "
     "`REWORK: <what must change>` when the change is wrong or incomplete.")
 
 
@@ -355,8 +466,11 @@ def _create(db, ctx: Any, repo: dict[str, Any], item: dict[str, Any]) -> str:
         snap = force_catalog.snapshot(db, OWNER, project, team, generation)
         f = snap["force"]
         stages = {s["id"]: s for s in f["stages"]}
-        target = {"id": TARGET, "repo": repo["path"], "revision": str(repo["base"])}
-        target["repo"], target["commit"] = force_catalog._commit(target, "repo")
+        target = {"id": TARGET, "repo": repo["path"], "revision": f"refs/heads/{repo['base']}"}
+        base = _git(repo['path'], 'show-ref', '--verify', '--hash', target['revision'], check=False)
+        if base.returncode or not SHA.fullmatch(base.stdout.strip()):
+            raise service.rejected(f"Base branch {repo['base']} not found in {repo['path']}.", 'revision_unknown')
+        target["repo"], target["commit"] = force_catalog._commit(dict(target, revision=base.stdout.strip()), "repo")
         for p in f["pools"]:
             if p["id"] in (stages[IMPLEMENT]["pool"], stages[VERIFY]["pool"]):
                 p["targets"] = [dict(target)]
@@ -381,7 +495,7 @@ def _create(db, ctx: Any, repo: dict[str, Any], item: dict[str, Any]) -> str:
         runtime._store(db, m)
         return {"id": m["id"]}
 
-    ref = service.receipt(db, OWNER, SCOPE, key, ident, apply)
+    ref = service.receipt(db, OWNER, SCOPE, key, {'repo': repo, 'item': item}, apply)
     try:
         m = runtime._load(db, project, ref["id"])
     except ApiError:
@@ -418,11 +532,29 @@ def _job(ctx: Any, h: Any, project: str, mid: str, kind: str, token: str) -> Non
     fn = _prepare_engineer if kind == "prep" else _prepare_qa
 
     async def run():
+        stop = threading.Event()
+        last = 0.0
+
+        def cancelled():
+            nonlocal last
+            if stop.is_set():
+                return True
+            if time.monotonic() - last < .25:
+                return False
+            last = time.monotonic()
+            return h.session.read(runtime._load, project, mid)['status'] in force_schedule.TERMINAL
+
+        worker = asyncio.create_task(asyncio.to_thread(fn, ctx, h, project, mid, token, cancelled))
         try:
-            if await asyncio.to_thread(fn, ctx, h, project, mid, token):
+            if await asyncio.shield(worker):
                 runtime.wake(ctx, h, project, mid)
-        except Exception:
+        except asyncio.CancelledError:
+            stop.set()
+            await worker
+            raise
+        except Exception as exc:
             log.exception("Engineering: %s of mission %s failed", kind, mid)
+            await asyncio.to_thread(_fail, h, project, mid, f'Preparing {kind} failed: {type(exc).__name__}: {exc}')
         finally:
             jobs.pop(key, None)
     jobs[key] = _spawn(ctx, run())
@@ -451,7 +583,7 @@ def _fail(h: Any, project: str, mid: str, detail: str) -> None:
     h.session.write(write)
 
 
-def _prepare_engineer(ctx: Any, h: Any, project: str, mid: str, _: str) -> bool:
+def _prepare_engineer(ctx: Any, h: Any, project: str, mid: str, _: str, cancelled) -> bool:
     m = h.session.read(runtime._load, project, mid)
     eng = m["engineering"]
     if eng["prep"]["status"] != "pending" or m["status"] in force_schedule.TERMINAL:
@@ -470,7 +602,7 @@ def _prepare_engineer(ctx: Any, h: Any, project: str, mid: str, _: str) -> bool:
         ws = Path(force_runner.workspace(ctx, h, m, task, _latest(task) or PREP_ATTEMPT))
         if ws != _worktree(ctx, h, m, IMPLEMENT):
             raise ApiError(409, "engineering_workspace", f"The engineer's worktree is {ws}, not where expected.")
-        untracked, text = _setup(ws, eng.get("setup"), "engineer")
+        untracked, text = _setup(ws, eng.get("setup"), "engineer", cancelled)
     except ApiError as exc:
         _fail(h, project, mid, f"Preparing the engineer's worktree failed: {exc.message}")
         return False
@@ -494,22 +626,42 @@ def _handoff(eng: dict[str, Any], aid: str) -> dict[str, Any] | None:
     return next((x for x in reversed(eng["handoffs"]) if x["engineerAttempt"] == aid), None)
 
 
-def _reset_qa(ws: Path, sha: str, branch: str) -> None:
-    if not _on_branch(ws, branch):
-        raise ApiError(409, "engineering_workspace", f"The QA worktree {ws} is not on {branch}.")
-    _git(ws, "reset", "-q", "--hard", sha)
-    _git(ws, "clean", "-fdq")
-    if _rev(ws, "HEAD") != sha:
-        raise ApiError(409, "engineering_workspace", f"The QA worktree could not be put at {sha}.")
+def _checkout(m, ws, sha, baseline):
+    eng = m['engineering']
+    force_runner._verify(Path(eng['path']), ws, _branch(m, VERIFY))
+    head = _rev(ws, 'HEAD')
+    problems = _dirt(ws, baseline)
+    if head != sha:
+        problems.append(f'HEAD is {head}, expected {sha}')
+    if problems:
+        raise ApiError(409, 'engineering_workspace', f'QA checkout kept for inspection at {ws}: ' + '; '.join(problems))
+    return head
 
 
-def _prepare_qa(ctx: Any, h: Any, project: str, mid: str, aid: str) -> bool:
+def validate_qa(m, ws, attempt):
+    eng = m['engineering']
+    impl = _task(m, IMPLEMENT)
+    handoff = _handoff(eng, (_latest(impl) or {}).get('id'))
+    ver = _task(m, VERIFY)
+    if (not handoff or handoff['status'] != 'ready' or impl['status'] != 'accepted'
+            or handoff.get('attemptNumber') != len(ver['attempts'])
+            or attempt['started'] < handoff['prepared'] or _latest(ver)['id'] != attempt['id']):
+        raise ApiError(409, 'engineering_handoff', 'QA has no current prepared handoff.')
+    sha = handoff['commit']
+    if _rev(eng['path'], f'refs/heads/{_branch(m, IMPLEMENT)}') != sha:
+        raise ApiError(409, 'engineering_handoff', 'The engineer branch moved after the handoff.')
+    return _checkout(m, ws, sha, handoff['untracked'])
+
+
+def _prepare_qa(ctx: Any, h: Any, project: str, mid: str, token: str, cancelled) -> bool:
     """Point the QA worktree at the engineer's commit, clean it, run setup, then approve `implement`."""
     m = h.session.read(runtime._load, project, mid)
     eng, impl = m["engineering"], _task(m, IMPLEMENT)
+    aid = (_latest(impl) or {}).get('id')
     handoff = _handoff(eng, aid)
-    if (handoff is None or handoff["status"] != "preparing" or (_latest(impl) or {}).get("id") != aid
-            or impl["status"] != "submitted" or m["status"] in force_schedule.TERMINAL):
+    retry = (handoff or {}).get('retry')
+    if (handoff is None or handoff['status'] != 'preparing' or token != (retry or {}).get('expectedAttempt', aid)
+            or impl['status'] != ('accepted' if retry else 'submitted') or m['status'] in force_schedule.TERMINAL):
         return False
     sha, repo = handoff["commit"], Path(eng["path"])
     branch, ws = _branch(m, VERIFY), _worktree(ctx, h, m, VERIFY)
@@ -517,7 +669,10 @@ def _prepare_qa(ctx: Any, h: Any, project: str, mid: str, aid: str) -> bool:
         if _rev(repo, f"refs/heads/{_branch(m, IMPLEMENT)}") != sha:
             raise ApiError(409, "engineering_handoff", "The engineer branch moved after its commit was checked.")
         if ws.exists():
-            _reset_qa(ws, sha, branch)
+            previous = next((x for x in reversed(eng['handoffs']) if 'prepared' in x), {})
+            _checkout(m, ws, previous.get('commit', sha), previous.get('untracked', []))
+            _git(ws, 'clean', '-ffdxq')
+            _git(ws, 'reset', '-q', '--hard', sha)
         else:
             _git(repo, "worktree", "prune")
             _git(repo, "branch", "-f", branch, sha)
@@ -525,11 +680,11 @@ def _prepare_qa(ctx: Any, h: Any, project: str, mid: str, aid: str) -> bool:
             got = Path(force_runner.workspace(ctx, h, m, ver, _latest(ver) or PREP_ATTEMPT))
             if got != ws:
                 raise ApiError(409, "engineering_workspace", f"The QA worktree is {got}, not where expected.")
-        if _rev(ws, "HEAD") != sha or _status(ws)[0]:
-            raise ApiError(409, "engineering_workspace", "The QA worktree is not a clean checkout of the commit.")
-        untracked, text = _setup(ws, eng.get("setup"), "qa")
+        _checkout(m, ws, sha, [])
+        untracked, text = _setup(ws, eng.get("setup"), "qa", cancelled)
+        observed = _checkout(m, ws, sha, untracked)
     except ApiError as exc:
-        if exc.code == "engineering_handoff":
+        if exc.code == "engineering_handoff" and not retry:
             def stale(db):
                 cur = runtime._load(db, project, mid)
                 h_ = _handoff(cur["engineering"], aid)
@@ -546,16 +701,14 @@ def _prepare_qa(ctx: Any, h: Any, project: str, mid: str, aid: str) -> bool:
         h_ = _handoff(cur["engineering"], aid)
         if h_ is None or h_["status"] != "preparing":
             return
-        h_.update(status="ready", prepared=service.now(), untracked=untracked, log=text)
+        h_.pop('retry', None)
+        h_.update(status="ready", prepared=service.now(), untracked=untracked, log=text, observed=observed,
+                  attemptNumber=len(_task(cur, VERIFY)['attempts']) + 1)
         force_schedule._event(cur, f"Engineering: QA checkout prepared at {sha[:12]}; handing over to QA")
         runtime._store(db, cur)
-        runtime.change(db, OWNER, project, mid, {"requestId": f"eng-accept-{aid}", "action": "accept",
+        runtime.change(db, OWNER, project, mid, retry or {"requestId": f"eng-accept-{aid}", "action": "accept",
                                                    "task": IMPLEMENT, "expectedAttempt": aid})
-    try:
-        h.session.write(ready)
-    except ApiError as exc:
-        log.info("Engineering: handoff of %s not applied: %s", mid, exc.message)
-        return False
+    h.session.write(ready)
     return True
 
 
@@ -579,11 +732,21 @@ def _reported_commit(text: str) -> str | None:
 
 
 def _verdict(text: str) -> str | None:
-    for line in _own(text):
-        got = VERDICT_LINE.fullmatch(line)
-        if got:
-            return "pass" if got[1].lower().startswith("pass") else "fail"
-    return None
+    lines = [line for line in _own(text) if re.search(r'\bverdict\b', line, re.I)]
+    got = VERDICT_LINE.fullmatch(lines[0]) if len(lines) == 1 and '[... output truncated ...]' not in text else None
+    return got[1].lower() if got else None
+
+
+def _evidence(text: str, sha: str) -> bool:
+    lines = [match[1] for line in _own(text) if (match := force_stage.EVIDENCE.fullmatch(line))]
+    if len(lines) != 1:
+        return False
+    report = lines[0].strip().lower()
+    if re.findall(r'\b[0-9a-f]{7,64}\b', report) != [sha]:
+        return False
+    checks, _, result = report.replace(sha, '').rpartition(':')
+    return bool(re.search('[a-z]', checks) and re.fullmatch(r'(?:\d+\s+)?pass(?:ed)?\.?', result.strip())
+                and not re.search(r'\b(?:fail\w*|errors?|not|skipped|blocked)\b', checks))
 
 
 def _check_engineer(ctx: Any, h: Any, m: dict[str, Any], a: dict[str, Any]) -> tuple[str | None, list[str]]:
@@ -607,29 +770,17 @@ def _check_engineer(ctx: Any, h: Any, m: dict[str, Any], a: dict[str, Any]) -> t
     return head, out
 
 
-def _check_qa(ctx: Any, h: Any, m: dict[str, Any], a: dict[str, Any]) -> list[str]:
-    eng, impl = m["engineering"], _task(m, IMPLEMENT)
-    handoff = _handoff(eng, (_latest(impl) or {}).get("id", ""))
-    if handoff is None or handoff["status"] != "ready" or impl["status"] != "accepted":
-        return ["the QA result does not belong to the current handoff"]
-    if float(a.get("started") or 0) < float(handoff.get("prepared") or 0):
-        return ["the QA attempt started before the current commit was handed over"]
-    sha, ws = handoff["commit"], _worktree(ctx, h, m, VERIFY)
+def _check_qa(handoff: dict[str, Any], a: dict[str, Any]) -> list[str]:
+    sha = handoff['commit']
     out = []
-    if not ws.is_dir() or not _on_branch(ws, _branch(m, VERIFY)):
-        return [f"the QA worktree is not on {_branch(m, VERIFY)}"]
-    head = _rev(ws, "HEAD")
-    if head != sha:
-        out.append(f"the QA checkout is at {(head or 'nothing')[:12]}, not at the handed-over commit {sha[:12]}")
-    out += _dirt(ws, handoff.get("untracked") or [])
-    if _rev(Path(eng["path"]), f"refs/heads/{_branch(m, IMPLEMENT)}") != sha:
-        out.append("the engineer branch moved after the handoff")
+    if a.get('observedHead') != sha:
+        out.append('no matching QA dispatch observation')
     verdict = _verdict(a.get("output") or "")
     if verdict != "pass":
-        out.append("the reply has no `Verdict: PASS` line" if verdict is None else
+        out.append("the reply needs exactly one `Verdict: PASS` line" if verdict is None else
                    "the reply says `Verdict: FAIL`; use a `REWORK: <reason>` line to send the work back")
-    if not (a.get("gate") or {}).get("evidence"):
-        out.append("the reply has no `Evidence:` line")
+    if not (a.get('gate') or {}).get('evidence') or not _evidence(a.get('output') or '', sha):
+        out.append(f'expected `Evidence: {sha} <commands run>: passed`')
     return out
 
 
@@ -691,9 +842,18 @@ def _step(ctx: Any, h: Any, repo: dict[str, Any], item: dict[str, Any]) -> tuple
     jobs: list = []
     wake = False
 
+    if qa and ver['status'] in ('submitted', 'accepted', 'failed'):
+        handoff = _handoff(eng, (ia or {}).get('id', '')) or {}
+        if handoff.get('retry'):
+            return _result('running', 'Preparing a fresh QA retry', eng, handoff['commit']), [('qa', qa['id'])], False
+        try:
+            validate_qa(m, _worktree(ctx, h, m, VERIFY), qa)
+        except ApiError as exc:
+            _fail(h, project, mid, exc.message)
+            return _result('failed', exc.message, eng, handoff.get('commit', '')), [], True
+
     if ver["status"] in ("submitted", "accepted") and qa is not None:
-        why = _check_qa(ctx, h, m, qa)
-        handoff = _handoff(eng, (ia or {}).get("id", "")) or {}
+        why = _check_qa(handoff, qa)
         if not why:
             sha = handoff["commit"]
             evidence = "\n".join(filter(None, [f"Commit: {sha}", (qa.get("gate") or {}).get("evidence", ""),
@@ -712,17 +872,7 @@ def _step(ctx: Any, h: Any, repo: dict[str, Any], item: dict[str, Any]) -> tuple
         if ver["status"] == "accepted" or not _left(m, ver) or not handoff.get("commit"):
             _fail(h, project, mid, detail)
             return _result("failed", detail, eng, handoff.get("commit", "")), [], True
-        try:
-            _reset_qa(_worktree(ctx, h, m, VERIFY), handoff["commit"], _branch(m, VERIFY))
-        except ApiError as exc:
-            _fail(h, project, mid, f"{detail}; the QA checkout could not be reset: {exc.message}")
-            return _result("failed", detail, eng, handoff["commit"]), [], True
-        wake = _act(h, project, mid, {"requestId": f"eng-revise-{qa['id']}", "action": "revise", "task": VERIFY,
-                                      "expectedAttempt": qa["id"],
-                                      "note": detail + ". The checkout was reset to the commit; verify it again "
-                                                       "without changing it."},
-                    {"handoffs": _mark(eng, handoff, prepared=service.now())})
-        return _result("running", detail + "; QA runs again on a clean checkout", eng, handoff["commit"]), [], wake
+        return _retry_qa(h, m, qa, handoff, 'revise', detail)
 
     if ver["status"] == "failed" and qa is not None:
         gate = qa.get("gate") or {}
@@ -736,22 +886,16 @@ def _step(ctx: Any, h: Any, repo: dict[str, Any], item: dict[str, Any]) -> tuple
             detail = f"QA could not verify the commit: {err}"
             _fail(h, project, mid, detail)
             return _result("failed", detail, eng, handoff.get("commit", "")), [], True
-        try:
-            _reset_qa(_worktree(ctx, h, m, VERIFY), handoff["commit"], _branch(m, VERIFY))
-        except ApiError as exc:
-            _fail(h, project, mid, f"QA failed and its checkout could not be reset: {exc.message}")
-            return _result("failed", exc.message, eng, handoff["commit"]), [], True
-        wake = _act(h, project, mid, {"requestId": f"eng-retry-{qa['id']}", "action": "retry", "task": VERIFY,
-                                      "expectedAttempt": qa["id"],
-                                      "note": f"The previous QA attempt failed: {_clip(err, 1500)}"},
-                    {"handoffs": _mark(eng, handoff, prepared=service.now())})
-        return _result("running", f"QA runs again after a failed attempt: {_clip(err, 300)}", eng,
-                       handoff["commit"]), [], wake
+        return _retry_qa(h, m, qa, handoff, 'retry', f'The previous QA attempt failed: {_clip(err, 1500)}')
 
     if impl["status"] == "submitted" and ia is not None:
         handoff = _handoff(eng, ia["id"])
         if handoff is None or handoff["status"] == "stale":
-            head, why = _check_engineer(ctx, h, m, ia)
+            try:
+                head, why = _check_engineer(ctx, h, m, ia)
+            except ApiError as exc:
+                _fail(h, project, mid, exc.message)
+                return _result('failed', exc.message, eng), [], True
             if why:
                 detail = "The engineer's handoff was refused: " + "; ".join(why)
                 if not _left(m, impl):
@@ -785,8 +929,17 @@ def _step(ctx: Any, h: Any, repo: dict[str, Any], item: dict[str, Any]) -> tuple
     return _result("running", detail, eng, commit, _branch(m, IMPLEMENT) if commit else ""), [], False
 
 
-def _mark(eng: dict[str, Any], handoff: dict[str, Any], **changes: Any) -> list[dict[str, Any]]:
-    return [dict(x, **changes) if x == handoff else x for x in eng["handoffs"]]
+def _retry_qa(h, m, qa, handoff, action, detail):
+    def schedule(db):
+        cur = runtime._load(db, m['project'], m['id'])
+        ver = _task(cur, VERIFY)
+        current = _handoff(cur['engineering'], handoff['engineerAttempt'])
+        if current == handoff and _latest(ver)['id'] == qa['id'] and ver['status'] == _task(m, VERIFY)['status']:
+            current.update(status='preparing', retry={'requestId': f"eng-{action}-{qa['id']}", 'action': action,
+                           'task': VERIFY, 'expectedAttempt': qa['id'], 'note': detail})
+            runtime._store(db, cur)
+    h.session.write(schedule)
+    return _result('running', detail, m['engineering'], handoff['commit']), [('qa', qa['id'])], False
 
 
 def _decide_only(db, project: str, mid: str, update: dict[str, Any]) -> None:
@@ -828,8 +981,8 @@ QA_TEXT = (
     "You are an independent QA engineer. Your working directory is a Git worktree checked out at the engineer's "
     "commit. Do not edit, commit, stash or create files there; build and test outputs must be git-ignored. Read the "
     "issue and the diff against the base (git diff <base>..HEAD), run the tests and checks, and try the change. "
-    "If it resolves the issue, answer with a line `Verdict: PASS` and a line starting with `Evidence:` naming the "
-    "commit, commands and results. Otherwise answer with a line of its own `REWORK: <what must change>`.")
+    "If it resolves the issue, answer with one `Verdict: PASS` line and one line `Evidence: <full HEAD SHA> "
+    "<commands run>: passed`. Otherwise answer with a line of its own `REWORK: <what must change>`.")
 STAGES = [
     {"id": IMPLEMENT, "title": "Implement and commit the issue", "pool": "engineers", "dependsOn": [],
      "criteria": "A new commit on the task branch resolves the issue; the worktree is clean.",
@@ -877,8 +1030,9 @@ def _provision(db, project: str, live: dict[str, Any] | None, name: str, request
         saved = next(f for f in force_catalog._stored(db, project)[1]["forces"] if f["id"] == force["id"])
         return {"project_id": project, "team_id": saved["id"], "name": saved["name"], "description": _describe(saved)}
 
-    return service.receipt(db, OWNER, f"{PROVISION_SCOPE}:{project}", request_id,
-                           {"liveModel": live, "name": name}, make)
+    ref = service.receipt(db, OWNER, f"{PROVISION_SCOPE}:{project}", request_id,
+                          {"liveModel": live, "name": name}, make)
+    return next(t for t in _teams(db) if t['project_id'] == project and t['team_id'] == ref['team_id'])
 
 
 async def provision(app: Any, project_id: str, live_model: dict[str, Any] | None = None,

@@ -215,9 +215,38 @@ def validate_reserved(m: dict[str, Any], task: dict[str, Any] | None, attempt: d
         raise rejected(f"{ws} is not the worktree of task {task['id']} in {repo}", "workspace_failed",
                        location="workspace")
     _verify(repo, path, _branch(m, task), commit)
+    if m.get('engineering') and task['id'] == 'verify':
+        from ..engineering_force import validate_qa
+        validate_qa(m, path, attempt)
 
 
 # ---------------------------------------------------------------------------------------------------- dispatch
+def check_engineering_dispatch(h, root):
+    """Also covers turns resumed directly by the engine, including non-CLI providers."""
+    from . import force_runtime
+    from ..workflows.engine import Fail
+
+    row = h.session.read(lambda db: db.execute(
+        'SELECT d.workspace,m.project_id,d.mission_id,d.attempt_id FROM force_dispatch d '
+        'JOIN force_mission m USING(mission_id) WHERE d.run_id=? AND json_type(m.body,\'$.engineering\') IS NOT NULL',
+        (root,)).fetchone())
+    if not row:
+        return
+    try:
+        m, task, attempt = h.session.read(force_runtime._current, *row[1:])
+        if task and task['id'] == 'verify':
+            from ..engineering_force import validate_qa
+            observed = validate_qa(m, Path(row[0]), attempt)
+
+            def record(db):
+                cur, _, a = force_runtime._current(db, *row[1:])
+                a['observedHead'] = observed
+                force_runtime._store(db, cur)
+            h.session.write(record)
+    except ApiError as exc:
+        raise Fail('workspace_unavailable', exc.message, 'blocked') from None
+
+
 def dispatched(h: Any, mid: str, aid: str) -> dict[str, str] | None:
     row = h.session.read(lambda db: db.execute(
         "SELECT run_id, workspace FROM force_dispatch WHERE attempt_id=? AND mission_id=?", (aid, mid)).fetchone())

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from backend.app import engineering_usage as eu
-from backend.app.studio import routes as studio_routes, runs, service, store
+from backend.app.studio import host, routes as studio_routes, runs, service, store
 from backend.app.studio.impls.core import ExpressionProvider
 
 BASE = '/api/v1/studio/stores/default'
@@ -146,12 +146,35 @@ async def test_read_failure_is_unknown(monkeypatch, error):
     assert 'unreadable' in eu.budget_block(u, 100, 0)
 
 
-async def test_cancel_during_dispatch_keeps_usage_unknown(running_app, monkeypatch):
+@pytest.mark.parametrize('before', [True, False])
+async def test_cancel_during_dispatch_keeps_usage_unknown(running_app, monkeypatch, before):
     app = await running_app()
     entered, release = threading.Event(), threading.Event()
     original = ExpressionProvider.answer
+    checked = host.access.check_dispatch
+    invoke = host.LocalModel._invoke
+    finished = threading.Event()
+    called = []
+    roots = []
+
+    def wrapped(*args):
+        try:
+            return invoke(*args)
+        finally:
+            finished.set()
+
+    def check(h, hc, request, box):
+        checked(h, hc, request, box)
+        roots.append(box.root)
+        if before:
+            entered.set()
+            assert release.wait(30)
+
+    monkeypatch.setattr(host.access, 'check_dispatch', check)
+    monkeypatch.setattr(host.LocalModel, '_invoke', wrapped)
 
     def answer(self, meta, data, settings, toolbox=None):
+        called.append(True)
         entered.set()
         assert release.wait(30)
         return original(self, meta, data, settings, toolbox)
@@ -172,22 +195,37 @@ async def test_cancel_during_dispatch_keeps_usage_unknown(running_app, monkeypat
         m = await post(base + '/missions', generation=catalog['generation'], forceId=catalog['forces'][0]['id'],
                        objective='Investigate a regression.')
         assert await asyncio.to_thread(entered.wait, 20)
-        rid = h.session.read(lambda db: db.execute('SELECT run_id FROM pending_dispatch').fetchone()[0])
+        rid = roots[0]
         # The engine records cancellation as a terminal failure with exit reason 'cancelled'.
         assert runs.cancel(h, service.OWNER, rid)['status'] in eu.TERMINAL
         assert h.engine.load(rid).exit_reason == 'cancelled'
         u = await eu.usage(app.app, project, [m['id']])
-        assert u['tokens'] is u['cost_usd'] is None and u['detail']['inFlight'] == [rid]
-        assert 'unavailable' in eu.budget_block(u, 100, 0)
+        if before:
+            assert u['tokens'] == 0 and u['complete']
+        else:
+            assert u['tokens'] is u['cost_usd'] is None and u['detail']['inFlight'] == [rid]
+            assert 'unavailable' in eu.budget_block(u, 100, 0)
     finally:
         release.set()
+    assert await asyncio.to_thread(finished.wait, 20)
+    if before:
+        assert not called
+        assert not h.session.read(lambda db: db.execute('SELECT 1 FROM pending_dispatch').fetchone())
+        return
     async with asyncio.timeout(20):
         while (await eu.usage(app.app, project, [m['id']]))['detail']['attempts'] == 0:
             await asyncio.sleep(.05)
     assert not h.session.read(lambda db: db.execute('SELECT 1 FROM pending_dispatch WHERE run_id=?', (rid,)).fetchone())
 
 
-async def test_real_mission_usage_matches_studio_run_usage(running_app):
+@pytest.mark.parametrize('fault', [None, 'record_assembled', 'usage', 'estimates'])
+async def test_real_mission_usage_matches_studio_run_usage(running_app, monkeypatch, fault):
+    def broken(*args):
+        raise ValueError('observation unavailable')
+
+    if fault:
+        monkeypatch.setattr({'record_assembled': host.access, 'usage': ExpressionProvider,
+                             'estimates': host.usage}[fault], fault, broken)
     app = await running_app()
     api = app.api
 
@@ -220,9 +258,21 @@ async def test_real_mission_usage_matches_studio_run_usage(running_app):
             want += proj.get('subtotal') or 0
     got = await eu.usage(app.app, project, [m['id'], m['id']])
     assert got['detail']['runs'] == len(rids) and got['detail']['attempts'] > 0
+    assert not h.session.read(lambda db: db.execute('SELECT 1 FROM pending_dispatch').fetchone())
+    if fault:
+        assert got['tokens'] is None and 'extraction failed' in eu.budget_block(got, 1, 0)
+        return
     assert got['detail']['tokensComplete'] is complete
     assert got['tokens'] == want and got['cost_usd'] is None and got['complete'] is False
     assert got['detail']['missions'][m['id']]['tokens'] == want
     assert (await eu.usage(app.app, project, [])) ['complete'] is True
     missing = await eu.usage(app.app, project, ['nope'], store='absent-store')
     assert missing['complete'] is False and 'unavailable' in missing['detail']['reasons'][0]
+    h.session.write(lambda db: db.execute('INSERT INTO pending_dispatch VALUES(?,?)', (service.new_id(), min(rids))))
+    runs.recover(h)
+    runs.recover(h)
+    interrupted = await eu.usage(app.app, project, [m['id']])
+    assert interrupted['detail']['attempts'] == got['detail']['attempts'] + 1
+    assert not interrupted['detail']['inFlight'] and not interrupted['detail']['tokensComplete']
+    assert 'interrupted' in eu.budget_block(interrupted, 10**9, 0)
+    assert eu.budget_block(interrupted, 0, 0) == ''
