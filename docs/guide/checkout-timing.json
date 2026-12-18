@@ -1,0 +1,101 @@
+{
+  "format": "agent-studio-project@1",
+  "name": "Checkout duration",
+  "definitions": [
+    {
+      "key": "wo_69171ca5449ce5",
+      "kind": "workflow",
+      "name": "Checkout duration",
+      "archived": false,
+      "revisions": [
+        {
+          "key": "rv_c1c8e477565225ad",
+          "number": 1,
+          "body": {
+            "data": {
+              "basket_ms": {
+                "type": "Integer"
+              },
+              "catalog_ms": {
+                "input": "catalog_ms",
+                "type": "Integer"
+              },
+              "payment_ms": {
+                "input": "payment_ms",
+                "type": "Integer"
+              },
+              "pricing_ms": {
+                "input": "pricing_ms",
+                "type": "Integer"
+              },
+              "result": {
+                "type": "Integer"
+              },
+              "total_ms": {
+                "type": "Integer"
+              }
+            },
+            "entry": "Subtotal",
+            "nodes": {
+              "End": {
+                "handler": "core.value-end@1",
+                "in": {
+                  "value": "total_ms"
+                },
+                "kind": "end",
+                "out": {
+                  "value": "result"
+                }
+              },
+              "Subtotal": {
+                "handler": "core.add@1",
+                "in": {
+                  "left": "catalog_ms",
+                  "right": "pricing_ms"
+                },
+                "kind": "task",
+                "next": {
+                  "done": {
+                    "node": "Total"
+                  }
+                },
+                "out": {
+                  "value": "basket_ms"
+                }
+              },
+              "Total": {
+                "handler": "core.add@1",
+                "in": {
+                  "left": "basket_ms",
+                  "right": "payment_ms"
+                },
+                "kind": "task",
+                "next": {
+                  "done": {
+                    "node": "End"
+                  }
+                },
+                "out": {
+                  "value": "total_ms"
+                }
+              }
+            },
+            "registry": "studio@1",
+            "returns": [
+              "completed"
+            ],
+            "schemaVersion": 4
+          },
+          "layout": {},
+          "note": ""
+        }
+      ]
+    }
+  ],
+  "blobs": {},
+  "root": {
+    "definition": "wo_69171ca5449ce5",
+    "revision": "rv_c1c8e477565225ad"
+  },
+  "digest": "e4fdd94a1ec68cc2dc88a76130d67198d533b011e5142a720a75f195dc21c126"
+}

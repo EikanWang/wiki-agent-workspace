@@ -2136,6 +2136,14 @@ and declared returns. See [WORKFLOWS.md](WORKFLOWS.md#composition) for the rules
 
 > **Example: Plan a release notes workflow.** In **Projects**, create `Release notes`. In the Designer, start with **Add input** for the change summary. Select **End** and inspect the result settings. Use **Validate** to identify anything still needed before the workflow can run.
 
+**Try a case.** A checkout release is coming up. Pick the decision you need to make. Each walkthrough stands on its own.
+
+| Decision | Studio feature | What you can try |
+| --- | --- | --- |
+| [Did checkout exceed 250 ms?](#check-a-checkout-latency-budget) | Projects → Designer | Import a working calculation and compare two traces. No model required. |
+| [Can we publish a speed claim?](#review-a-release-claim-with-a-writer-and-critic) | Teams | Give two agents different responsibilities and inspect the draft before review. Requires a configured agent. |
+| [Can QA sign off on a price change?](#coordinate-checkout-tests-before-qa-sign-off) | Projects → Task Forces | Run parallel checks with a human approval step. The local practice team uses simulated replies. |
+
 ![The Release notes project with the node palette, starter End node and inspector](guide/images/studio.png)
 
 **Agent Studio** uses the three linked boxes icon in the activity bar. The section picker is beside its title. **Projects** has its own Library
@@ -3038,6 +3046,173 @@ any externally visible operation.
 agents to use again and enable it for future launches. Enabled notes become part of the context sent to agents;
 leave out private information. Up to 12 enabled lessons totaling 6,000 characters can be included. Changing
 guidance leaves earlier launches intact.
+
+### Check a checkout latency budget
+
+> **Example: Investigate a slower payment step.** Your team allows 250 milliseconds for three sequential calls in a checkout request. Payments just changed. Compare a baseline trace with a new trace and identify which call accounts for the difference.
+
+**What you need.** A writable Studio workspace and [the checkout timing project](guide/checkout-timing.json).
+The file contains a frozen workflow with two additions and an integer result. It runs locally without a model.
+The inputs below are sample measurements. Studio calculates the total from the numbers you supply.
+
+#### Import the timing project
+
+1. Open the linked JSON file and copy the complete document, including the outer braces. If your browser downloads it, open the file in a text editor.
+2. In **Agent Studio → Projects**, open any project. If you have none, use **New project** to create a practice project.
+3. Open **Library → Components**. Expand **Export / import project** below the component list. Paste the JSON into the document box, enter `Timing exercise` as the new project name and click **Import**.
+4. Studio opens a separate project. Look for **Checkout duration**, revision **1**. If you see a digest error, copy the original file again without editing it. Give the project its name in the form.
+
+![The project import form with the document pasted and Timing exercise entered as the new name](guide/images/timing-import.png)
+
+#### Trace the calculation
+
+In **Designer**, choose **Combined** to see how values and execution move through the workflow. Select each node to inspect its inputs.
+
+| Node | What it receives | What it produces |
+| --- | --- | --- |
+| **Subtotal** | `catalog_ms` and `pricing_ms` | `basket_ms`, the time before payment |
+| **Total** | `basket_ms` and `payment_ms` | `total_ms`, the time for all three calls |
+| **End** | `total_ms` | The run's `value` in milliseconds |
+
+![The two Add nodes share basket_ms and pass total_ms to End](guide/images/timing-design.png)
+
+#### Compare two requests
+
+Choose **Run → Empty form** under **Start from**. Use revision 1. Match inputs by name and enter whole milliseconds. Click **Run**. After it completes, choose **Back to design** and repeat with the second row.
+
+| Request | catalog_ms | payment_ms | pricing_ms | Expected value |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline | 42 | 142 | 58 | 242 |
+| After the payment change | 42 | 177 | 58 | 277 |
+
+![The second launch uses 177 ms for payment and preserves the other two measurements](guide/images/timing-launch.png)
+
+Open **Runs & history** and switch between the two runs. Check `outputs.value` in the run details. Both should say **completed**. That status means the calculation finished. You still need to compare the value with the budget.
+
+![The completed second run shows basket_ms of 100, total_ms of 277 and the event log](guide/images/timing-result.png)
+
+**Decision.** The baseline had 8 ms to spare. The new request exceeds the budget by 27 ms. The subtotal stayed at 100 ms and payment grew by 35 ms. Investigate payment first. With the other calls unchanged, try `payment_ms = 150` to verify the exact boundary of 250 ms.
+
+**Use your own measurements.** Take nonoverlapping durations from one request trace. Parallel calls overlap, so adding their durations can overstate elapsed time. To assess a percentile target, compute end-to-end durations across many requests before taking the percentile. Two examples alone cannot establish a production regression.
+
+### Review a release claim with a writer and critic
+
+> **Example: Catch a misleading announcement.** Someone drafted “Checkout is 30% faster.” The only recorded change is that the receipt page ships 20 KB less JavaScript. Use a second agent to challenge the claim before it reaches customers.
+
+**What you need.** A configured agent CLI and model. A run can use provider credits. The screenshots use a test agent to illustrate the controls. The sample wording below is an editorial target, not a measured performance result.
+
+#### Give each agent a separate job
+
+In **Agent Studio → Teams**, select **Writer and critic** and click **+ New**. Keep the template's review link. On **Design**, click each box and replace **Instructions** with the corresponding text. Keep both agents read-only for this writing task.
+
+**Writer**
+
+```text
+Write one customer-facing sentence using only facts in the brief.
+Keep the scope and avoid invented numbers.
+```
+
+**Critic**
+
+```text
+Check every claim against the brief. Request revision for speed claims
+or invented numbers. Approve only when every claim is supported.
+```
+
+For **Critic**, select **wait for my approval before each turn**. Check the provider and model for both agents. Wait for **saved** before leaving Design.
+
+![Critic selected with a review link from Writer and approval enabled in the inspector](guide/images/claims-design.png)
+
+#### Submit a brief with the evidence attached
+
+Open **Deploy & runs**. Paste the following into the task field, then choose **Run**.
+
+```text
+Rewrite: “Checkout is 30% faster.” Evidence: the receipt page now uses
+20 KB less JavaScript. No checkout timings were measured.
+```
+
+![The release claim and the available evidence entered together in the task field](guide/images/claims-brief.png)
+
+#### Inspect the draft before review
+
+When the run says **waiting**, read the Writer step. Expand **What it was given** at the approval prompt to see the context going to the Critic. Check that the original evidence and the draft are present. If essential evidence is missing, stop the run and correct the brief.
+
+![The waiting state before the Critic runs, with the Writer step below the graph](guide/images/claims-review.png)
+
+Select **Approve** to let the Critic take its turn. This permission applies to the next agent turn. Publication remains your decision. If the Critic requests a rewrite, inspect the next draft and approve the next review turn when ready.
+
+| Candidate copy | Editorial decision |
+| --- | --- |
+| “Checkout is 30% faster.” | Reject. There is no timing measurement. |
+| “Checkout downloads 20 KB less JavaScript.” | Revise. The evidence covers only the receipt page. |
+| “The receipt page now loads 20 KB less JavaScript.” | Accept if the release evidence confirms that figure. |
+
+**Try a second brief.** Remove the 20 KB figure and say only that the receipt page's JavaScript bundle got smaller. Start another run. If a number reappears, check the Writer and Critic instructions and the supplied evidence before using the copy. For performance claims, [compare actual request timings](#check-a-checkout-latency-budget) before choosing wording.
+
+### Coordinate checkout tests before QA sign-off
+
+> **Example: Prevent an unexpected charge.** A shopper sees a cached price. Before checkout the price can rise or fall. Two engineers should exercise the two paths independently. QA should see both accepted reports before comparing the receipts.
+
+**Practice setup.** As the local owner, create a fresh `Checkout QA` project in **Agent Studio → Projects**. Choose **Task Forces → Designer → Add example team**. Use the local example so you can rehearse without a model account. Its replies are simulated. This exercise verifies scheduling and approvals; actual price checks require a staging checkout and test evidence.
+
+#### Set up two stages
+
+Open **Task forces** in the Designer, select the example engineering team and choose **Hybrid**. The team defines the stages and you supply the individual tasks. Select each stage, set its **Id** and press Enter. Fill in the other fields as follows.
+
+| Field | First stage | Second stage |
+| --- | --- | --- |
+| Id | `test` | `verify` |
+| Pool | Engineers | QA |
+| What to do | Exercise price changes | Verify receipts |
+| Acceptance criteria | Record the displayed, confirmed and charged amounts. | Match both receipts to the last confirmed price. |
+| I approve this stage's result myself | Checked | Unchecked for practice |
+
+Check that **verify** depends on **test**. The arrow points from `test` to `verify`. Save the design.
+
+![The two stages and the Verify receipts criteria for the QA pool](guide/images/checkout-stages.png)
+
+#### Assign two parallel checks and one QA task
+
+Choose **Launch a mission** and enter `Check that a stale catalog price cannot silently change at checkout.` Choose **I write the task graph → Edit as JSON**. Replace the contents with this plan and select **Use this**.
+
+```json
+{
+  "tasks": [
+    {"id": "up", "pool": "engineers", "stage": "test", "dependsOn": [],
+     "title": "Price rises from $20 to $25", "criteria": "Confirm $25 before charge."},
+    {"id": "down", "pool": "engineers", "stage": "test", "dependsOn": [],
+     "title": "Price falls from $25 to $20", "criteria": "Confirm $20 before charge."},
+    {"id": "qa", "pool": "qa", "stage": "verify", "dependsOn": [],
+     "title": "Compare both receipts", "criteria": "Match each receipt to the confirmed amount."}
+  ]
+}
+```
+
+The empty `dependsOn` lists leave task ordering to the stage connection. Studio adds both engineering prerequisites to QA. If the plan is rejected, check the stage IDs and the pool IDs against the saved team.
+
+![The manual plan with the price increase assigned to an available engineering slot](guide/images/checkout-plan.png)
+
+#### Verify the approval rule
+
+1. Choose **Launch mission**. Open **Board → Task graph**. Wait for `up` and `down` to reach **Submitted**. The QA task must remain **Blocked**.
+2. Open one engineering task, inspect the attempt and choose **Accept** for the rehearsal. Close the task. QA should still be blocked because the other report is pending.
+3. Accept the second practice report. QA can now start. Open its attempt to inspect the underlying workflow run.
+
+![Both engineering tasks submitted for review while QA waits for both approvals](guide/images/checkout-blocked.png)
+
+![The completed rehearsal with both engineering tasks and QA accepted](guide/images/checkout-complete.png)
+
+#### Apply the plan to a staging release
+
+Use [Task Forces](#task-forces) to replace the example workers with frozen workflows that can access your staging environment. Use test orders and a payment simulator. Enable human approval on **verify** as well. Give each engineer a distinct product or test account so simultaneous price changes cannot interfere.
+
+| Scenario | What the engineer should capture | When to withhold approval |
+| --- | --- | --- |
+| Price rises | Display $20, update to $25, confirm $25, capture the $25 receipt. | A charge occurs before confirmation or the receipt differs. |
+| Price falls | Display $25, update to $20, confirm $20, capture the $20 receipt. | The old amount is charged or shown on the receipt. |
+
+Require the build identifier, test order reference and a report location QA can open. A useful report line looks like `Evidence: staging build 184, test order UP-07, displayed $20, confirmed $25, receipt $25`. A line alone cannot prove the test passed. Compare the referenced record with the report and request changes for missing or conflicting evidence. Record the release decision only after both cases agree with their receipts.
 
 ## Agents (monitor)
 

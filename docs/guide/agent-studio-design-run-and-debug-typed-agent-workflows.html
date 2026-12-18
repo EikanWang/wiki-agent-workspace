@@ -11,8 +11,35 @@
 <blockquote>
 <p><strong>Example: Plan a release notes workflow.</strong> In <strong>Projects</strong>, create <code>Release notes</code>. In the Designer, start with <strong>Add input</strong> for the change summary. Select <strong>End</strong> and inspect the result settings. Use <strong>Validate</strong> to identify anything still needed before the workflow can run.</p>
 </blockquote>
+<p id="topic-8"><strong>Try a case.</strong> A checkout release is coming up. Pick the decision you need to make. Each walkthrough stands on its own.</p>
+<table>
+<thead>
+<tr>
+<th>Decision</th>
+<th>Studio feature</th>
+<th>What you can try</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="check-a-checkout-latency-budget.html#check-a-checkout-latency-budget">Did checkout exceed 250 ms?</a></td>
+<td>Projects → Designer</td>
+<td>Import a working calculation and compare two traces. No model required.</td>
+</tr>
+<tr>
+<td><a href="review-a-release-claim-with-a-writer-and-critic.html#review-a-release-claim-with-a-writer-and-critic">Can we publish a speed claim?</a></td>
+<td>Teams</td>
+<td>Give two agents different responsibilities and inspect the draft before review. Requires a configured agent.</td>
+</tr>
+<tr>
+<td><a href="coordinate-checkout-tests-before-qa-sign-off.html#coordinate-checkout-tests-before-qa-sign-off">Can QA sign off on a price change?</a></td>
+<td>Projects → Task Forces</td>
+<td>Run parallel checks with a human approval step. The local practice team uses simulated replies.</td>
+</tr>
+</tbody>
+</table>
 <p><a class="screenshot" href="images/studio.png"><img src="images/studio.png" alt="The Release notes project with the node palette, starter End node and inspector"><span>The Release notes project with the node palette, starter End node and inspector · Open full size</span></a></p>
-<p id="topic-11"><strong>Agent Studio</strong> uses the three linked boxes icon in the activity bar. The section picker is beside its title. <strong>Projects</strong> has its own Library
+<p id="topic-64"><strong>Agent Studio</strong> uses the three linked boxes icon in the activity bar. The section picker is beside its title. <strong>Projects</strong> has its own Library
 for each project. The other four sections (Teams, Workflows, Skill packages, Component library) are shared by every
 workspace and need no project. Returning to Projects during the same Studio visit keeps your draft, selection and canvas view.</p>
 <p>The header is one compact row in every section. <strong>Hide list</strong> / <strong>Show list</strong> folds the list on the left
@@ -859,6 +886,6 @@ working: rebuilding takes its reworded steps as installed, and a step whose inte
 conflict (start a new store for a project of this build). See
 <a href="../AGENT_STUDIO.md#kernelbench-b580-optimization">AGENT_STUDIO.md</a>.</li>
 </ul>
-<h2>In this section</h2><ul><li><a href="task-forces.html">Task Forces</a></li></ul><nav><span>← <a href="workflows-versioned-durable-agent-workflows.html">Workflows (versioned, durable agent workflows)</a></span><span><a href="task-forces.html">Task Forces</a> →</span></nav>
+<h2>In this section</h2><ul><li><a href="task-forces.html">Task Forces</a></li><li><a href="check-a-checkout-latency-budget.html">Check a checkout latency budget</a></li><li><a href="review-a-release-claim-with-a-writer-and-critic.html">Review a release claim with a writer and critic</a></li><li><a href="coordinate-checkout-tests-before-qa-sign-off.html">Coordinate checkout tests before QA sign-off</a></li></ul><nav><span>← <a href="workflows-versioned-durable-agent-workflows.html">Workflows (versioned, durable agent workflows)</a></span><span><a href="task-forces.html">Task Forces</a> →</span></nav>
 </main>
 </html>
