@@ -248,11 +248,30 @@ async def test_clean_qa_retries_prepare_again_and_refuse_ambiguous_evidence(env,
     assert states == [(True, False)] * 4
 
 
+async def test_failed_qa_keeps_worker_edits(env, monkeypatch):
+    app, repo, _ = env
+
+    def qa(ws, n, a):
+        (ws / 'app.txt').write_text('diagnostic edit')
+        (ws / 'notes.txt').touch()
+        return {'status': 'failed', 'error': 'worker stopped'}
+
+    workers = Workers(monkeypatch, good_engineer, qa)
+    await ef.launch(app.app, repo, item())
+    res = await until_done(app, repo, item())
+    assert res['status'] == 'failed' and 'app.txt' in res['detail'] and 'notes.txt' in res['detail']
+    h, m = mission(app, repo, item())
+    ws = ef._worktree(app.ctx, h, m, 'verify')
+    assert workers.counts['verify'] == 1 and (ws / 'notes.txt').exists()
+    assert (ws / 'app.txt').read_text() == 'diagnostic edit'
+
+
 def test_verdict_and_checks_must_be_unambiguous():
     sha = 'a' * 40
     for text in ('Verdict: PASS if approved', 'Verdict: PASS\nVerdict: FAIL', 'Verdict: PASS\nVerdict: PASS'):
         assert ef._verdict(text) is None
     for report in ('pytest: passed', sha, sha + ' pytest', sha + ' pytest: failed', sha + ': passed',
+                   'commit ' + sha + ': 3 passed', sha + ' pytest: 0 passed',
                    sha + ' pytest failed; lint: passed', sha + ' ' + 'b' * 40 + ' pytest: passed'):
         assert not ef._evidence('Evidence: ' + report, sha)
 

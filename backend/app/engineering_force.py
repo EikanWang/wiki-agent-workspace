@@ -742,10 +742,13 @@ def _evidence(text: str, sha: str) -> bool:
     if len(lines) != 1:
         return False
     report = lines[0].strip().lower()
-    if re.findall(r'\b[0-9a-f]{7,64}\b', report) != [sha]:
+    if len(report) > force_stage.SHOWN or re.findall(r'\b[0-9a-f]{7,64}\b', report) != [sha]:
         return False
     checks, _, result = report.replace(sha, '').rpartition(':')
-    return bool(re.search('[a-z]', checks) and re.fullmatch(r'(?:\d+\s+)?pass(?:ed)?\.?', result.strip())
+    # A revision label and a pass count alone do not identify a check.
+    labels = {'at', 'on', 'for', 'the', 'commit', 'head', 'sha', 'revision', 'candidate', 'ran', 'pass', 'passed'}
+    return bool(set(re.findall('[a-z]+', checks)) - labels
+                and re.fullmatch(r'(?:[1-9]\d*\s+)?pass(?:ed)?\.?', result.strip())
                 and not re.search(r'\b(?:fail\w*|errors?|not|skipped|blocked)\b', checks))
 
 
