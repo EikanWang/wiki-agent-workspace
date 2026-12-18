@@ -209,7 +209,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         settings.agent_key_models)
     set_auto_switch(kv_get(ctx, "agent_key_auto_switch", True) is not False)
     if settings.agent_key_switch_command:
-        set_added_key_files(kv_get(ctx, "agent_key_files", []) or [])
+        edits = kv_get(ctx, "agent_key_files", []) or []
+        if isinstance(edits, list):  # Older versions saved just the added paths.
+            edits = {"added": edits}
+        set_added_key_files(edits.get("added", []), edits.get("removed"))
     ctx.providers = ProviderRegistry(settings)
     ctx.providers.defaults = kv_get(ctx, "agent_defaults", {}) or {}
     ctx.jobs = JobManager(db, ctx.providers, bus, primary.root, settings.provider("codex").sandbox)

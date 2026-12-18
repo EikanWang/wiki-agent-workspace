@@ -267,12 +267,12 @@ def configure_key_files(files: list[str] | None, command: str | None, target: st
     _active_file = _key_files[0] if _key_files else None
 
 
-def set_added_key_files(files: list[str]) -> None:
-    """The key files the user added to the pool in the app (kept in kv `agent_key_files`), after the configured ones."""
+def set_added_key_files(files: list[str], removed: list[str] | None = None) -> None:
+    """Apply saved pool edits, keeping configured files in configuration order."""
     global _key_files, _added_key_files, _active_file, _manual_key
     _added_key_files = [f for f in dict.fromkeys(str(Path(p).expanduser()) for p in files if isinstance(p, str) and p)
                         if f not in _config_key_files]
-    _key_files = _config_key_files + _added_key_files
+    _key_files = [f for f in _config_key_files if f not in (removed or [])] + _added_key_files
     for k in _file_result.keys() - set(_key_files):
         del _file_result[k]
     for k in [k for k in _key_failed if k not in _key_files and k != EXTERNAL_KEY]:
@@ -284,8 +284,13 @@ def set_added_key_files(files: list[str]) -> None:
         _active_file = EXTERNAL_KEY if _key_files else None
 
 
-def added_key_files() -> list[str]:
-    return list(_added_key_files)
+def key_pool_edits(files: list[str]) -> dict[str, list[str]]:
+    return {"added": [f for f in files if f not in _config_key_files],
+            "removed": [f for f in _config_key_files if f not in files]}
+
+
+def key_switch_in_progress() -> bool:
+    return _switch_lock is not None and _switch_lock.locked()
 
 
 def key_status_files() -> list[str]:
@@ -313,7 +318,7 @@ def check_key_file(path: str) -> tuple[str | None, str | None]:
 
 def key_file_candidates() -> list[str]:
     """Files next to the pool's key files (their folders) that are not in the pool yet — offered when adding one."""
-    dirs = list(dict.fromkeys(str(Path(f).parent) for f in _key_files))
+    dirs = list(dict.fromkeys(str(Path(f).parent) for f in _config_key_files + _added_key_files))
     out: list[str] = []
     for d in dirs:
         try:

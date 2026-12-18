@@ -3883,7 +3883,10 @@ With key files, also:
   the whole list again. Files marked *added here* stay in the pool after a restart.
 - **Use file** — add a single file and switch to it immediately. To activate a pooled file later, click **Use**
   beside it. If the switch command refuses it, it stays in the pool as failed
-  and the automatic switching tries it again later. **Remove** takes such a file out of the pool (the file stays).
+  and the automatic switching tries it again later.
+- **Remove** takes a file out of the pool immediately, including a file listed in `key_files`. This survives
+  restarts and leaves the file and configuration intact. Removing the active key does not revoke it or switch
+  credentials. Click **Use** beside another key to switch. To restore a removed file, use **Add to pool**.
 - **Find a working key** — checks the key in use with the switch command and, when it does not work (or the key in
   use is not one of the files, e.g. one put in `bedrock.token` by hand), tries the other keys of the pool in turn —
   those that did not fail recently first — until one is accepted, and puts that one in use. Every refused key is

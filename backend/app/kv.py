@@ -1,8 +1,8 @@
 """Small JSON settings in the kv_settings table, and the extra reference folders given to the agent.
 
 Keys: `github_hub_prefs` (review hub preferences), `github_monitors` (Reviews → Monitors rules), `context:repo:<owner>/<name>` (folders for that repository's PRs),
-`context:ws:<workspace id>` (folders for questions about documents of that wiki folder), `agent_key_files` (API key
-files added to the pool in the app, after [agents] key_files), `agent_key_auto_switch` (automatic failover).
+`context:ws:<workspace id>` (folders for questions about documents of that wiki folder), `agent_key_files` (paths
+added to or removed from the configured pool), `agent_key_auto_switch` (automatic failover).
 """
 
 from __future__ import annotations

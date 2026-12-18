@@ -31,6 +31,7 @@ export default function AgentDefaultsDialog({ onClose }: { onClose: () => void }
     setKeyNote(null);
     return post<AgentKeys>(path, body).then((k) => {
       setKeys(k);
+      if (path === "/agent-keys/remove") setKeyNote("Removed from the pool. The file and the key in use are unchanged.");
       if (k.checked) setKeyNote(`${k.checked.in_use} works and is in use.${k.checked.refused.length ? ` Refused: ${k.checked.refused.join("; ")}` : ""}`);
       if (path === "/agent-keys/add" || path === "/agent-keys/pool") setKeyFile("");
       if (path === "/agent-keys/pool") {
@@ -152,7 +153,7 @@ export default function AgentDefaultsDialog({ onClose }: { onClose: () => void }
                 {k.added && <span className="muted">added here</span>}
                 <span className="spacer" />
                 {!k.active && <button className="btn" disabled={busy} onClick={() => void keyAction("/agent-keys/use", { index: k.index })}>Use</button>}
-                {k.added && <button className="btn" disabled={busy} onClick={() => void keyAction("/agent-keys/remove", { index: k.index })}
+                {keys.mode === "files" && <button className="btn" disabled={busy} onClick={() => void keyAction("/agent-keys/remove", { index: k.index, path: k.script })}
                   title="Take it out of the pool (the file stays)" data-testid={`agent-key-remove-${k.index}`}>Remove</button>}
               </div>
             ))}

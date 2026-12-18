@@ -939,7 +939,7 @@ async def test_key_files_selected_in_the_app_join_the_pool_and_a_working_key_is_
     st = (await api.get("/api/v1/agent-keys")).json()
     assert not any(k["failed"] for k in st["keys"])
     assert [k["status"] for k in st["keys"]] == ["failed", "accepted", "failed"]
-    # the added files are kept after a restart; only they can be removed
+    # the added files are kept after a restart
     await h.stop()
     h = await running_app(settings)
     api = h.api
@@ -948,10 +948,23 @@ async def test_key_files_selected_in_the_app_join_the_pool_and_a_working_key_is_
     assert st["active"] == "API key 2 (key2.token)"
     assert st["auto_switch"] is False and all(k["status"] == "unknown" for k in st["keys"])
     assert (await api.post("/api/v1/agent-keys/auto-switch", json={"on": True})).json()["auto_switch"]
-    assert (await api.post("/api/v1/agent-keys/remove", json={"index": 1})).status_code == 400
+    assert (await api.post("/api/v1/agent-keys/remove", json={"index": 4})).status_code == 400
     st = (await api.post("/api/v1/agent-keys/remove", json={"index": 3})).json()
     assert [k["label"] for k in st["keys"]] == ["API key 1 (key1.token)", "API key 2 (key2.token)"]
     assert st["candidates"] == [str(keys / "key3.token")]
+    remove = "/api/v1/agent-keys/remove"
+    first = str(keys / "key1.token")
+    st = (await api.post(remove, json={"index": 1, "path": first})).json()
+    assert [k["script"] for k in st["keys"]] == [str(keys / "key2.token")]
+    assert st["keys"][0]["active"] and first in st["candidates"]
+    assert (await api.post(remove, json={"index": 1, "path": first})).status_code == 400
+    await h.stop()
+    h = await running_app(settings)
+    api = h.api
+    assert [k["script"] for k in (await api.get("/api/v1/agent-keys")).json()["keys"]] == [str(keys / "key2.token")]
+    st = (await api.post("/api/v1/agent-keys/pool", json={"paths": [first]})).json()
+    assert [k["added"] for k in st["keys"]] == [False, True]
+    assert st["keys"][1]["active"] and target.read_text() == "good-2"
     base.configure_key_files(None, None)
 
 

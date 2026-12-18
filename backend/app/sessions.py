@@ -317,9 +317,17 @@ class AgentKeyPoolIn(BaseModel):
     paths: list[KeyFilePath] = Field(min_length=1, max_length=100)
 
 
-def _pool_key_files(ctx: AppContext, paths: list[str]) -> list[str]:
+def _save_key_pool(ctx: AppContext, files: list[str]) -> None:
     from .agents import base
     from .kv import kv_put
+
+    edits = base.key_pool_edits(files)
+    kv_put(ctx, "agent_key_files", edits)
+    base.set_added_key_files(edits["added"], edits["removed"])
+
+
+def _pool_key_files(ctx: AppContext, paths: list[str]) -> list[str]:
+    from .agents import base
 
     if base.key_mode() != "files":
         raise bad_request("key files need [agents] key_switch_command in the configuration", "KEY_FILES_UNSUPPORTED")
@@ -334,9 +342,7 @@ def _pool_key_files(ctx: AppContext, paths: list[str]) -> list[str]:
     if new:
         if len(existing) + len(new) > 100:
             raise bad_request("The pool can hold up to 100 API keys", "KEY_POOL_FULL")
-        added = base.added_key_files() + new
-        kv_put(ctx, "agent_key_files", added)
-        base.set_added_key_files(added)
+        _save_key_pool(ctx, existing + new)
     return checked
 
 
@@ -362,17 +368,22 @@ async def add_agent_key_file(body: AgentKeyFileIn, ctx: AppContext = Depends(req
     return base.key_status()
 
 
+class RemoveAgentKeyIn(AgentKeyIn):
+    path: KeyFilePath | None = None
+
+
 @router.post("/agent-keys/remove")
-async def remove_agent_key_file(body: AgentKeyIn, ctx: AppContext = Depends(require_auth_mutating)):
-    """Take a key file the user added in the app out of the pool (configured key_files stay; the file is kept)."""
+async def remove_agent_key_file(body: RemoveAgentKeyIn, ctx: AppContext = Depends(require_auth_mutating)):
+    """Remove a pool entry without changing its file or switching credentials."""
     from .agents import base
-    from .kv import kv_put
 
     files = base.key_status_files()
-    if not 1 <= body.index <= len(files) or files[body.index - 1] not in base.added_key_files():
-        raise bad_request(f"API key {body.index} is not one added in the app (those of key_files stay)", "KEY_NOT_ADDED")
-    base.set_added_key_files([f for f in base.added_key_files() if f != files[body.index - 1]])
-    kv_put(ctx, "agent_key_files", base.added_key_files())
+    if not 1 <= body.index <= len(files) or (body.path and files[body.index - 1] != body.path):
+        raise bad_request("The API key pool changed. Check the list and try again.", "KEY_POOL_CHANGED")
+    if base.key_switch_in_progress():
+        raise bad_request("A key switch is in progress. Try again when it finishes.", "KEY_SWITCH_BUSY")
+    files.pop(body.index - 1)
+    _save_key_pool(ctx, files)
     return base.key_status()
 
 

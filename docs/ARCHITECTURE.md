@@ -509,7 +509,7 @@ backend/app/
     base.py        adapter contract (AgentAdapter: capabilities / list_sessions / create_session / resume_turn /
                    list_models / variants / default_model / session_exists; TurnHandle: events / cancel /
                    respond_permission), event types, SubprocessTurn, agent env (env_script), API key pool (key_files
-                   + key_switch_command, plus the files added in the app (kv agent_key_files), or env_script as a list:
+                   + key_switch_command, with app additions and removals in kv agent_key_files, or env_script as a list:
                    is_key_failure / switch_key / find_working_key / key_status, used by jobs.py on a failed turn and by
                    /agent-keys, /agent-keys/use|add|pool|remove|check|reset|auto-switch; kv agent_key_auto_switch
                    persists the preference, last switch results and provider rejections stay in memory)

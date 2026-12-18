@@ -7709,6 +7709,7 @@ test("Account menu: API key files — select a file for the pool, find a working
   const box = page.getByTestId("agent-defaults-dialog").getByTestId("agent-keys");
   await expect(box.getByTestId("agent-key-external")).toContainText("not one of the key files");
   await expect(box.getByTestId("agent-key-1")).toContainText("failed · eligible in 1 min");
+  await expect(box.getByTestId("agent-key-remove-1")).toBeEnabled();
   const auto = box.getByTestId("agent-key-auto");
   await expect(auto).toBeChecked();
   await auto.click();
@@ -7729,6 +7730,7 @@ test("Account menu: API key files — select a file for the pool, find a working
   await expect(box.getByTestId("agent-key-note")).toContainText("API key 1 (key1.token) works and is in use. Refused: API key 2 (key2.token): HTTP 403");
   await expect(box.getByTestId("agent-key-1")).toContainText("in use");
   await box.getByTestId("agent-key-remove-2").click();
+  await expect(box.getByTestId("agent-key-note")).toContainText("Removed from the pool");
   await expect(box.getByTestId("agent-key-2")).toHaveCount(0);
   await box.getByTestId("agent-key-file").fill("/keys/key2.token\n\n /keys/key3.token ");
   await expect(box.getByTestId("agent-key-add")).toBeDisabled();
@@ -7742,7 +7744,7 @@ test("Account menu: API key files — select a file for the pool, find a working
     { path: "/agent-keys/auto-switch", body: { on: true } },
     { path: "/agent-keys/add", body: { path: "/keys/key2.token" } },
     { path: "/agent-keys/check", body: {} },
-    { path: "/agent-keys/remove", body: { index: 2 } },
+    { path: "/agent-keys/remove", body: { index: 2, path: "/keys/key2.token" } },
     { path: "/agent-keys/pool", body: { paths: ["/keys/key2.token", "/keys/key3.token"] } },
   ]);
 });
