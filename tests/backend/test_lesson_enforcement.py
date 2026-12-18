@@ -373,3 +373,68 @@ def test_draft_code_and_examples_keep_their_whitespace():
     for blank in ("   \n\t", ""):
         with pytest.raises(ApiError):
             rl.render_draft(lesson, {"tooling": "t", "files": [{"path": "a.py", "code": "x"}], "positive": [blank], "negative": ["n"], "handoff": "h"})
+
+
+async def test_reapproving_a_rejected_revision_names_the_lesson_it_would_switch_off(running_app, workspace, fake_env):
+    h = await _start(running_app)
+    api = h.api
+    a = await _lesson(api, text="Ask about guards.")
+    rl.apply_changes(h.ctx, "acme/widgets", [{"op": "revise", "id": a["id"], "text": "Ask why a guard is needed.", "cases": []}], [])
+
+    async def lessons():
+        return {x["id"]: x for x in (await api.get("/api/v1/review-learning")).json()["lessons"]}
+
+    b = next(x for x in (await lessons()).values() if x["replaces"] == a["id"])
+    b = (await api.patch(f"{L}/{b['id']}", json={"status": "active", "revision": b["revision"]})).json()
+    b = (await api.patch(f"{L}/{b['id']}", json={"status": "rejected"})).json()
+    seen = b["revision"]
+    # meanwhile you turn A back on and edit it: B's approval would switch the changed A off, so the old token is stale
+    a = (await api.patch(f"{L}/{a['id']}", json={"status": "active"})).json()
+    a = (await api.patch(f"{L}/{a['id']}", json={"text": "Ask about every guard."})).json()
+    cur = (await lessons())[b["id"]]
+    assert cur["revision"] != seen
+    r = await api.patch(f"{L}/{b['id']}", json={"status": "active", "revision": seen})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "STALE_REVISION"
+    assert r.json()["error"]["details"]["revision"] == cur["revision"]
+    assert (await lessons())[a["id"]]["status"] == "active"
+    # with the token of what you see now, it is approved and A is switched off
+    assert (await api.patch(f"{L}/{b['id']}", json={"status": "active", "revision": cur["revision"]})).json()["status"] == "active"
+    assert (await lessons())[a["id"]]["status"] == "off"
+
+
+def test_the_upgrade_treats_decided_legacy_revisions_as_taken_over(tmp_path):
+    """Before `inherited`, accepting a revision copied its lesson's counts; a rejected one may have been accepted
+    first. Every decided legacy revision counts as taken over (never counted twice); proposed ones still take over."""
+    import sqlite3
+
+    import sqlalchemy as sa
+    from alembic import command
+    from alembic.config import Config
+    from pathlib import Path
+
+    from backend.app.db import Database
+
+    path = tmp_path / "w.sqlite3"
+    cfg = Config()
+    cfg.set_main_option("script_location", str(Path(__file__).resolve().parents[2] / "backend" / "migrations"))
+    cfg.set_main_option("sqlalchemy.url", f"sqlite+pysqlite:///{path}")
+    eng = sa.create_engine(f"sqlite+pysqlite:///{path}")
+    with eng.begin() as conn:
+        cfg.attributes["connection"] = conn
+        command.upgrade(cfg, "0039_validate_improve")
+    eng.dispose()
+    con = sqlite3.connect(path)
+    rows = [("a", "off", None), ("b-active", "active", "a"), ("b-off", "off", "a"), ("b-rejected", "rejected", "a"),
+            ("b-proposed", "proposed", "a"), ("plain", "active", None), ("plain-rejected", "rejected", None)]
+    con.executemany("INSERT INTO review_lessons(id, scope, paths, text, status, source, rationale, evidence, replaces, used_count, "
+                    "confirmed_count, contradicted_count, created_at, updated_at) VALUES (?, 'acme/widgets', '[]', ?, ?, 'distilled', "
+                    "'', '[]', ?, 3, 2, 0, '2026-01-01 00:00:00', '2026-01-01 00:00:00')", [(i, i, st, rep) for i, st, rep in rows])
+    con.commit()
+    con.close()
+    Database(path).migrate()
+    con = sqlite3.connect(path)
+    got = dict(con.execute("SELECT id, inherited FROM review_lessons"))
+    kinds = set(con.execute("SELECT kind, enforcement, kind_reviewed, draft, enforcement_evidence, false_positives FROM review_lessons"))
+    con.close()
+    assert got == {"a": 0, "b-active": 1, "b-off": 1, "b-rejected": 1, "b-proposed": 0, "plain": 0, "plain-rejected": 0}
+    assert kinds == {("prompt", "prompt", 0, "", "", 0)}  # legacy lessons: contextual, kind not reviewed

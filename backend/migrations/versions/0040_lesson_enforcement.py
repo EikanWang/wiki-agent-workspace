@@ -25,8 +25,11 @@ def upgrade() -> None:
         b.add_column(sa.Column("draft", sa.Text(), nullable=False, server_default=""))
         b.add_column(sa.Column("enforcement_evidence", sa.Text(), nullable=False, server_default=""))
         b.add_column(sa.Column("false_positives", sa.Integer(), nullable=False, server_default="0"))
-    # revisions accepted before: they took over their lesson's counts then
-    op.execute("UPDATE review_lessons SET inherited = 1 WHERE replaces IS NOT NULL AND status IN ('active', 'off')")
+    # Revisions decided before this upgrade. Accepted ones (active, off) took over their lesson's counts then. A
+    # rejected one may have been accepted first (then it took them over too) or never: nothing recorded which, so
+    # it counts as taken over — accepted again it takes over nothing, rather than counting the lesson's reviews,
+    # confirmations and cases twice. Proposed ones were never accepted in the normal flow: they take over on approval.
+    op.execute("UPDATE review_lessons SET inherited = 1 WHERE replaces IS NOT NULL AND status IN ('active', 'off', 'rejected')")
 
 
 def downgrade() -> None:

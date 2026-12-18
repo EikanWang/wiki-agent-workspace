@@ -433,10 +433,12 @@ def _own_parts(r: Any) -> list[Any]:
 
 def lesson_revision(r: Any, pred: Any = None) -> str:
     """A token of what you see of a lesson (not its counters): an edit or an enforcement step that names an older
-    one is refused, so nothing is decided on a stale view. A revision that has not taken over its lesson yet also
-    covers that lesson (`pred`, the row `r.replaces` names; None: gone): approving it decides about both."""
+    one is refused, so nothing is decided on a stale view. A revision also covers the lesson it replaces (`pred`,
+    the row `r.replaces` names; None: gone) while approving it can change that lesson: before it took over, and
+    whenever it waits for approval (proposed, or rejected after it was accepted: approving it again switches the
+    lesson off, which you may have turned on and edited since)."""
     parts = _own_parts(r)
-    if r.replaces and not r.inherited:
+    if r.replaces and (not r.inherited or r.status in UNAPPROVED):
         parts.append(_own_parts(pred) if pred is not None else "gone")
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:16]
 

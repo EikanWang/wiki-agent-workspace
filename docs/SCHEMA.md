@@ -144,8 +144,8 @@ of the repository (or of every repository) whose path globs match the PR go into
 | `source` | `distilled` \| `taught` \| `manual` | Where it came from. |
 | `rationale` | TEXT | The distiller's reason. |
 | `evidence` | TEXT (JSON array of case ids) | The cases behind it. |
-| `replaces` | UUID, nullable | A proposed revision of that lesson (accepting it turns the old one off).  Until it has taken over, its `revision` token also covers that lesson, and approving it needs the token. |
-| `inherited` | BOOLEAN | The accepted revision took over the old lesson's reviews, confirmations and cases (once: not again when it is rejected and accepted again). |
+| `replaces` | UUID, nullable | A proposed revision of that lesson (accepting it turns the old one off).  While approving it can change that lesson (before it took over, and whenever it is proposed or rejected), its `revision` token also covers that lesson; approving it needs the token. |
+| `inherited` | BOOLEAN | The accepted revision took over the old lesson's reviews, confirmations and cases (once: not again when it is rejected and accepted again). Upgrading to this column marks every revision accepted or rejected before as taken over: a rejected one may have been accepted first, and nothing recorded whether, so accepting it again takes over nothing rather than counting twice; proposed revisions take over when accepted. |
 | `used_count`, `confirmed_count`, `contradicted_count` | INTEGER | Reviews it went into; cases that agree / disagree with it. |
 | `flagged` | TEXT, nullable | Why recent reviews contradict it (shown to you; the lesson is not turned off by itself). |
 | `kind` | `prompt` \| `lint` \| `test` \| `ci` | How it could be enforced: contextual (stays in the review prompt), a deterministic lint rule, a behavioural test, a structural CI check. The distiller proposes it with a new lesson; you approve it with the lesson or change it. Lessons from before: `prompt`. |
