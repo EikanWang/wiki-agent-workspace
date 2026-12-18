@@ -503,8 +503,10 @@ test("Engineering creates and assigns simulated and live Studio teams", async ({
   expect(f.calls.map((c) => c.body)).toEqual([{ project_id: "p", name: "Practice" }, { project_id: "p", team_id: "team0" }]);
   await create.click();
   await page.getByLabel("Team type").selectOption("live");
-  await page.getByLabel("Provider", { exact: true }).selectOption("other");
-  await page.getByLabel("Model", { exact: true }).fill("fast");
+  const provider = page.getByTestId("eng-team-r1").getByRole("combobox", { name: "Provider" });
+  await expect(provider).toBeVisible();
+  await provider.selectOption("other");
+  await page.getByTestId("eng-team-r1").getByRole("textbox", { name: "Model" }).fill("fast");
   await page.getByRole("button", { name: "Create and use team" }).click();
   await expect(page.getByTestId("confirm-dialog")).toContainText("send issue text and code to other");
   await page.getByTestId("confirm-ok").click();
