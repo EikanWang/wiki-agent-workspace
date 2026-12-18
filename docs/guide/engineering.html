@@ -16,7 +16,10 @@ server's owner; an access token alone is refused. The server's <code>gh</code> C
 checkout needs a Git remote for the repository you connect. Teams live in Agent Studio's default
 workspace: open <a href="agent-studio-design-run-and-debug-typed-agent-workflows.html#agent-studio-design-run-and-debug-typed-agent-workflows">Agent Studio</a> once and create
 a project there. A team that calls a model also needs <strong>Live model calls</strong> switched on under
-<strong>Runs &amp; history → Launch</strong> in Studio.</p>
+<strong>Runs &amp; history → Launch</strong> in Studio. Engineering checks that QA left the checkout unchanged the way Git
+sees it, so a clean filter configured in the checkout can hide a change: use a checkout whose Git
+configuration you trust. If you copy the server's state directory to run a second installation on the same
+checkout, see <a href="../ENGINEERING_GITHUB.md">ENGINEERING_GITHUB.md</a> first.</p>
 <blockquote>
 <p><strong>Example: Fix one issue.</strong> Select a bug with clear reproduction steps. Ask the team to add a failing
 regression test, implement the fix and independently verify the commit. Inspect the evidence before
@@ -222,7 +225,7 @@ repository. The setup command can always be changed and applies to later mission
 issue). A local task is never started from the backlog automatically, but once you have queued it, those
 policies retry and revise it like an issue. <strong>Token limit per issue</strong> stops new attempts once an issue
 has used that many tokens across all attempts (0: no limit). With a limit, an issue whose usage cannot
-be measured is held, for example after an interrupted model call; clear the limit to continue. Dollar
+be measured is held, for example after an interrupted model call; clear the limit to allow another attempt. Dollar
 costs are not recorded yet: cost shows as unknown once work has run, and it cannot be limited.
 <strong>Pause</strong> stops new dispatches while running work continues. <strong>Sync issues on a schedule</strong> only reads
 issues. Engineering asks you to confirm any change that lets more run or be spent without you: a wider

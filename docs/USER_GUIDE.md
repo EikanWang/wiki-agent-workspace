@@ -887,7 +887,10 @@ server's owner; an access token alone is refused. The server's `gh` CLI must be 
 checkout needs a Git remote for the repository you connect. Teams live in Agent Studio's default
 workspace: open [Agent Studio](#agent-studio-design-run-and-debug-typed-agent-workflows) once and create
 a project there. A team that calls a model also needs **Live model calls** switched on under
-**Runs & history → Launch** in Studio.
+**Runs & history → Launch** in Studio. Engineering checks that QA left the checkout unchanged the way Git
+sees it, so a clean filter configured in the checkout can hide a change: use a checkout whose Git
+configuration you trust. If you copy the server's state directory to run a second installation on the same
+checkout, see [ENGINEERING_GITHUB.md](ENGINEERING_GITHUB.md) first.
 
 > **Example: Fix one issue.** Select a bug with clear reproduction steps. Ask the team to add a failing
 > regression test, implement the fix and independently verify the commit. Inspect the evidence before
@@ -1009,7 +1012,7 @@ repository. The setup command can always be changed and applies to later mission
 issue). A local task is never started from the backlog automatically, but once you have queued it, those
 policies retry and revise it like an issue. **Token limit per issue** stops new attempts once an issue
 has used that many tokens across all attempts (0: no limit). With a limit, an issue whose usage cannot
-be measured is held, for example after an interrupted model call; clear the limit to continue. Dollar
+be measured is held, for example after an interrupted model call; clear the limit to allow another attempt. Dollar
 costs are not recorded yet: cost shows as unknown once work has run, and it cannot be limited.
 **Pause** stops new dispatches while running work continues. **Sync issues on a schedule** only reads
 issues. Engineering asks you to confirm any change that lets more run or be spent without you: a wider
@@ -3187,6 +3190,14 @@ Capability packs and a project's source documents are installed by the operator 
 
 Open **Agent Studio → Projects**, select a project and choose **Task Forces**. On an existing Studio workspace,
 use **Settings → Update** if Studio asks to update the workspace. Task Forces is available to the local owner.
+An existing workspace needs **Settings → Update** once after an upgrade that adds Studio changes; it can take
+several at once, and a new workspace gets them all.
+
+**A run held after an interrupted model call.** If the server stopped while a worker was calling a model
+and Studio cannot tell whether that worker is still running, for example because it started under an
+older version, the run is held instead of calling the model again. Check that the old worker or container
+has stopped. Then **Cancel the mission on its board** (or **Cancel** a standalone run), inspect its outputs
+and start fresh if needed. Its usage stays unknown, and clearing a token limit does not release the hold.
 
 **Try it locally.** In the Task Forces **Designer**, choose **Add example team**. The local example adds
 roles, frozen workflows, templates and a team with a manager, three engineers and QA. Give the team an objective
