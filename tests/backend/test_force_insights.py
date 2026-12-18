@@ -184,6 +184,69 @@ def real_snapshot(**force):
     return {"force": f, "templates": templates, "roleNames": {f"r-{i}": f"Role {i}" for i in ("boss", "coder", "senior")}}
 
 
+@pytest.mark.parametrize("report", [
+    "I could not implement the fix. The test FAILED.",
+    "Task verdict: FAIL\nThe output is wrong.",
+    "Task verdict: BLOCKED\nThe input is unavailable.",
+    "测试失败，未能完成修复。",
+    "Task verdict: PASS\n14 passed, 1 failed.",
+])
+def test_completed_report_with_unmet_criteria_does_not_release_qa(st, report):
+    from backend.app.studio import force_manager
+
+    m = fs.create("check", st.project, "Ship it", real_snapshot(review=False), [
+        {"id": "build", "title": "Implement", "pool": "dev", "criteria": "All tests pass"},
+        {"id": "qa", "title": "Verify", "pool": "dev", "dependsOn": ["build"]},
+    ])
+    build, qa = m["tasks"]
+    submission = build["attempts"][0]
+    fs.finish(m, submission["id"], "completed", report)
+    fs.advance(m)
+    assert submission["status"] == "completed" and submission["output"] == report
+    assert build["status"] == "submitted" and m["status"] == "attention"
+    assert qa["status"] == "blocked" and not qa["attempts"]
+    store(st, m)
+    view = st.r(fi.insights, st.actor, st.project)
+    assert view["totals"]["accepted"] == view["forces"][0]["firstPass"] == 0
+
+    # An unrelated manager update cannot bypass the review, but the owner can ask for a fix.
+    with pytest.raises(ApiError, match="user"):
+        force_manager.apply(m, "update", '{"actions":[{"action":"accept","task":"build"}]}')
+    fs.action(m, {"action": "revise", "task": "build", "note": "Fix the failing test",
+                  "expectedAttempt": submission["id"]})
+    fs.advance(m)
+    fs.finish(m, build["attempts"][-1]["id"], "completed", "Task verdict: PASS\nAll tests passed.")
+    fs.advance(m)
+    assert build["status"] == "accepted" and qa["status"] == "running"
+    store(st, m)
+    view = st.r(fi.insights, st.actor, st.project)
+    assert view["totals"]["accepted"] == 1 and view["forces"][0]["firstPass"] == 0
+
+
+def test_owner_can_accept_a_flagged_report_without_recording_a_first_pass(st):
+    m = fs.create("override", st.project, "Investigate", real_snapshot(review=False),
+                  [{"id": "check", "title": "Find the regression", "pool": "dev"}])
+    aid = m["tasks"][0]["attempts"][0]["id"]
+    fs.finish(m, aid, "completed", "The test failed as expected on the old revision.")
+    fs.advance(m)
+    assert m["tasks"][0]["status"] == "submitted"
+    fs.action(m, {"action": "accept", "task": "check", "expectedAttempt": aid})
+    fs.advance(m)
+    store(st, m)
+    view = st.r(fi.insights, st.actor, st.project)
+    assert view["totals"]["accepted"] == 1 and view["forces"][0]["firstPass"] == 0
+
+
+def test_clean_report_retains_automatic_acceptance(st):
+    m = fs.create("clean", st.project, "Ship it", real_snapshot(review=False),
+                  [{"id": "build", "title": "Build", "pool": "dev"}])
+    fs.finish(m, m["tasks"][0]["attempts"][0]["id"], "completed", "12 passed, 0 tests failed.")
+    fs.advance(m)
+    store(st, m)
+    view = st.r(fi.insights, st.actor, st.project)
+    assert view["totals"]["accepted"] == view["forces"][0]["firstPass"] == 1
+
+
 def test_a_revision_counts_against_the_submission_it_judged(st):
     m = fs.create("rm", st.project, "Ship it", real_snapshot(),
                   [{"id": "a", "title": "Build", "pool": "dev", "dependsOn": [], "criteria": "works"}])

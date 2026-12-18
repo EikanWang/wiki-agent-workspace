@@ -268,6 +268,14 @@ def test_an_output_stage_fails_an_empty_result():
     assert task(m, "a")["status"] == "failed" and "result" in latest(m, "a")["error"]
 
 
+def test_evidence_does_not_override_a_failed_report(mgr):
+    m = launch([stage("a", evidence="Test log"), stage("b", deps=["a"])])
+    step(m, "a", output="Task verdict: FAIL\nEvidence: see test.log")
+    assert latest(m, "a")["gate"]["evidence"] == "see test.log"
+    assert latest(m, "a")["reviewRequired"] and task(m, "a")["status"] == "submitted"
+    assert task(m, "b")["status"] == "blocked" and not task(m, "b")["attempts"]
+
+
 def test_approval_forces_review_and_the_manager_cannot_accept(mgr):
     m = launch([stage("a", approval=True), stage("b", deps=["a"])])
     step(m, "a")

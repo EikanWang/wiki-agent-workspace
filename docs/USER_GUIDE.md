@@ -2875,10 +2875,11 @@ revision its own target ID.
 When you import a manual mission into **Validate & Improve**, its plan keeps each task's target ID.
 Validation checks those IDs against the team being evaluated.
 
-At launch, Studio records the commit for every target, even for tasks added later. Each task starts in its own
-Git worktree at that commit, overriding the template's working folder. Retries and revisions keep the worktree
-even if another slot in that pool takes over. To change repositories, add a new task. Keep machine-based testing
-in a separate pool: these worktrees are local. Pools without targets keep their template workspace settings.
+At launch, Studio records the starting commit for every target, even for tasks added later. A target gives each
+task its own Git worktree. Direct dependencies can supply a later commit on the same base, as described under
+**Working folders**. Retries with the same inputs keep the worktree even if another slot in that pool takes over.
+To change repositories, add a new task. Keep machine-based testing in a separate pool because these worktrees
+are local. Pools without targets keep their template workspace settings.
 
 **Give each role its own resources.** In **Task Forces → Designer → Worker templates**, select a template.
 Set the default resources for its frozen role revision. All templates in this project using that revision
@@ -2914,11 +2915,25 @@ workflow or host CLI already has.
 same mission; coordinate concurrent writes. For local code changes, configure pool targets or choose Git worktree
 on the template and enter the absolute path of the checkout. Each task gets its own branch,
 `waw-force/<mission>/<task>`, starting from the target's launch commit or, for a template checkout, its HEAD at
-dispatch. Retries in the same repository reuse that task's worktree, including unfinished edits. Leave the branch
-checked out until the task finishes. Local folders stay under `<state_dir>/task-forces/` after a mission ends.
-Open the attempt to find the exact path. Review and integrate changes yourself before removing a worktree.
+dispatch. When a dependency supplies code, the branch name ends in `.<submitted-commit>`. A new input commit
+after rework gets a separate worktree, preserving the earlier one. Retries with the same input reuse the worktree,
+including unfinished edits. Leave the branch checked out until the task finishes. Local folders stay under
+`<state_dir>/task-forces/` after a mission ends. Open the attempt to find the exact path. Review and integrate
+changes yourself before removing a worktree.
 The folder sets the agent's starting directory; provider permissions still govern what it can do. A workflow
 assigned to a remote Machine uses its own per-run folder there and requires scratch mode. The manager uses scratch.
+
+**Pass changes to a dependent task.** For example, give development and QA the same local checkout and the
+same starting commit, then make QA depend on development. Studio records the developer's commit when the report
+is submitted. Once accepted, that exact commit is the starting point for the separate QA branch. Moving the
+developer's branch later leaves the handoff unchanged. Two worktree templates using the same checkout can also
+exchange commits. Different repositories, different starting commits and mixed target/template assignments share
+reports only.
+
+Commit the intended changes on the task branch before submitting. If the snapshot is missing or has uncommitted
+changes, QA stops before running. If several dependencies supply commits, one must contain all the others. For
+diverging branches, integrate the changes yourself and use a new task on the integrated revision. Retrying with
+the same recorded inputs does not pick up subsequent edits. Studio never combines branches automatically.
 
 Workers receive the acceptance criteria and results of their direct dependencies so they can check reported
 values against expectations. Managers also see those criteria during updates and summaries. Long briefs can
@@ -2935,6 +2950,15 @@ already running workflows can finish. Cancelling a mission stops further schedul
 active runs. It cannot undo changes already made by a provider. Closing the browser leaves the mission running.
 When the server restarts, the board reconnects to existing Studio runs. Check the last attempt before retrying
 any externally visible operation.
+
+**Check reported failures.** The worker can begin its report with `Task verdict: PASS`, `Task verdict: FAIL`
+or `Task verdict: BLOCKED`. Only use PASS when the criteria are met. A completed run with a negative or
+ambiguous verdict stays **Submitted** for your review, even in automatic mode. In a team workflow, stage
+requirements and explicit requests for rework are processed first. The manager cannot accept a flagged report.
+Open the report on the Board to request a revision or accept it yourself. A flagged report you accept counts
+as accepted but does not count as a first pass. Older reports without a verdict retain automatic acceptance
+unless the scheduler recognizes an explicit failure statement. For tasks that require independent confirmation,
+enable review and inspect the evidence. The reported verdict does not verify test execution.
 
 **Reuse what you learned.** Under **Insights**, review the project's mission history. Save guidance you want
 agents to use again and enable it for future launches. Enabled notes become part of the context sent to agents;

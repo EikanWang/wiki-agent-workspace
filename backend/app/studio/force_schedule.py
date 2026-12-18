@@ -321,6 +321,25 @@ def _supersede(m: dict, a: dict) -> None:
     _event(m, f"Discarded the manager's {a.get('phase')} reply: the mission changed after it was written")
 
 
+# Older workflows return free text. Only route clear failure statements to the owner for review.
+_NEGATIVE_REPORT = re.compile(
+    r"(?:^|[.!?。！？]\s*)(?:"
+    r"(?:the\s+)?(?:tests?|build|verification|checks?)\s+(?:failed|did not pass)\b"
+    r"|(?:I|we)\s+(?:could not|couldn't|cannot|can't|failed to)\s+(?:complete|implement|fix|verify|run)\b"
+    r"|(?:fail(?:ed)?|blocked)(?:[.:\s]|$)|(?:测试|验证|构建)(?:失败|未通过)|未能完成)"
+    r"|\b[1-9]\d*\s+(?:tests?\s+)?failed\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _needs_review(output: str) -> bool:
+    """Do not equate a completed workflow with a successful task."""
+    verdicts = [line for line in map(str.strip, output.casefold().splitlines()) if line.startswith("task verdict:")]
+    if verdicts and verdicts != ["task verdict: pass"]:
+        return True  # includes malformed or contradictory verdicts
+    return bool(_NEGATIVE_REPORT.search(output.strip()))
+
+
 # ====================================================================== finish
 def finish(m: dict, attempt_id: str, status: str, output: str = "", error: str = "") -> None:
     """Record the workflow status of one attempt; events of an unknown, replaced or finished attempt are ignored."""
@@ -357,7 +376,9 @@ def finish(m: dict, attempt_id: str, status: str, output: str = "", error: str =
     elif status == "completed" and structured(m):
         _gate(m, task, a, who, output or "")  # the full result: a clipped copy is stored
     elif status == "completed":
-        review = bool(_force(m).get("review"))
+        if _needs_review(output or ""):
+            a["reviewRequired"] = True
+        review = _force(m).get("review") or a.get("reviewRequired")
         task["status"] = "submitted" if review else "accepted"
         _event(m, f"{who} submitted a result for review" if review else f"{who} completed")
     else:
@@ -395,7 +416,9 @@ def _gate(m: dict, task: dict, a: dict, who: str, output: str) -> None:
         _event(m, f"{who} did not pass the gate of stage {stage.get('id')}: {_clip(verdict['message'], 300)}")
         _auto_retry(m, task, a)
         return
-    review = bool(force.get("review") or stage.get("approval"))
+    if _needs_review(output):
+        a["reviewRequired"] = True
+    review = force.get("review") or stage.get("approval") or a.get("reviewRequired")
     task["status"] = "submitted" if review else "accepted"
     if review:
         why = " (the stage requires your approval)" if stage.get("approval") and not force.get("review") else ""

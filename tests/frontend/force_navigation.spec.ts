@@ -171,6 +171,34 @@ test("A failed reload after a save conflict is shown and can be tried again with
   expect(errs).toEqual([]);
 });
 
+test("Automatic acceptance still shows a submission held for review", async ({ page, request }) => {
+  await request.post("/e2e/reset-ui-state");
+  const { errs } = await login(page);
+  const store = `tfheld-${Date.now().toString(36)}`;
+  const task = { id: "fix", title: "Fix the regression", pool: "devs", dependsOn: [], criteria: "Tests pass", status: "submitted",
+    attempts: [{ id: "a1", worker: "devs:1", template: "eng", status: "completed", started: now(), ended: now(),
+      output: "The test failed.", phase: "work" }] };
+  await fakeForces(page, store, (route, path, method) => {
+    if (method !== "GET") return;
+    if (path === "") return json(route, catalog());
+    if (path === "/missions") return json(route, { missions: [summary("m-a", "Alpha", "attention")] });
+    if (path === "/missions/m-a") return json(route, mission("m-a", "Alpha", "attention", [task]));
+  });
+  await blankProject(page, store, "Review a report");
+  const view = await openForces(page);
+  await view.getByTestId("as-force-tab-board").click();
+  await view.getByTestId("fb-mission").click();
+  const alert = view.getByTestId("fb-attention-task");
+  await expect(alert).toHaveText("fix (review)");
+  await alert.click();
+  const detail = view.getByTestId("fb-task");
+  await expect(detail).toContainText("Review this report");
+  await expect(detail.getByTestId("fb-accept")).toBeEnabled();
+  await detail.getByTestId("fb-task-note").fill("Fix the failing test.");
+  await expect(detail.getByTestId("fb-revise")).toBeEnabled();
+  expect(errs).toEqual([]);
+});
+
 test("A run lookup answered after another navigation does nothing", async ({ page, request }) => {
   await request.post("/e2e/reset-ui-state");
   const { errs } = await login(page);
