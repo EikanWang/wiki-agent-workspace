@@ -57,7 +57,7 @@ async def test_health_and_stores_create_nothing_until_init(api, settings):
     assert r.json()["designTime"]["enabled"] is False
     assert not (settings.state_dir / "agent-studio").exists()
     st = await init(api)
-    assert st["ready"] and st["schema"] == 16 and len(st["catalogSha256"]) == 64
+    assert st["ready"] and st["schema"] == 17 and len(st["catalogSha256"]) == 64
     assert (await init(api))["store"] == st["store"]  # idempotent
     await init(api, "author-b")
     names = [s["name"] for s in (await api.get(f"{S}/stores")).json()["stores"]]

@@ -2,17 +2,21 @@
 import asyncio
 import json
 import sqlite3
+import threading
+from types import SimpleNamespace
 
 import pytest
 
 from backend.app import engineering_usage as eu
-from backend.app.studio import routes as studio_routes, runs, service
+from backend.app.studio import routes as studio_routes, runs, service, store
+from backend.app.studio.impls.core import ExpressionProvider
 
 BASE = '/api/v1/studio/stores/default'
 SCHEMA = """
 CREATE TABLE force_mission(mission_id TEXT PRIMARY KEY, project_id TEXT, status TEXT, created REAL, updated REAL, body TEXT);
 CREATE TABLE force_dispatch(attempt_id TEXT PRIMARY KEY, mission_id TEXT, run_id TEXT, workspace TEXT);
 CREATE TABLE wf_runs(id TEXT PRIMARY KEY, root_id TEXT, status TEXT);
+CREATE TABLE pending_dispatch(call_id TEXT PRIMARY KEY, run_id TEXT);
 CREATE TABLE branch_origin(child_run TEXT PRIMARY KEY, parent_run TEXT);
 CREATE TABLE capability(ref TEXT PRIMARY KEY, descriptor TEXT);
 CREATE TABLE dispatch_record(attempt_id TEXT PRIMARY KEY, run_id TEXT, op_id TEXT, attempt_no INTEGER, provider TEXT,
@@ -129,6 +133,58 @@ def test_missing_mission_or_other_project_is_unavailable_and_nothing_dispatched_
 def test_budget_block(usage, tl, ul, want):
     got = eu.budget_block(usage, tl, ul)
     assert want in got if want else got == ''
+
+
+@pytest.mark.parametrize('error', [store.Invalid, sqlite3.OperationalError])
+async def test_read_failure_is_unknown(monkeypatch, error):
+    def read(*args):
+        raise error('unreadable')
+
+    monkeypatch.setattr(studio_routes, '_host', lambda *a: SimpleNamespace(session=SimpleNamespace(read=read)))
+    u = await eu.usage(None, 'project', ['mission'], store='fake')
+    assert u['tokens'] is u['cost_usd'] is None and not u['complete']
+    assert 'unreadable' in eu.budget_block(u, 100, 0)
+
+
+async def test_cancel_during_dispatch_keeps_usage_unknown(running_app, monkeypatch):
+    app = await running_app()
+    entered, release = threading.Event(), threading.Event()
+    original = ExpressionProvider.answer
+
+    def answer(self, meta, data, settings, toolbox=None):
+        entered.set()
+        assert release.wait(30)
+        return original(self, meta, data, settings, toolbox)
+
+    monkeypatch.setattr(ExpressionProvider, 'answer', answer)
+
+    async def post(path, **body):
+        r = await app.api.post(path, json={'requestId': service.new_id(), **body})
+        assert r.status_code in (200, 201), r.text
+        return r.json()
+
+    await post(BASE + '/init')
+    project = (await post(BASE + '/projects', name='Cancel'))['project']
+    base = f'{BASE}/projects/{project}/task-forces'
+    catalog = await post(base + '/starter', generation=0)
+    h = studio_routes._host(app.ctx, 'default')
+    try:
+        m = await post(base + '/missions', generation=catalog['generation'], forceId=catalog['forces'][0]['id'],
+                       objective='Investigate a regression.')
+        assert await asyncio.to_thread(entered.wait, 20)
+        rid = h.session.read(lambda db: db.execute('SELECT run_id FROM pending_dispatch').fetchone()[0])
+        # The engine records cancellation as a terminal failure with exit reason 'cancelled'.
+        assert runs.cancel(h, service.OWNER, rid)['status'] in eu.TERMINAL
+        assert h.engine.load(rid).exit_reason == 'cancelled'
+        u = await eu.usage(app.app, project, [m['id']])
+        assert u['tokens'] is u['cost_usd'] is None and u['detail']['inFlight'] == [rid]
+        assert 'unavailable' in eu.budget_block(u, 100, 0)
+    finally:
+        release.set()
+    async with asyncio.timeout(20):
+        while (await eu.usage(app.app, project, [m['id']]))['detail']['attempts'] == 0:
+            await asyncio.sleep(.05)
+    assert not h.session.read(lambda db: db.execute('SELECT 1 FROM pending_dispatch WHERE run_id=?', (rid,)).fetchone())
 
 
 async def test_real_mission_usage_matches_studio_run_usage(running_app):

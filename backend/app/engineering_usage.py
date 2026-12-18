@@ -20,9 +20,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from typing import Any
 
-from .studio import usage as usage_mod
+from .studio import store as studio_store, usage as usage_mod
 
 METRICS = usage_mod.DEFAULT_METRICS  # input and output tokens; cached and reasoning tokens are subsets of them
 TERMINAL = ("completed", "partial", "blocked", "failed", "cancelled")
@@ -83,6 +84,9 @@ def collect(db, project: str, mission_ids: list[str]) -> dict[str, Any]:
     live = {r["root"] for r in _ids(db, "SELECT coalesce(root_id,id) AS root,status FROM wf_runs WHERE "
                                         "coalesce(root_id,id) IN (SELECT value FROM json_each(?))", every)
             if r["status"] not in TERMINAL and r["status"] != "waiting"} if every else set()
+    if every:
+        live.update(r[0] for r in _ids(db, "SELECT run_id FROM pending_dispatch WHERE run_id IN "
+                                          "(SELECT value FROM json_each(?))", every))
     obs_by: dict[str, list[Any]] = {}
     for o in obs:
         obs_by.setdefault(o["attempt_id"], []).append(o)
@@ -163,9 +167,11 @@ async def usage(app: Any, project_id: str, mission_ids: list[str], *, store: str
     def read() -> dict[str, Any]:
         try:
             h = studio_routes._host(ctx, name)
+            return h.session.read(collect, project_id, mission_ids)
         except ApiError as exc:
             return _unavailable(f"Studio store unavailable: {exc.message}", mission_ids)
-        return h.session.read(collect, project_id, mission_ids)
+        except (studio_store.Invalid, sqlite3.OperationalError) as exc:
+            return _unavailable(f"Studio store unavailable: {exc}", mission_ids)
 
     if not mission_ids:
         return _unavailable("", mission_ids)

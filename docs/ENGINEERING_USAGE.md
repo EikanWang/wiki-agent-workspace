@@ -1,8 +1,8 @@
 # Engineering usage and the per-issue budget
 
 Engineering counts what an issue's work used across all of its Studio missions and every attempt in them,
-including failed verifications. It then decides whether a new attempt may start under the issue's token and
-dollar limits. The code is in `backend/app/engineering_usage.py`. It only reads durable Studio records and
+including failed verifications. The queue checks the repository's `token_limit` before each new attempt. It
+leaves the optional dollar gate disabled. The code is in `backend/app/engineering_usage.py`. It only reads durable Studio records and
 makes no external calls. See `docs/ENGINEERING.md` for the product design and
 [Agent Studio](AGENT_STUDIO.md) for runs and their usage ledger.
 
@@ -32,8 +32,9 @@ What is counted:
 * **Unknown, never zero.** The following make the count incomplete:
   * an attempt of a `usageScope: host` provider, which is one opaque CLI invocation;
   * an attempt with a missing or `absent` report, such as an attempt of the host CLI provider;
-  * a run whose engine is still running, because a provider call in progress is not recorded until it
-    ends;
+  * a running engine or an outstanding provider call, even after cancellation. Studio migration 017 adds
+    `pending_dispatch(call_id, run_id)` for each invocation and its root run. A reservation is removed in
+    the same transaction that records usage. An interrupted call without a final record remains unknown;
   * a mission ID that is not in the project;
   * a Studio store that cannot be opened.
 * **Dollars.** No Studio record stores a dollar amount, and no prices are assumed. `cost_usd` is therefore

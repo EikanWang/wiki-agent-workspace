@@ -372,6 +372,9 @@ async def eligible(repo: dict[str, Any], item: dict[str, Any]) -> bool:
     if i.get("state") != "open" or i.get("pull_request") is not None or i.get("locked"):
         return False
     labels = {x.lower() for x in _labels(i)}
+    wanted = {x.lower() for x in repo.get("labels", [])}
+    if wanted and not wanted.intersection(labels):
+        return False
     return filters["labels"] <= labels and not (filters["exclude_labels"] & labels)
 
 
@@ -686,7 +689,9 @@ async def _status(r: dict[str, Any], it: dict[str, Any]) -> tuple[dict[str, Any]
 
 async def check_pr(repo: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
     """Where the item's PR stands: pr_state, ci, actionable feedback, head_sha, approved (of that head)."""
-    st, _ = await _status(_repo(repo), _item(item, commit=False))
+    st, pr = await _status(_repo(repo), _item(item, commit=False))
+    if _queued(pr):
+        st["merge_queued"] = True
     return st
 
 

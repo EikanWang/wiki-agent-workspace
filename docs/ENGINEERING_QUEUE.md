@@ -8,7 +8,7 @@ imported only when used:
 | Adapter | Functions (all `async`) |
 | --- | --- |
 | `backend/app/engineering_force.py` | `teams(app) -> [{project_id, team_id, name, description}]`; `launch(app, repo, item) -> mission id`; `inspect_mission(app, repo, item) -> {status: running / failed / verified, detail, commit, branch, base_sha, evidence}` |
-| `backend/app/engineering_github.py` | `sync_issues(repo) -> [{number, title, body, labels, url}]` (every open issue); `eligible(repo, item) -> bool`; `publish(repo, item) -> {pr_number, pr_url}`; `check_pr(repo, item) -> {pr_state, ci, feedback, head_sha, approved}`; `ready(repo, item) -> {pr_state, pr_url, pr_number}`; `merge(repo, item) -> None` |
+| `backend/app/engineering_github.py` | `sync_issues(repo) -> [{number, title, body, labels, url}]` (every open issue); `eligible(repo, item) -> bool`; `publish(repo, item) -> {pr_number, pr_url, published_sha}`; `check_pr(repo, item) -> {pr_state, ci, feedback, head_sha, approved, merge_queued?}`; `ready(repo, item) -> {pr_state, pr_url, pr_number}`; `merge(repo, item) -> None` |
 
 `repo` and `item` are the full public dictionaries below. A missing adapter is reported, never fatal: `GET` lists
 it in `errors`, a sync answers 502, a launch fails the attempt with the reason.
@@ -21,15 +21,19 @@ gets 403, a server without `gh` 503). Mutations need the CSRF token like every o
 | Route | Does |
 | --- | --- |
 | `GET ""` | `{repos, items, teams, errors?}` |
+| `GET /projects` | `{projects: [{project_id, name}], live_enabled, providers}` for editable Studio projects and live agent CLIs. |
+| `POST /teams` `{project_id, name?, provider?, model?}` | `{project_id, team_id, name, description}`. Without a provider, a rehearsal team with simulated replies. |
 | `POST /repos` `{slug, path, base}` | Adds a repository (`owner/name`; an absolute Git checkout; a branch name). 409 if the slug is added already. |
-| `POST /repos/{id}` | Partial settings: `path`, `base`, `project_id`, `team_id`, `setup`, `mode`, `paused`, `concurrency` (1–16), `max_attempts` (1–20), `labels`, `auto_sync`. Unknown keys: 400. |
+| `POST /repos/{id}` | Partial settings: `path`, `base`, `project_id`, `team_id`, `setup`, `mode`, `paused`, `concurrency` (1–16), `max_attempts` (1–20), `token_limit` (nonnegative integer), `labels`, `auto_sync`. Unknown keys: 400. |
+| `POST /repos/{id}/triage` `{ids}` | `{suggestions}` for up to 40 selected items in this repository. Applies no edits. |
+| `GET /repos/{id}/usage` | `{items: {item_id: {tokens, tokens_complete, cost_usd, complete, reasons}}}` for items with missions. Unknown counts and costs are null. |
 | `DELETE /repos/{id}` | Removes it and its items (409 while a run or GitHub action is under way). |
 | `POST /repos/{id}/sync` | Full backlog sync now (409 while one runs; 502 on failure, kept in `error`). |
 | `POST /repos/{id}/tasks` `{title, body, queue?}` | A task in your own words. An empty title takes the first line of the text. Queued unless `queue: false`. |
 | `POST /repos/{id}/dispatch` `{ids?}` | Bulk dispatch: queues the listed items, or every backlog item. Returns `{queued, skipped: [{id, code, message}]}`. |
 | `POST /items/{id}/{action}` | `queue`, `hold`, `retry`, `publish`, `ready`, `refresh`, `merge`, `revise` `{feedback}`, `edit` `{priority?, depends_on?, conflicts?}`. Returns the item. |
 
-**Repo**: `id, slug, path, base, project_id, team_id, setup, mode, paused, concurrency, max_attempts, labels,
+**Repo**: `id, slug, path, base, project_id, team_id, setup, mode, paused, concurrency, max_attempts, token_limit, labels,
 auto_sync, error, synced_at`.
 **Item**: `id, repo_id, source, title, body, number, url, labels, priority, depends_on, conflicts, status, held_from,
 detail, mission_id, missions, attempt, run_key, commit, branch, base_sha, evidence, pr_number, pr_url, pr_state, ci,
@@ -49,15 +53,16 @@ any idle status ─hold→ held ─queue→ (back where it was, or queued)      
   was closed starts fresh).
 - **hold**: any status but `running`, `merged`, `closed`. Nothing automatic touches a held item.
 - **retry**: a `failed` item back to `queued`.
-- **publish**: `verified` work with a branch: opens the pull request, or pushes to the existing one after a revision.
+- **publish**: `verified` work with a branch: opens the draft pull request, or pushes to the original PR branch
+  after a revision even though the second Task Force mission has a different local branch.
   Success sets `review`, `ci: pending`, `checked_at: null`, clears `feedback` (addressed by this push) and sets
   `published_sha` to the run's `commit`. `published_sha` is ours: it is kept across revisions and is independent of
-  `head_sha`, which only reports what GitHub says at the last check.
+  `head_sha`, initially the pushed commit and then the head reported at the last check. An unexpected head holds the item.
 - **ready**: a `review` item whose pull request is a draft: GitHub marks it ready; the next check precedes any
   automatic merge.
-- **refresh**: checks the pull request (`check_pr`), or a running mission when there is none. `merged` → `merged`;
+- **refresh**: inspects a running mission, otherwise checks the pull request (`check_pr`). `merged` → `merged`;
   closed without merging → `held` (`held_from: backlog`, the work counts as abandoned).
-- **merge**: a `review` item whose pull request is `open` (not a draft or conflicting). Your merge is your approval.
+- **merge**: a `review` item whose pull request is `open`. GitHub may queue the merge; the item stays in review until GitHub confirms it merged.
 - **revise**: finished work (a branch or pull request) with your feedback (or the pull request's): queued as a
   revision; the agent gets `item.feedback`, the branch and pull request.
 - **edit**: priority, dependencies (same repository, never a cycle: 409), conflict keys. Sets `pinned`: syncs no
@@ -82,12 +87,13 @@ in the repository's `error` and is not retried before the next interval.
 The scheduler (`start(app)` in the app lifespan, one pass every `TICK` = 30 s, `tick(app)` for tests) works per
 repository, in this order: periodic sync; inspect running missions; re-send lost launches; check pull requests;
 automation (below); dispatch. One repository's failure never stops the others.
+An additional loop inspects running missions every five seconds. All inspection paths share an item guard.
 
 **Dispatch** launches queued items while fewer than `concurrency` run and the repository is not paused and has a
 team. Order: priority, then items with one of the repository's `labels`, then revisions, then issue number (tasks
 after issues), then age. A blocked item is skipped (not the queue) and its `detail` says why:
 
-- **dependencies**: each item in `depends_on` must be `merged` or `closed`;
+- **dependencies**: each item in `depends_on` must be `merged`;
 - **conflicts**: no other item sharing a conflict key may have *unlanded work*: `running`, `verified` or `review`,
   or a branch / pull request (failed, held, a queued revision) not yet merged or closed. Keys are held through
   review until GitHub confirms the merge, or the work is abandoned (pull request closed, item closed, or queued
@@ -99,9 +105,12 @@ after issues), then age. A blocked item is skipped (not the queue) and its `deta
 **Attempts.** Each launch is an attempt. The claim stores `attempt + 1`, `run_key = <item id>:<attempt>`,
 `status: running` and a `missions` entry (`kind` `run` or `revision`, `status: launching`) *before* calling
 `launch`; the adapter gets `run_key` as its idempotency key. The mission id is stored when `launch` returns. A
-launch that fails fails the attempt. Attempts are never reset, across retries, revisions and fresh restarts. An
+launch timeout keeps the original attempt running: the next pass replays its frozen input under the same key.
+Other launch failures fail the attempt. Attempts are never reset, across retries, revisions and fresh restarts. An
 item at `max_attempts` is not launched, not retried, not revised (409 `ATTEMPTS_EXHAUSTED` for your actions):
 raise the repository's `max_attempts` to go on. `missions` keeps every attempt's mission id for later use.
+Before claiming an attempt, a positive `token_limit` checks [usage](ENGINEERING_USAGE.md) across all previous
+missions. Exhausted or incomplete token counts hold the item without consuming an attempt. Zero disables this check.
 
 ## Modes and automation
 
@@ -111,11 +120,13 @@ Whatever the mode, queued items run and the owner can do every action. What the 
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `manual` | | | | | | | |
 | `assisted` (default) | ✓ | | | | | | |
-| `development` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | |
-| `maintenance` | ✓ | ✓ | | | ✓ | ✓ | |
+| `development` | ✓ | | | ✓ | ✓ | | |
+| `maintenance` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | |
 | `automatic` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 
-- Automatic queueing takes backlog items with one of the repository's `labels` (all when empty).
+- Automatic queueing takes GitHub issues with any of the repository's `labels` (all when empty), checked again
+  against current GitHub labels before launch. Owner selection bypasses the label filter. A policy downgrade
+  holds queued automatic work that is no longer authorized.
 - Pull requests in `review` are checked every `REFRESH_SECONDS` (5 minutes), also while paused (read-only).
 - **Revise on feedback**: a checked pull request with feedback, failing CI or a conflict with the base. Feedback
   is compared by digest without links, SHAs, numbers and punctuation: feedback already revised for (by you or

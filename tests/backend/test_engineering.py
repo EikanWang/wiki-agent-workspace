@@ -3,6 +3,7 @@ fake Agent Force / GitHub adapters (never the real ones)."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 import types
@@ -10,6 +11,7 @@ import types
 import pytest
 
 from backend.app import engineering_queue as q
+from backend.app.errors import ApiError
 from backend.app.models import EngineeringItem, EngineeringRepo, LoginSession
 from conftest import make_workspace
 
@@ -71,7 +73,8 @@ class Fake:
         async def check_pr(repo, item):
             if self.on_check:
                 self.on_check(repo, item)
-            return self.prs.get(item["id"], {"pr_state": "open", "ci": "pending", "feedback": "", "head_sha": "h1", "approved": False})
+            return self.prs.get(item["id"], {"pr_state": "open", "ci": "pending", "feedback": "",
+                                               "head_sha": item["published_sha"], "approved": False})
 
         async def merge(repo, item):
             self.merged.append(item)
@@ -368,7 +371,7 @@ async def test_dependencies_and_conflicts_hold_until_landing(running_app, tmp_pa
     assert its[a["id"]]["status"] == "review" and its[a["id"]]["pr_number"] == 101
     await tick(h)
     assert {x["title"] for x in fake.launches} == {"A", "D"}  # in review: not landed, B and C still wait
-    fake.prs[a["id"]] = {"pr_state": "merged", "ci": "passed", "feedback": "", "head_sha": "h2", "approved": True}
+    fake.prs[a["id"]] = {"pr_state": "merged", "ci": "passed", "feedback": "", "head_sha": "c0ffee1", "approved": True}
     await act(h, its[a["id"]], "refresh")
     assert (await items(h))[a["id"]]["status"] == "merged"
     await tick(h)
@@ -403,7 +406,7 @@ async def test_abandoned_pull_request_releases_conflicts(running_app, tmp_path, 
 
 async def test_attempt_budget_bounds_retries_and_revisions(running_app, tmp_path, fake):
     h = await start(running_app, tmp_path)
-    repo = await add_repo(h, tmp_path, mode="development", max_attempts=2)
+    repo = await add_repo(h, tmp_path, mode="maintenance", max_attempts=2)
     t = await task(h, repo, "Flaky")
     fake.launch_error = "no capacity"
     await tick(h)
@@ -451,7 +454,7 @@ async def test_automatic_flow_dedups_feedback_and_merges(running_app, tmp_path, 
     assert it["status"] == "review" and len(fake.published) == 1 and it["published_sha"] == "c0ffee1"
     assert fake.eligibility == [7]  # GitHub confirmed the issue before its fresh run
     ci = "CI failed: test_parse (https://ci.example/run/111) at 3f2a9bc1"
-    fake.prs[it["id"]] = {"pr_state": "open", "ci": "failed", "feedback": ci, "head_sha": "h1", "approved": False}
+    fake.prs[it["id"]] = {"pr_state": "open", "ci": "failed", "feedback": ci, "head_sha": "c0ffee1", "approved": False}
     await act(h, it, "refresh")
     await tick(h)
     it = await by_title(h, "Seven")
@@ -463,13 +466,13 @@ async def test_automatic_flow_dedups_feedback_and_merges(running_app, tmp_path, 
     assert it["published_sha"] == "d00d2" and fake.eligibility == [7]  # revisions are not re-checked
     assert it["status"] == "review" and it["pr_number"] == 101 and len(fake.published) == 2 and fake.published[-1]["pr_number"] == 101
     # the same failure again (another run link and SHA): no second automatic revision
-    fake.prs[it["id"]] = {"pr_state": "open", "ci": "failed", "head_sha": "h2", "approved": False,
+    fake.prs[it["id"]] = {"pr_state": "open", "ci": "failed", "head_sha": "d00d2", "approved": False,
                           "feedback": "CI failed: test_parse (https://ci.example/run/222) at 9e8d7c6b"}
     await act(h, it, "refresh")
     await tick(h)
     it = await by_title(h, "Seven")
     assert it["status"] == "review" and it["attempt"] == 2 and "same feedback" in it["detail"]
-    fake.prs[it["id"]] = {"pr_state": "open", "ci": "passed", "feedback": "", "head_sha": "h3", "approved": True}
+    fake.prs[it["id"]] = {"pr_state": "open", "ci": "passed", "feedback": "", "head_sha": "d00d2", "approved": True}
     await act(h, it, "refresh")
     assert (await by_title(h, "Seven"))["published_sha"] == "d00d2"  # independent of the head GitHub reports
     await tick(h)
@@ -490,7 +493,7 @@ async def test_policy_downgrade_stops_automation(running_app, tmp_path, fake):
     await tick(h)
     it = (await items(h))[t["id"]]
     assert it["status"] == "review"
-    fake.prs[t["id"]] = {"pr_state": "open", "ci": "passed", "feedback": "", "head_sha": "h", "approved": True}
+    fake.prs[t["id"]] = {"pr_state": "open", "ci": "passed", "feedback": "", "head_sha": "c0ffee1", "approved": True}
 
     def downgrade(r, item):  # the owner switches to manual while the pull request is being checked
         with h.ctx.db.write() as s:
@@ -537,7 +540,7 @@ async def test_actions_and_status_rules(running_app, tmp_path, fake):
     fake.publish_error = None
     it = await act(h, it, "publish")
     assert it["status"] == "review"
-    fake.prs[t["id"]] = {"pr_state": "draft", "ci": "pending", "feedback": "", "head_sha": "h", "approved": False}
+    fake.prs[t["id"]] = {"pr_state": "draft", "ci": "pending", "feedback": "", "head_sha": "c0ffee1", "approved": False}
     it = await act(h, it, "refresh")
     await act(h, it, "merge", status=409)  # a draft
     await tick(h)
@@ -629,8 +632,137 @@ async def test_ready_marks_a_draft_ready(running_app, tmp_path, fake):
     it = await act(h, (await items(h))[t["id"]], "refresh")
     await act(h, it, "ready", status=409)  # verified: no pull request yet
     it = await act(h, it, "publish")
-    await act(h, it, "ready", status=409)  # open, not a draft
-    fake.prs[t["id"]] = {"pr_state": "draft", "ci": "pending", "feedback": "", "head_sha": "h", "approved": False}
+    assert it["pr_state"] == "draft"
+    fake.prs[t["id"]] = {"pr_state": "draft", "ci": "pending", "feedback": "", "head_sha": "c0ffee1", "approved": False}
     it = await act(h, it, "refresh")
     it = await act(h, it, "ready")
     assert it["pr_state"] == "open" and it["pr_number"] == 101 and it["intent"] == "" and len(fake.readied) == 1
+
+
+def test_cumulative_modes():
+    allowed = set()
+    for mode, extra in zip(q.MODES, [set(), {'refresh'}, {'publish', 'republish'}, {'queue', 'retry', 'revise'}, {'merge'}]):
+        allowed.update(extra)
+        assert q.CAPS[mode] == allowed
+
+
+async def test_lost_launch_answer_and_unexpected_head(running_app, tmp_path, fake, monkeypatch):
+    h = await start(running_app, tmp_path)
+    repo = await add_repo(h, tmp_path, mode='automatic')
+    it = await task(h, repo, 'Lost answer')
+    force = q.adapter('force')
+    launch = force.launch
+
+    async def lost(*args):
+        await launch(*args)
+        raise asyncio.TimeoutError
+
+    monkeypatch.setattr(force, 'launch', lost)
+    await tick(h)
+    assert (await by_title(h, 'Lost answer'))['status'] == 'running'
+    set_item(h, it['id'], body='changed after the launch')
+    monkeypatch.setattr(force, 'launch', launch)
+    await tick(h)
+    assert len(fake.missions) == 1 and [i['attempt'] for i in fake.launches] == [1, 1]
+    assert fake.launches[0] == fake.launches[1]
+    fake.finish(await by_title(h, 'Lost answer'))
+    await tick(h)
+    fake.prs[it['id']] = {'pr_state': 'merged', 'head_sha': 'unexpected'}
+    await tick(h)
+    row = await by_title(h, 'Lost answer')
+    assert row['status'] == 'held' and 'head' in row['detail'] and row['published_sha'] == 'c0ffee1'
+
+
+async def test_triage_is_scoped_and_read_only(running_app, tmp_path, fake, monkeypatch):
+    h = await start(running_app, tmp_path)
+    repo = await add_repo(h, tmp_path)
+    it = await task(h, repo, 'Selected')
+    other = await task(h, await add_repo(h, tmp_path, 'acme/other'), 'Other')
+    url = f"/api/v1/engineering/repos/{repo['id']}/triage"
+    suggestion = {'id': it['id'], 'priority': 'high'}
+
+    async def suggest(app, r, rows):
+        assert app is h.app and r['id'] == repo['id'] and rows == [it]
+        return [suggestion]
+
+    assert (await h.api.post(url, json={'ids': []})).json()['error']['code'] == 'TRIAGE_NO_ITEMS'
+    monkeypatch.setattr(q.adapter('triage'), 'triage', suggest)
+    assert (await h.api.post(url, json={'ids': [other['id']]})).status_code == 400
+    assert (await h.api.post(url, json={'ids': [it['id']]})).json() == {'suggestions': [suggestion]}
+    assert (await by_title(h, 'Selected')) == it
+
+
+@pytest.mark.parametrize('tokens', [None, 100])
+async def test_token_gate_and_usage(running_app, tmp_path, fake, monkeypatch, tokens):
+    h = await start(running_app, tmp_path)
+    repo = await add_repo(h, tmp_path, token_limit=100)
+    url = f"/api/v1/engineering/repos/{repo['id']}"
+    for invalid in (-1, True, 1.5, '100', 2**63):
+        assert (await h.api.post(url, json={'token_limit': invalid})).status_code == 400
+    it = await task(h, repo, 'Expensive')
+    set_item(h, it['id'], missions=json.dumps([{'mission_id': 'one'}, {'mission_id': 'two'}]), attempt=2)
+    await task(h, repo, 'Other')
+    calls = []
+
+    async def measured(app, project, ids):
+        calls.append((project, ids))
+        return {'tokens': tokens if ids else 0, 'cost_usd': None, 'complete': False,
+                'detail': {'tokensComplete': not ids or tokens is not None, 'reasons': ['opaque' if tokens is None else 'cost']}}
+
+    monkeypatch.setattr(q.engineering_usage, 'usage', measured)
+    assert (await h.api.get(url + '/usage')).json() == {'items': {it['id']: {
+        'tokens': tokens, 'cost_usd': None, 'tokens_complete': tokens is not None, 'complete': False,
+        'reasons': ['opaque' if tokens is None else 'cost']}}}
+    await act(h, it, 'edit', {'priority': 'high'})
+    await tick(h)
+    assert calls == [('p1', ['one', 'two'])] * 2 + [('p1', [])]
+    held = await by_title(h, 'Expensive')
+    assert held['status'] == 'held' and held['attempt'] == 2 and len(held['missions']) == 2
+    assert ('unavailable' if tokens is None else 'exhausted') in held['detail']
+    assert [i['title'] for i in fake.launches] == ['Other']
+
+
+@pytest.mark.parametrize('auto', [False, True])
+async def test_queued_merge_stays_in_review(running_app, tmp_path, fake, monkeypatch, auto):
+    h = await start(running_app, tmp_path)
+    repo = await add_repo(h, tmp_path, mode='automatic' if auto else 'manual')
+    it = await task(h, repo, 'Queued merge')
+    set_item(h, it['id'], status='review', pr_number=10, pr_state='open', ci='passed', approved=True, checked_at=q._now())
+
+    async def queued(repo, item):
+        raise ApiError(202, 'ENG_GH_MERGE_QUEUED', 'GitHub queued the merge')
+
+    monkeypatch.setattr(q.adapter('github'), 'merge', queued)
+    if auto:
+        await tick(h)
+    else:
+        assert (await act(h, it, 'merge'))['status'] == 'review'
+    row = await by_title(h, 'Queued merge')
+    assert row['status'] == 'review' and 'queued' in row['detail'] and not row['intent']
+    fake.prs[it['id']] = {'pr_state': 'merged'}
+    assert (await act(h, it, 'refresh'))['status'] == 'merged'
+
+
+async def test_fast_inspection_does_not_dispatch_or_overlap(running_app, tmp_path, fake, monkeypatch):
+    monkeypatch.setattr(q, 'INSPECT_SECONDS', .02)
+    h = await start(running_app, tmp_path)
+    repo = await add_repo(h, tmp_path, concurrency=2)
+    it = await task(h, repo, 'Active')
+    enter, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def inspect(app, repo, item):
+        calls.append(item['id'])
+        enter.set()
+        await release.wait()
+        return {'status': 'running'}
+
+    monkeypatch.setattr(q.adapter('force'), 'inspect_mission', inspect)
+    await tick(h)
+    await task(h, repo, 'Later')
+    try:
+        await asyncio.wait_for(enter.wait(), 5)
+        await act(h, it, 'refresh')
+        assert calls == [it['id']] and len(fake.launches) == 1
+    finally:
+        release.set()

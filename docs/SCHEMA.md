@@ -285,6 +285,7 @@ A repository whose GitHub backlog and your own tasks Agent Force teams work thro
 | `paused` | BOOLEAN | No launches and no automatic actions (missions and pull requests are still checked). |
 | `concurrency` | INTEGER | Missions running at once (1–16, default 1). |
 | `max_attempts` | INTEGER | Runs of one item, retries and revisions included (1–20, default 3). |
+| `token_limit` | INTEGER | Tokens per issue across all attempts. Zero (default) disables the limit. |
 | `labels` | TEXT (JSON) | Issue labels automatic queueing takes (empty: all) and that go first among equal priorities. |
 | `auto_sync` | BOOLEAN | Sync the backlog from GitHub every 30 minutes (default off). |
 | `error` | TEXT | The last sync failure or what blocks dispatch (empty: none). |
@@ -307,10 +308,12 @@ its runs to a merged pull request.
 | `url` | TEXT | The issue's link. |
 | `labels` | TEXT (JSON) | The issue's labels. |
 | `priority` | VARCHAR(8) | `high`, `medium` or `low` (from labels such as `P1` / `urgent` / `low` until you set it). |
-| `depends_on` | TEXT (JSON) | Ids of items of the same repository that must be merged or closed first (from "depends on #N" / "blocked by #N" until you set them; never a cycle). |
+| `depends_on` | TEXT (JSON) | Ids of items of the same repository that must be merged first (from "depends on #N" / "blocked by #N" until you set them; never a cycle). |
 | `conflicts` | TEXT (JSON) | Conflict keys (lower case): an item does not start while another one sharing a key has work that has not landed. |
 | `pinned` | BOOLEAN | You edited priority, dependencies or conflicts: syncs no longer change them. |
 | `status` | VARCHAR(10) | `backlog`, `queued`, `running`, `failed`, `verified`, `review`, `merged`, `closed`, `held`. |
+| `queued_by` | VARCHAR(8) | Scheduler capability authorizing dispatch (`queue`, `retry`, `revise`); empty for owner selections. |
+| `launch_input` | TEXT (JSON) | Private snapshot of the repository and item passed to Studio, retained during a running attempt for replay and inspection. |
 | `held_from` | VARCHAR(10) | The status before it was held (`backlog`: its pull request was closed; queueing it starts over). |
 | `detail` | TEXT | What is happening or why it waits. |
 | `attempt` | INTEGER | Runs launched so far, revisions included (never reset). |
@@ -1233,7 +1236,7 @@ ledgers side by side:
 - **WAW's schema at Alembic head**, created by `Database.migrate()`, so the reused workflow engine has its `wf_*`
   tables (documented above; the Studio writes only the `wf_*` tables the engine writes). The other WAW tables stay
   empty in a store.
-- **The Studio ledger**: `schema_migration` and migrations `backend/app/studio/migrations/001…016` (STRICT tables,
+- **The Studio ledger**: `schema_migration` and migrations `backend/app/studio/migrations/001…017` (STRICT tables,
   each script pinned by its SHA-256; drift, an unknown object or a foreign `application_id` is refused). The
   tables below are those migrations. `008_sources` rebuilds `definition` (SQLite cannot change a `CHECK`) so that
   its `kind` also accepts `source`, and `014_agentsmd` rebuilds it again for `agentsmd` (after `013_task_forces` adds the Task Force tables); the runner turns foreign-key enforcement off around a rebuild and checks
@@ -1266,7 +1269,7 @@ whole statement and its transaction fail); no Studio code updates or deletes the
 
 | Column | Type | Meaning |
 |---|---|---|
-| `version` | INTEGER PK | Migration number (1…10). |
+| `version` | INTEGER PK | Migration number (1…17). |
 | `name` | TEXT UNIQUE | Script name, e.g. `003_definitions`. |
 | `digest` | TEXT | SHA-256 of the exact script bytes applied. |
 
@@ -1514,6 +1517,16 @@ The Studio facts of a root run or fork (the engine's `wf_runs` row has the same 
 | `created_seq` | INTEGER | Clock value. |
 | `created_at` | REAL | Unix time. |
 | `machine` | TEXT (JSON), nullable | The machine the run runs on (`010_machines`), frozen at launch from the workflow's assignment or the launch's `machine`: `{name, envScript, workDir, timeoutSeconds}`. None: this server. A fork keeps its parent's. |
+
+### `pending_dispatch`
+
+Reserved before a provider invocation and removed atomically with its final dispatch record. A run can be
+cancelled while its provider is still answering. An interrupted call leaves a reservation and unknown usage.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `call_id` | TEXT PK | Unique invocation id. |
+| `run_id` | TEXT, indexed | Root run whose ledger receives the usage. |
 
 ### `dispatch_record`
 

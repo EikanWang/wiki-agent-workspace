@@ -37,6 +37,45 @@ async def engineering(request: Request, auth: tuple[AppContext, str] = Depends(r
     return out
 
 
+@router.get("/projects")
+async def projects(request: Request, auth: tuple[AppContext, str] = Depends(require_owner)):
+    return await q.adapter("force").projects(request.app)
+
+
+@router.post("/teams")
+async def provision(request: Request, body: Any = Body(None), auth: tuple[AppContext, str] = Depends(require_owner_mutating)):
+    b = _body(body)
+    for key in ("project_id", "name", "provider", "model"):
+        if not isinstance(b.get(key, ""), str):
+            raise ApiError(400, "VALIDATION_ERROR", f"{key}: a string", location=key)
+    if not b.get("project_id", "").strip():
+        raise ApiError(400, "VALIDATION_ERROR", "choose a project", location="project_id")
+    live = {"provider": b["provider"], "model": b.get("model", "")} if b.get("provider") else None
+    team = await q.adapter("force").provision(request.app, b["project_id"], live, b.get("name", "").strip() or "Engineering issues")
+    q.notify(auth[0])
+    return team
+
+
+@router.post("/repos/{rid}/triage")
+async def triage(rid: str, request: Request, body: Any = Body(None),
+                 auth: tuple[AppContext, str] = Depends(require_owner_mutating)):
+    ids = _body(body).get("ids")
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+        raise ApiError(400, "VALIDATION_ERROR", "ids: a list of item ids", location="ids")
+    with auth[0].db.read() as s:
+        repo = q.repo_dict(q._repo(s, rid))
+        rows = {i.id: i for i in q._repo_items(s, rid)}
+        if not set(ids) <= rows.keys():
+            raise ApiError(400, "VALIDATION_ERROR", "ids: items of this repository", location="ids")
+        items = [q.item_dict(rows[i]) for i in ids]
+    return {"suggestions": await q.adapter("triage").triage(request.app, repo, items)}
+
+
+@router.get("/repos/{rid}/usage")
+async def usage(rid: str, request: Request, auth: tuple[AppContext, str] = Depends(require_owner)):
+    return await q.repo_usage(request.app, rid)
+
+
 @router.post("/repos")
 def add_repo(body: Any = Body(None), auth: tuple[AppContext, str] = Depends(require_owner_mutating)):
     b = _body(body)

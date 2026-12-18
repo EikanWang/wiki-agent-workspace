@@ -7,6 +7,7 @@ use the file transport only (GIT_ALLOW_PROTOCOL=file), and the effective-URL che
 from __future__ import annotations
 
 import json
+import asyncio
 import os
 import shutil
 import subprocess
@@ -153,6 +154,8 @@ async def test_eligible_checks_the_issue_is_still_open_here_and_passes_the_filte
     repo = {**world.repo, "filters": {"labels": ["agent"], "exclude_labels": ["wontfix"]}}
 
     assert await eg.eligible(repo, world.item()) is True
+    assert await eg.eligible({**world.repo, "labels": ["BUG", "missing"]}, world.item())
+    assert not await eg.eligible({**world.repo, "labels": ["missing"]}, world.item())
     assert await eg.eligible({**repo, "filters": {"labels": ["agent", "triaged"]}}, world.item()) is False
     assert await eg.eligible({**repo, "filters": {"exclude_labels": ["BUG"]}}, world.item()) is False
     assert await eg.eligible(repo, world.item(url=f"https://github.com/{SLUG}/issues/70")) is False
@@ -232,6 +235,70 @@ def test_remote_urls_are_matched_by_host_and_slug():
 
 
 # ---------------------------------------------------------------------- publish
+
+async def test_queue_through_real_missions_revision_and_merge(world, running_app, monkeypatch):
+    from backend.app import engineering_queue as q
+    from backend.app.studio import service
+    from test_engineering import as_owner, act, tick, by_title
+    from test_engineering_force import Workers, good_engineer, good_qa
+
+    monkeypatch.setattr(q, 'TICK', 3600)
+    monkeypatch.setattr(q, 'INSPECT_SECONDS', 3600)
+    monkeypatch.setattr(gh_limits, 'LIMITER', gh_limits.Limiter())
+    app = await running_app()
+    monkeypatch.setattr(gh_limits.LIMITER.cfg, 'mutation_gap', 0.0)
+    studio = '/api/v1/studio/stores/default'
+    assert (await app.api.post(studio + '/init', json={'requestId': service.new_id()})).is_success
+    project = (await app.api.post(studio + '/projects', json={'requestId': service.new_id(), 'name': 'Fixes'})).json()['project']
+    as_owner(app)
+    base = '/api/v1/engineering'
+    projects = (await app.api.get(base + '/projects')).json()
+    assert {'project_id': project, 'name': 'Fixes'} in projects['projects']
+    assert projects['live_enabled'] is False and projects['providers'] == []
+    assert (await app.api.post(base + '/teams', json={'project_id': project, 'provider': 'codex'})).status_code == 409
+    team = (await app.api.post(base + '/teams', json={'project_id': project, 'name': 'Builders'})).json()
+    assert team['name'] == 'Builders' and team['project_id'] == project and team['description']
+    workers = Workers(monkeypatch, good_engineer, good_qa)
+    world.update(lambda st: st.update(issues=[_issue(7), _issue(8)]))
+    repo = (await app.api.post(base + '/repos', json=world.repo)).json()
+    url = base + '/repos/' + repo['id']
+    settings = {'project_id': project, 'team_id': team['team_id'], 'mode': 'automatic', 'labels': ['BUG', 'other'],
+                'token_limit': 1000000}
+    assert (await app.api.post(url, json=settings)).is_success
+    assert (await app.api.post(url + '/sync')).json()['added'] == 2
+    world.update(lambda st: st['issues'][0].update(labels=[]))
+    await tick(app)
+    assert (await by_title(app, 'Issue 7'))['status'] == 'held'
+
+    async def published():
+        it = await by_title(app, 'Issue 8')
+        assert it['status'] == 'running', it['detail']
+        async with asyncio.timeout(60):
+            while it['status'] == 'running':
+                await asyncio.sleep(.05)
+                it = await q.inspect_item(app.app, it['id'])
+        assert it['status'] == 'verified', it['detail']
+        await tick(app)
+        it = await by_title(app, 'Issue 8')
+        assert it['status'] == 'review' and it['pr_state'] == 'draft', it['detail']
+        assert world.remote_head(it['branch']) == it['commit']
+        return it
+
+    first = await published()
+    await act(app, first, 'ready')
+    world.pr(checks=[_run('tests', 'FAILURE')])
+    await act(app, first, 'refresh')
+    await tick(app)
+    second = await published()
+    assert second['commit'] != first['commit'] and second['branch'] == first['branch']
+    assert workers.counts == {'implement': 2, 'verify': 2} and len(world.read()['prs']) == 1
+    await act(app, second, 'ready')
+    _green(world)
+    world.pr(reviewDecision='APPROVED', latestReviews=[_review('APPROVED', second['commit'])])
+    await tick(app)
+    assert (await by_title(app, 'Issue 8'))['status'] == 'merged'
+    assert world.read()['prs'][0]['state'] == 'MERGED'
+
 
 async def test_publish_creates_one_draft_pr_and_is_idempotent(world):
     first = await eg.publish(world.repo, world.item())

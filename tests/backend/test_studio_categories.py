@@ -114,7 +114,7 @@ def test_a_store_of_schema_15_upgrades_with_every_definition_uncategorized(tmp_p
     db = sqlite3.connect(path)
     assert db.execute("SELECT max(version) FROM schema_migration").fetchone()[0] == 15
     db.close()
-    assert store.initialize(path)["schema"] == 16
+    assert store.initialize(path)["schema"] == 17
     new = Studio(path)
     try:
         assert {i["name"]: i["category"] for i in new.r(service.catalog, new.actor, project)} == {"Kept": None}

@@ -21,7 +21,8 @@ Git runs with `GIT_ALLOW_PROTOCOL=https:ssh` (other transports such as `file`, `
 
 Optional repository keys: `host` (GitHub Enterprise host name, default `github.com`), `merge_method` (`squash`,
 `merge` or `rebase`; by default the first one the repository allows, in that order), `mode` (`"automatic"`: `merge`
-also requires an approval of the verified head) and `filters` for `eligible` (`labels`: all must be on the issue;
+also requires an approval of the verified head), `labels` (any one, case-insensitive, empty means all issues)
+and optional additional `filters` for `eligible` (`labels`: all must be on the issue;
 `exclude_labels`: none may be; case-insensitive; any other key is refused with `ENG_GH_INPUT`).
 
 ## Functions
@@ -35,9 +36,9 @@ Errors are `ApiError`s: the `ENG_GH_*` / `ENG_GIT_*` codes below, or the usual `
 | Function | Does | Returns |
 |---|---|---|
 | `sync_issues(repo)` | every open issue (REST), paged until the last page (no cap; more than 100 000 raises `ENG_GH_TOO_MANY`), pull requests left out, each issue's comments appended to its body (author and time) | `[{number, title, body, labels: [str], url}]`, oldest first |
-| `eligible(repo, item)` | reads the issue again (REST `issues/{number}`) right before an autonomous run: it must still exist in this repository (not transferred — the answer's `repository_url` is checked — or deleted), match `item["url"]` when given, be open, be an issue, not be locked, and pass `repo["filters"]` | `bool` (`False` for an item without an issue number) |
+| `eligible(repo, item)` | reads the issue again (REST `issues/{number}`) right before an autonomous run: it must still exist in this repository (not transferred — the answer's `repository_url` is checked — or deleted), match `item["url"]` when given, be open, be an issue, not be locked, and pass `repo["labels"]` and any additional `filters` | `bool` (`False` for an item without an issue number) |
 | `publish(repo, item)` | pushes the commit to the item branch, then creates the draft PR (`Fixes #number`, the evidence, the commit, a hidden marker `<!-- waw-engineering-item: id -->`) or updates the existing one (title, body, base through REST `PATCH pulls/{n}`) | `{pr_number, pr_url, published_sha}` |
-| `check_pr(repo, item)` | reads the PR, every review, unresolved review thread, comment and check of its head (GraphQL, all pages) | `{pr_state, ci, feedback, head_sha, approved}` |
+| `check_pr(repo, item)` | reads the PR, every review, unresolved review thread, comment and check of its head (GraphQL, all pages) | `{pr_state, ci, feedback, head_sha, approved, merge_queued?}` |
 | `ready(repo, item)` | marks the draft ready for review, only when it is at the verified commit | `{pr_number, pr_url, pr_state}` |
 | `merge(repo, item)` | merges, see below | `None`, only once merged |
 | `rebase(repo, item)` | replays the item onto the remote base head, see below | `{commit, base_sha, rebased, conflict, conflicts, needs_verification}` |

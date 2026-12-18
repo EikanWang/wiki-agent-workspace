@@ -132,6 +132,17 @@ def _teams(db) -> list[dict[str, Any]]:
     return out
 
 
+async def projects(app: Any) -> dict[str, Any]:
+    from .studio.impls import hostcli
+
+    ctx = _ctx(app)
+    h = await asyncio.to_thread(_host, ctx)
+    rows = await asyncio.to_thread(h.session.read, service.list_projects, OWNER)
+    live = hostcli.live_on(ctx)
+    return {"projects": [{"project_id": p["project"], "name": p["name"]} for p in rows if "edit" in p["capabilities"]],
+            "live_enabled": live, "providers": hostcli.enabled(ctx) if live else []}
+
+
 async def teams(app: Any) -> list[dict[str, Any]]:
     """The Task Forces of the Studio store that can run engineering issues, with their project."""
     ctx = _ctx(app)
@@ -788,10 +799,8 @@ async def inspect_mission(app: Any, repo: dict[str, Any], item: dict[str, Any]) 
     """The state of this issue attempt's mission: {status: running|failed|verified, detail, commit, branch,
     base_sha, evidence}. Each call also moves the mission on (handoff checks, QA preparation, retries)."""
     ctx = _ctx(app)
-    try:
-        h = await asyncio.to_thread(_host, ctx)
-    except ApiError as exc:
-        return _result("failed", f"Agent Studio is not available: {exc.message}")
+    # A temporarily unavailable store says nothing about the outcome of an existing mission.
+    h = await asyncio.to_thread(_host, ctx)
     res, jobs, wake = await asyncio.to_thread(_step, ctx, h, repo, item)
     if jobs or wake:
         mid = await asyncio.to_thread(h.session.read, _lookup, _key(repo, item))

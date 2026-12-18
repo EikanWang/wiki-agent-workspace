@@ -1146,6 +1146,7 @@ class EngineeringRepo(Base):
     paused: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     concurrency: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    token_limit: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     labels: Mapped[str] = mapped_column(Text, nullable=False, default="[]")  # JSON list
     auto_sync: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     error: Mapped[str] = mapped_column(Text, nullable=False, default="")
@@ -1172,6 +1173,8 @@ class EngineeringItem(Base):
     conflicts: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     pinned: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     status: Mapped[str] = mapped_column(String(10), nullable=False, default="backlog")
+    queued_by: Mapped[str] = mapped_column(String(8), nullable=False, default="")
+    launch_input: Mapped[str] = mapped_column(Text, nullable=False, default="")
     held_from: Mapped[str] = mapped_column(String(10), nullable=False, default="")
     detail: Mapped[str] = mapped_column(Text, nullable=False, default="")
     attempt: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

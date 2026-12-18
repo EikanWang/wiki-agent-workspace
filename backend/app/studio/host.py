@@ -74,6 +74,7 @@ class LocalModel:
         state, error, reply, data = "succeeded", None, None, request.get("data") or {}
         inst = box = None
         invoked = False
+        call_id = None
         try:
             impls.load()
             if pdesc is None or pdesc.get("impl") not in impls.PROVIDERS:
@@ -99,6 +100,7 @@ class LocalModel:
             request["tools"] = box.manifest()
             try:
                 access.check_dispatch(self.host, hc, request, box)
+                call_id = self.host.session.write(_reserve_dispatch, root)
                 invoked = True
                 c0 = hc.now()
                 # a provider takes the Toolbox when its `answer` accepts one (a subclass may override it without)
@@ -167,6 +169,7 @@ class LocalModel:
             # nothing for an attempt refused or failed before dispatch
             if invoked or state == "transient" or str(error).startswith("provider_failed:"):
                 self.host.session.write(_record_dispatch, {
+                    "call_id": call_id,
                     "run": root, "op": hc.op_id, "attempt": attempt, "provider": prof.get("provider") or "",
                     "model": role.model, "state": state, "error": error, "t0": t0, "t1": t1, "data": data,
                     "usage": inst.usage(request, reply) if inst is not None and hasattr(inst, "usage") and reply else
@@ -411,7 +414,15 @@ def _transient_count(db, op_id: str) -> int:
     return db.execute("SELECT count(*) FROM dispatch_record WHERE op_id=? AND state='transient'", (op_id,)).fetchone()[0]
 
 
+def _reserve_dispatch(db, root: str) -> str:
+    call_id = service.new_id()
+    db.execute("INSERT INTO pending_dispatch(call_id,run_id) VALUES(?,?)", (call_id, root))
+    return call_id
+
+
 def _record_dispatch(db, r: dict[str, Any]) -> None:
+    if r.get("call_id"):
+        db.execute("DELETE FROM pending_dispatch WHERE call_id=?", (r["call_id"],))
     calls = db.execute("SELECT count(*) FROM dispatch_record WHERE op_id=? AND attempt_no=?",
                        (r["op"], r["attempt"])).fetchone()[0]
     aid = "da_" + service.new_id()[:16]
