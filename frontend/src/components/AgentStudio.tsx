@@ -309,7 +309,7 @@ export default function AgentStudioView({ nav, onNav, machines, link, hidden = f
       if (activeStore.current === target && stores) {
         // An explicit principal token belongs to the removed workspace.
         setStudioToken("");
-        storeChanged(stores.default, `Workspace ${workspaceLabel(target)} removed`);
+        storeChanged(stores.default, `Workspace ${workspaceLabel(target)} deleted`);
       } else refresh();
       return;
     }
@@ -578,16 +578,17 @@ function StudioSettings({ st, names, creating, onClose, onChange, onReset, onKno
     if (!st?.ready || busy || creating) return;
     const what = project ? `project “${project.name}”` : `workspace “${label}”`;
     const lost = dirtyForces() ? " Unsaved task force changes are discarded." : "";
-    if (!(await confirmAction({ title: `Remove ${what}?`, confirmLabel: project ? "Remove project" : "Remove workspace",
+    if (!(await confirmAction({ title: project ? `Remove ${what}?` : `Delete ${what}?`, confirmLabel: project ? "Remove project" : "Delete workspace",
       message: project ? `Everyone will lose access to this project, its components and runs in ${label}. Unsaved edits will be lost. Its records stay in the workspace until reset or removal. This cannot be undone.${lost}`
-        : `Permanently delete this workspace and all retained records of removed projects. This cannot be undone.${lost}` }))) return;
+        : `Permanently delete this workspace${empty ? "" : " with all its projects, components, revisions and runs"}, and the records of removed projects. Unsaved edits will be lost. Other workspaces and your folders are not touched. This cannot be undone.${lost}`,
+      typeToConfirm: project ? undefined : st.name }))) return;
     if (!mounted.current) return;
     setBusy(true);
     setMsg(null);
     try {
       const base = storePath(st.name);
       if (project) await spost(`${base}/projects/${cap(project.project)}/remove`, { confirm: project.project });
-      else await spost(`${base}/remove`, { confirm: st.name, store: st.store });
+      else await spost(`${base}/remove`, { confirm: st.name, store: st.store, withProjects: true });
       onRemoved(st.name, project);
     } catch (e) {
       onListChanged();
@@ -631,8 +632,8 @@ function StudioSettings({ st, names, creating, onClose, onChange, onReset, onKno
           <button className="btn small danger" disabled={busy || creating} onClick={() => void remove(selected)} data-testid="as-remove-project">Remove project…</button>
         </div>}
         {st.ready && !st.default && principal === "local-owner" && <div className="as-row">
-          {!empty && <span className="small muted">Select and remove each project first.</span>}
-          <button className="btn small danger" disabled={!empty || busy || creating} onClick={() => void remove()} data-testid="as-remove-store">Remove workspace…</button>
+          <span className="small muted">{empty ? "Delete this workspace" : "Delete this workspace and all its projects"}</span>
+          <button className="btn small danger" disabled={busy || creating} onClick={() => void remove()} data-testid="as-remove-store">Delete workspace…</button>
         </div>}
       </>}
       <form className="as-block" onSubmit={(e) => { e.preventDefault(); void create(); }}>

@@ -942,6 +942,8 @@ mark.waw-hl.review.needs_review { border-bottom: 2px dashed var(--warn); }
 .confirm-box { background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; width: min(480px, 100%); box-shadow: 0 10px 40px rgba(0, 0, 0, 0.25); display: flex; flex-direction: column; gap: 10px; }
 .confirm-title { font-weight: 600; font-size: 16px; }
 .confirm-message { white-space: pre-wrap; font-size: 14px; color: var(--fg); overflow-wrap: anywhere; max-height: 55vh; overflow: auto; }
+.confirm-type { display: flex; flex-direction: column; gap: 4px; }
+.confirm-type input { font: inherit; padding: 4px 6px; }
 .confirm-buttons { gap: 8px; }
 .btn.danger-solid { background: var(--red); color: #fff; border-color: transparent; }
 .pr-local-repo-box { display: flex; flex-direction: column; gap: 8px; width: 460px; padding: 10px; right: 0; left: auto; }

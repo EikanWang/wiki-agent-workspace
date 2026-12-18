@@ -2477,12 +2477,15 @@ which close with Escape.
   and run of the selected workspace after you confirm, and starts it empty; other workspaces are not touched.
   **Settings → Advanced** shows the technical details: the store name, its database file
   (`agent-studio/<store>.sqlite3` in the state directory), the schema, and why a workspace cannot open.
-- **Remove a project or workspace.** Select the project and choose **Settings → Remove project…**. Project
+- **Remove a project.** Select the project and choose **Settings → Remove project…**. Project
   administrators can confirm once runs and discussions have finished. This removes access for everyone and discards
-  unsaved edits. The project cannot be reopened; its stored records remain until the workspace is reset or removed.
-  After removing the last project, the owner can choose **Remove workspace…** in the same panel. Confirm to
-  permanently delete that workspace and its records and return to the default workspace. The default workspace
-  can be reset but cannot be removed.
+  unsaved edits. The project cannot be reopened; its stored records remain until the workspace is reset or deleted.
+- **Delete a workspace.** The workspace owner can choose **Settings → Delete workspace…**, also while the workspace
+  still has projects. Type the workspace name to confirm. This permanently deletes the workspace with all its
+  projects, components, revisions, runs and records, discards unsaved edits and returns to the default workspace.
+  Other workspaces and your folders are not touched. Deleting is refused while a run, a mission or a Copilot answer
+  in that workspace is still going: finish or stop it first. The default workspace can be reset but cannot be
+  deleted.
 - **Projects.** Choose **New project** (in the header, or on the welcome screen), enter a name and select **Create** (workspace admins). The Designer opens a saved root workflow
   draft with the same name, no inputs and one unconfigured **End**. **Add input** creates a run input in the Data
   editor. **Add Node** focuses the searchable palette. Choosing an End stencil configures the existing End.

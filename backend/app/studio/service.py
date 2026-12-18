@@ -393,22 +393,45 @@ def list_projects(db, actor: str) -> list[dict[str, Any]]:
     return [{"project": r[0], "name": r[1], "origin": r[2], "capabilities": sorted(caps(db, actor, r[0]))} for r in rows]
 
 
-def remove_project(db, actor: str, project: str) -> dict[str, str]:
-    """Retire the directory entry and all access together. Frozen history stays in the store ledger."""
+def project_busy(db, project: str) -> str | None:
+    """What still runs in `project` and keeps it from being removed: "runs", "missions", "copilot" or None."""
     from .runs import TERMINAL
 
-    require_cap(db, actor, project, "admin")
-    if not db.execute("SELECT 1 FROM project_meta WHERE project_id=? AND origin!='system'", (project,)).fetchone():
-        raise missing("project not found")
     states = db.execute("SELECT r.status FROM run_meta m LEFT JOIN wf_runs r ON r.id=m.run_id WHERE m.project_id=?",
                         (project,))
     if any(row[0] not in TERMINAL for row in states):
-        raise conflict("Finish or stop the project's runs before removing it.", "project_busy")
+        return "runs"
     if db.execute("SELECT 1 FROM force_mission WHERE project_id=? AND status NOT IN "
                   "('completed','cancelled','failed') LIMIT 1", (project,)).fetchone():
-        raise conflict("Finish or cancel the project's missions before removing it.", "project_busy")
+        return "missions"
     from . import discussion
     if discussion.answering(db, project):
+        return "copilot"
+    return None
+
+
+def workspace_busy(db) -> str | None:
+    """`project_busy` for every project of the store, including removed and system ones that still hold records."""
+    ids = {r[0] for q in ("SELECT project_id FROM project_meta", "SELECT DISTINCT project_id FROM run_meta",
+                          "SELECT DISTINCT project_id FROM force_mission",
+                          "SELECT DISTINCT project_id FROM copilot_thread") for r in db.execute(q)}
+    for project in sorted(i for i in ids if i is not None):
+        if why := project_busy(db, project):
+            return why
+    return None
+
+
+def remove_project(db, actor: str, project: str) -> dict[str, str]:
+    """Retire the directory entry and all access together. Frozen history stays in the store ledger."""
+    require_cap(db, actor, project, "admin")
+    if not db.execute("SELECT 1 FROM project_meta WHERE project_id=? AND origin!='system'", (project,)).fetchone():
+        raise missing("project not found")
+    why = project_busy(db, project)
+    if why == "runs":
+        raise conflict("Finish or stop the project's runs before removing it.", "project_busy")
+    if why == "missions":
+        raise conflict("Finish or cancel the project's missions before removing it.", "project_busy")
+    if why == "copilot":
         raise conflict("Wait for Copilot to finish before removing this project.", "project_busy")
     from . import force_ideas
     force_ideas.remove_project(db, project)

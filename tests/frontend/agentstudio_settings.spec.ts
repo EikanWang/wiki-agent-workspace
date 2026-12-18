@@ -1,28 +1,68 @@
 import { type APIResponse, expect, type Page, test } from "@playwright/test";
 import { blankProject, login, openStudio } from "./agentstudio_helpers";
 
-test("Settings removes the selected project before its workspace and returns to the default", async ({ page, request }) => {
+test("Settings removes the selected project, then deletes its empty workspace and returns to the default", async ({ page, request }) => {
   await request.post("/e2e/reset-ui-state");
   const { call, errs } = await login(page);
   const store = `remove-${Date.now().toString(36)}`;
   const { panel, view, project } = await blankProject(page, store, "Scratch");
   await panel.getByTestId("as-settings").click();
   const remove = panel.getByTestId("as-remove-store");
-  await expect(remove).toBeDisabled();
   await panel.getByTestId("as-remove-project").click();
   await page.getByTestId("confirm-cancel").click();
   await expect(view).toHaveAttribute("data-project", project);
   await panel.getByTestId("as-remove-project").click();
+  await expect(page.getByTestId("confirm-type")).toHaveCount(0);
   await page.getByTestId("confirm-ok").click();
   await expect(view).toHaveAttribute("data-project", "");
   await expect(remove).toBeEnabled();
   await remove.click();
+  await page.getByTestId("confirm-type").fill(store);
   await page.getByTestId("confirm-ok").click();
   await expect(view).toHaveAttribute("data-store", "default");
+  await expect(panel.getByTestId("as-msg")).toHaveText(`Workspace ${store} deleted`);
   await expect(panel.getByTestId("as-store").locator(`option[value="${store}"]`)).toHaveCount(0);
   expect((await call("GET", `/studio/stores/${store}`)).body.exists).toBe(false);
   await panel.getByTestId("as-settings").click();
   await expect(remove).toHaveCount(0);
+  expect(errs).toEqual([]);
+});
+
+test("Delete workspace removes a workspace with its open project once its name is typed, and leaves other workspaces", async ({ page, request }) => {
+  await request.post("/e2e/reset-ui-state");
+  const { call, errs } = await login(page);
+  const store = `delete-${Date.now().toString(36)}`, kept = `${store}-kept`;
+  expect((await call("POST", `/studio/stores/${kept}/init`)).status).toBe(200);
+  expect((await call("POST", `/studio/stores/${kept}/projects`, { name: "Kept", requestId: `${kept}-1` })).status).toBe(201);
+  const { panel, view, project } = await blankProject(page, store, "Full");
+  expect((await call("POST", `/studio/stores/${store}/projects`, { name: "Second", requestId: `${store}-2` })).status).toBe(201);
+  await panel.getByTestId("as-settings").click();
+  const remove = panel.getByTestId("as-remove-store");
+  await expect(remove).toBeEnabled();
+  await expect(remove).toHaveText("Delete workspace…");
+  // cancel keeps everything
+  await remove.click();
+  const dialog = page.getByTestId("confirm-dialog"), typed = page.getByTestId("confirm-type"), ok = page.getByTestId("confirm-ok");
+  await expect(dialog).toContainText(`Delete workspace “${store}”?`);
+  await expect(dialog).toContainText("with all its projects");
+  await expect(ok).toBeDisabled();
+  await typed.fill(`${store}x`);
+  await expect(ok).toBeDisabled();
+  await page.getByTestId("confirm-cancel").click();
+  await expect(view).toHaveAttribute("data-project", project);
+  expect((await call("GET", `/studio/stores/${store}`)).body.exists).toBe(true);
+  // the typed name enables the deletion
+  await remove.click();
+  await expect(typed).toHaveValue("");
+  await typed.fill(store);
+  await expect(ok).toBeEnabled();
+  await typed.press("Enter");
+  await expect(view).toHaveAttribute("data-store", "default");
+  await expect(view).toHaveAttribute("data-project", "");
+  await expect(panel.getByTestId("as-store").locator(`option[value="${store}"]`)).toHaveCount(0);
+  expect((await call("GET", `/studio/stores/${store}`)).body.exists).toBe(false);
+  const left = (await call("GET", `/studio/stores/${kept}/projects`)).body.projects as { name: string }[];
+  expect(left.map((p) => p.name)).toEqual(["Kept"]);
   expect(errs).toEqual([]);
 });
 

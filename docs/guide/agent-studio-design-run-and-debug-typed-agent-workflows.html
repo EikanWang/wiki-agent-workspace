@@ -211,12 +211,17 @@ and run of the selected workspace after you confirm, and starts it empty; other 
 (<code>agent-studio/&lt;store&gt;.sqlite3</code> in the state directory), the schema, and why a workspace cannot open.</p>
 </li>
 <li>
-<p><strong>Remove a project or workspace.</strong> Select the project and choose <strong>Settings → Remove project…</strong>. Project
+<p><strong>Remove a project.</strong> Select the project and choose <strong>Settings → Remove project…</strong>. Project
 administrators can confirm once runs and discussions have finished. This removes access for everyone and discards
-unsaved edits. The project cannot be reopened; its stored records remain until the workspace is reset or removed.
-After removing the last project, the owner can choose <strong>Remove workspace…</strong> in the same panel. Confirm to
-permanently delete that workspace and its records and return to the default workspace. The default workspace
-can be reset but cannot be removed.</p>
+unsaved edits. The project cannot be reopened; its stored records remain until the workspace is reset or deleted.</p>
+</li>
+<li>
+<p><strong>Delete a workspace.</strong> The workspace owner can choose <strong>Settings → Delete workspace…</strong>, also while the workspace
+still has projects. Type the workspace name to confirm. This permanently deletes the workspace with all its
+projects, components, revisions, runs and records, discards unsaved edits and returns to the default workspace.
+Other workspaces and your folders are not touched. Deleting is refused while a run, a mission or a Copilot answer
+in that workspace is still going: finish or stop it first. The default workspace can be reset but cannot be
+deleted.</p>
 </li>
 <li>
 <p><strong>Projects.</strong> Choose <strong>New project</strong> (in the header, or on the welcome screen), enter a name and select <strong>Create</strong> (workspace admins). The Designer opens a saved root workflow

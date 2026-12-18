@@ -198,8 +198,14 @@ def remove_store(name: str, request: Request, body: dict[str, Any] = Body(defaul
                 actor = service.principal_for_token(db, request.headers.get(TOKEN_HEADER))
                 service.require_cap(db, actor, "local", "admin")
                 # Count every project, including ones the current principal cannot list.
-                if db.execute("SELECT 1 FROM project_meta WHERE origin!='system'").fetchone():
+                if body.get("withProjects") is not True and \
+                        db.execute("SELECT 1 FROM project_meta WHERE origin!='system'").fetchone():
                     raise service.conflict("Remove all projects first.", "store_not_empty")
+                busy = service.workspace_busy(db)
+                if busy:
+                    what = {"runs": "Finish or stop the runs", "missions": "Finish or cancel the missions",
+                            "copilot": "Wait for Copilot to finish answering"}[busy]
+                    raise service.conflict(f"{what} in this workspace before deleting it.", "store_busy", busy=busy)
             hostmod.forget(path)
             store.remove(path)
         return {"removed": name}

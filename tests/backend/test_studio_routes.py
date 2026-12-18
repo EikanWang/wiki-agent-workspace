@@ -132,6 +132,42 @@ async def test_remove_projects_then_empty_workspace(api, settings):
     assert (await init(api))["store"] == fresh["store"] != st["store"]
 
 
+async def test_delete_workspace_with_its_projects_waits_for_active_runs(api, settings):
+    st = await init(api)
+    other = await init(api, "author-b")
+    owner = Http(api)
+    path = store.store_path("author-a", settings.state_dir)
+    tokens = path.with_suffix(".sqlite3.principals.json")
+    reviewer = Http(api, token=json.loads(tokens.read_text())["local-reviewer"])
+    confirm = {"confirm": "author-a", "store": st["store"], "withProjects": True}
+    await owner.ok("post", "/projects", {"name": "Idle", "withRoot": True})
+    p = (await owner.ok("post", "/projects", {"name": "Busy", "requestId": "p1"}))["project"]
+    a = await owner.take_agent(p)
+    w = await owner.component(p, "workflow", "Review", approval_graph(a["revision"]))
+    ins = {"count": await owner.input(p, "count", "Integer", 11), "small": await owner.input(p, "small", "Integer", 2),
+           "subject": await owner.input(p, "subject", "Text", "ship")}
+    run = await owner.ok("post", "/runs", {"project": p, "revision": w["revision"], "inputs": ins, "requestId": "r1"},
+                         wait="true")
+    assert run["status"] == "waiting"
+    # without withProjects the old rule stands; a waiting run blocks the deletion; only the owner may delete
+    r = await api.post(f"{owner.base}/remove", json={k: v for k, v in confirm.items() if k != "withProjects"})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "store_not_empty"
+    r = await api.post(f"{owner.base}/remove", json=confirm)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "store_busy"
+    assert path.exists() and len((await owner.ok("get", "/projects"))["projects"]) == 2
+    await reviewer.ok("post", "/remove", confirm, status=(403,))
+    await owner.ok("post", "/remove", {**confirm, "confirm": "author-b"}, status=(400,))
+    waits = (await owner.ok("get", f"/runs/{run['run']}/waits"))["waits"]
+    done = await owner.ok("post", f"/runs/{run['run']}/replies", {"wait": waits[0]["wait"], "value": True,
+                                                                  "requestId": "ok"})
+    assert done["status"] == "completed"
+    assert await owner.ok("post", "/remove", confirm) == {"removed": "author-a"}
+    assert not path.exists() and not tokens.exists()
+    names = [s["name"] for s in (await api.get(f"{S}/stores")).json()["stores"]]
+    assert "author-a" not in names and "author-b" in names
+    assert (await api.get(f"{S}/stores/author-b")).json()["store"] == other["store"]
+
+
 async def test_reset_needs_the_store_name_and_keeps_other_stores(api):
     a = await init(api)
     b = await init(api, "author-b")
