@@ -5995,7 +5995,9 @@ test("Agents: find sessions in folders, add one by id, alarms, a session on stag
   }).toPass({ timeout: 30000 });
   await page.getByTestId("selection-session").selectOption("new");
   await page.getByTestId("selection-question").fill("starred question");
+  const starredMade = page.waitForResponse((r) => r.request().method() === "POST" && /\/api\/v1\/documents\/[^/]+\/threads$/.test(r.url()));
   await page.getByTestId("selection-send").click();
+  const starredSession = ((await (await starredMade).json()) as { session_id: string }).session_id; // this test's own (other tests share the server)
   await expect(page.locator('[data-testid="message-agent"][data-status="completed"]').last()).toContainText("starred question", { timeout: 20000 });
   // every question and answer shows its date and time in UTC+8
   const stamp = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\+8$/;
@@ -6024,22 +6026,25 @@ test("Agents: find sessions in folders, add one by id, alarms, a session on stag
   await page.getByTestId("activity-agents").click();
   await expect(page.getByTestId("agent-monitor")).toBeVisible();
   // the recent sessions of the checked folders (the wiki folder) are monitored without picking them
-  const card = page.getByTestId("mon-card").first();
-  // the folder's listing from before the sessions above is shown first, the new one by a later check (every 8 s)
-  await expect(card).toBeVisible({ timeout: 30000 });
-  await expect(card).toHaveAttribute("data-state", /idle|working|needs_input/);
+  let native = "";
+  await expect.poll(async () => {
+    const session = await page.request.get(`/api/v1/agent-sessions/${starredSession}`);
+    native = (await session.json()).native_id ?? "";
+    return native;
+  }, { timeout: 15000 }).toBeTruthy();
+  const mine = page.locator(`[data-testid="mon-card-wrap"][data-key="opencode:${native}"]`);
+  // The folder listing can be cached. Wait for automatic discovery of this test's session.
+  await expect(mine).toBeVisible({ timeout: 60000 });
+  await expect(mine.getByTestId("mon-card")).toHaveAttribute("data-state", /idle|working|needs_input/);
   // a session given by its id that is not on this machine
+  const missing = "00000000-0000-0000-0000-00000000dead";
   await page.getByTestId("mon-manual-provider").selectOption("codex");
-  await page.getByTestId("mon-manual-id").fill("00000000-0000-0000-0000-00000000dead");
+  await page.getByTestId("mon-manual-id").fill(missing);
   await page.getByTestId("mon-manual-label").fill("my codex run");
   await page.getByTestId("mon-manual-add").click();
-  await expect(page.locator('[data-testid="mon-card"][data-state="missing"]')).toContainText("my codex run", { timeout: 15000 });
+  await expect(page.locator(`[data-testid="mon-card"][data-state="missing"][data-key="codex:${missing}"]`)).toContainText("my codex run", { timeout: 15000 });
   // star the app's session: its own group, first (page and sidebar list); first in the session pickers too
-  const appSessions = (await (await page.request.get("/api/v1/agent-sessions")).json()).sessions as { id: string; native_id: string | null }[];
-  const newest = appSessions.filter((x) => x.native_id).sort((a, b) => ((a as { created_at?: string }).created_at ?? "").localeCompare((b as { created_at?: string }).created_at ?? "")).pop()!;
-  const native = newest.native_id!;
-  const mine = page.locator(`[data-testid="mon-card-wrap"][data-key="opencode:${native}"]`);
-  await expect(mine).toBeVisible({ timeout: 15000 });
+  await expect(page.getByTestId("mon-refresh")).toBeEnabled(); // no check on its way (its answer would predate the star below)
   await expect(page.locator('[data-testid="mon-group"][data-starred="1"]')).toHaveCount(0);
   await mine.hover();
   await mine.getByTestId("mon-star").click();
@@ -6056,7 +6061,7 @@ test("Agents: find sessions in folders, add one by id, alarms, a session on stag
   await page.getByTestId("ask-current-selection").click();
   const starredOpts = page.getByTestId("selection-session").locator('optgroup[label="★ Starred"] option');
   await expect(starredOpts).toHaveCount(1);
-  await expect(starredOpts.first()).toHaveAttribute("value", newest.id);
+  await expect(starredOpts.first()).toHaveAttribute("value", starredSession);
   await expect(page.getByTestId("selection-session").locator('optgroup[label="Other sessions"]')).toHaveCount(1);
   await expect(async () => { // on a busy host the first Escape can come before the sheet listens for it
     await page.keyboard.press("Escape");
@@ -6068,7 +6073,7 @@ test("Agents: find sessions in folders, add one by id, alarms, a session on stag
   await mine.getByTestId("mon-star").click(); // unstarred: back in its folder
   await expect(page.locator('[data-testid="mon-group"][data-starred="1"]')).toHaveCount(0);
   // on stage: the conversation takes most of the page; continue it
-  await page.locator('[data-testid="mon-card"]:not([data-state="missing"])').first().click();
+  await mine.getByTestId("mon-card").click();
   const stage = page.getByTestId("mon-stage");
   await expect(stage).toBeVisible();
   const sw = (await stage.boundingBox())!.width;
