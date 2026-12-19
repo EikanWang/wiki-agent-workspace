@@ -220,6 +220,88 @@ test("Interaction Panel: each send from the composer is one run with the exact t
   expect(errs).toEqual([]);
 });
 
+test("Interaction Panel: a run that ends while the panel reads it still shows its result", async ({ page }) => {
+  const { call, errs } = await login(page);
+  const store = key("ipend").replace(/-/g, "");
+  const [project] = await stores(call, store, ["Direct"]);
+  await component(call, store, project, "workflow", "Direct text", textGraph(await agent(call, store, project, "Reply", TEXT_IFACE, TEXT_SKILL)));
+  await openStudio(page, store);
+  const { ip } = await messages(page, "Direct", "Direct text");
+  // The run ends while the panel's first read of it is on its way: that read is answered once the run has finished,
+  // and a transcript the panel asked for before that answer arrived is answered as one read before the end (no
+  // result yet). The test itself reads nothing of the run from here on: its calls go through the page and would be
+  // routed too.
+  const runs = `/api/v1${S(store)}/runs/`;
+  let held = false, finished = false;
+  await page.route((u) => u.pathname.startsWith(runs) && !u.pathname.slice(runs.length).includes("/"), async (route) => {
+    if (route.request().method() !== "GET" || held) return route.fallback();
+    held = true;
+    let run: any;
+    await expect.poll(async () => (run = await (await route.fetch()).json()).status, { timeout: 20000 }).toBe("completed");
+    finished = true;
+    await route.fulfill({ json: run });
+  });
+  await page.route((u) => u.pathname.startsWith(runs) && u.pathname.endsWith("/transcript"), async (route) => {
+    if (finished) return route.fallback();
+    await route.fulfill({ json: { ...(await (await route.fetch()).json()), result: null } });
+  });
+  await send(ip, "Finished meanwhile");
+  await expect(ip.getByTestId("as-ip-result")).toContainText("completed", { timeout: 20000 });
+  expect(JSON.parse((await ip.getByTestId("as-ip-result").locator("pre").textContent())!)).toEqual({ text: "Received: Finished meanwhile" });
+  expect(held).toBe(true);
+  expect(errs).toEqual([]);
+});
+
+test("Interaction Panel: an answer given while the panel reads the run is read after that read, never beside it", async ({ page }) => {
+  const { call, errs } = await login(page);
+  const store = key("ipread").replace(/-/g, "");
+  const [project] = await stores(call, store, ["Intake"]);
+  const interp = await agent(call, store, project, "Interpret", INTERP_IFACE, INTERP_SKILL, "provider.intake-local@1");
+  await component(call, store, project, "workflow", "Prepare task", prepareGraph(interp));
+  await openStudio(page, store);
+  const { ip } = await messages(page, "Intake", "Prepare task");
+  await send(ip, REQUEST);
+  const q = ip.getByTestId("as-ip-question");
+  await expect(q).toHaveCount(1);
+  // the most transcript reads the page ever has on their way at once, counted as they start (a read that lands
+  // after a later one could show an older state of the run as its last)
+  await page.evaluate(() => {
+    const w = window as unknown as { __reads: number; __most: number };
+    w.__reads = 0; w.__most = 0;
+    const real = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      if (!String(input instanceof Request ? input.url : input).endsWith("/transcript")) return real(input, init);
+      w.__most = Math.max(w.__most, ++w.__reads);
+      return real(input, init).finally(() => { w.__reads--; });
+    };
+  });
+  // the panel's next transcript read is held while the question is answered
+  let release!: () => void, holding!: () => void;
+  const released = new Promise<void>((r) => { release = r; }), held = new Promise<void>((r) => { holding = r; });
+  let once = false;
+  await page.route((u) => u.pathname.startsWith(`/api/v1${S(store)}/runs/`) && u.pathname.endsWith("/transcript"), async (route) => {
+    if (once) return route.fallback();
+    once = true;
+    holding();
+    await released;
+    await route.fallback();
+  });
+  await held;
+  try {
+    await q.getByTestId("as-ip-answer").fill("R2");
+    await q.getByRole("button", { name: "Answer", exact: true }).click();
+    // answered in the page: its receipt, or (should a read have gone beside the held one) the answer in the transcript
+    await expect(q.getByTestId("as-ip-receipt").or(ip.getByTestId("as-ip-t-answer")).first()).toBeVisible();
+  } finally {
+    release();
+  }
+  await expect(ip.getByTestId("as-ip-t-answer")).toContainText("R2");
+  await expect(ip.getByTestId("as-ip-question")).toHaveCount(0);
+  await expect(ip.getByTestId("as-ip-result")).toContainText("completed", { timeout: 20000 });
+  expect(await page.evaluate(() => (window as unknown as { __most: number }).__most)).toBe(1);
+  expect(errs).toEqual([]);
+});
+
 test("Interaction Panel: a buffer survives a project switch, is never offered to another target, and an older revision runs as itself", async ({ page }, info) => {
   const { call, errs } = await login(page);
   const store = key("ip3").replace(/-/g, "");

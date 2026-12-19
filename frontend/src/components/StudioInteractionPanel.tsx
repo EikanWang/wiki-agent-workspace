@@ -182,31 +182,46 @@ export function StudioInteractionPanel({ store, project, workflow, revisions, sc
     return () => { listeners.delete(l); };
   }, [clear]);
 
-  const refresh = useCallback(async (rid: string) => {
+  // the run and its questions are read before its transcript: a run read as ended is shown with a transcript read
+  // after its end, so with its result (read together, the transcript could be one from before the end). A read that
+  // returns after the panel moved on (another run, or closed: `live` false) changes nothing.
+  const refresh = useCallback(async (rid: string, live: () => boolean) => {
     try {
-      const [t, qs, v] = await Promise.all([transcript(store, rid), openQuestions(store, rid), runView(store, rid)]);
+      const [v, qs] = await Promise.all([runView(store, rid), openQuestions(store, rid)]);
+      const t = await transcript(store, rid);
+      if (!live()) return "gone";
       setTr(t);
       setQuestions(qs);
       const asked = new Set(qs.map((q) => q.wait));
       setOthers((v.waits ?? []).filter((w) => !asked.has(w.wait)));
       return v.status;
     } catch (e) {
+      if (!live()) return "gone";
       if (denied(e)) clear(); // access lost: drop what was shown, never fall back to the stale copy
       setError(describe(e));
       return "denied";
     }
   }, [store, clear]);
 
+  // the run is read until it has ended, one read at a time so that none lands after a later one; an answer asks for
+  // the next read at once (or right after the one on its way)
+  const readNow = useRef(() => {});
   useEffect(() => {
     if (!run) return;
-    let live = true;
+    let live = true, inFlight = false, again = false;
     let timer: number | undefined;
     const loop = async () => {
-      const status = await refresh(run);
+      window.clearTimeout(timer);
+      if (inFlight) { again = true; return; }
+      inFlight = true;
+      let status: string;
+      do { again = false; status = await refresh(run, () => live); } while (live && again && status !== "denied");
+      inFlight = false;
       if (live && !TERMINAL.has(status) && status !== "denied") timer = window.setTimeout(() => void loop(), pollMs);
     };
+    readNow.current = () => void loop();
     void loop();
-    return () => { live = false; if (timer) window.clearTimeout(timer); };
+    return () => { live = false; readNow.current = () => {}; window.clearTimeout(timer); };
   }, [run, refresh, pollMs]);
 
   // a revision whose input takes text only is sent the text; the buffer's inputs stay for one that takes them
@@ -241,7 +256,7 @@ export function StudioInteractionPanel({ store, project, workflow, revisions, sc
           </div>
         )}
       </div>
-      {questions.map((q) => <QuestionBox key={q.wait} store={store} q={q} onDone={() => run && void refresh(run)} onError={setError} />)}
+      {questions.map((q) => <QuestionBox key={q.wait} store={store} q={q} onDone={() => readNow.current()} onError={setError} />)}
       {others.length > 0 && (
         <div className="as-block" data-testid="as-ip-other-actions">
           <div className="small muted">Other pending actions of this run (separately scoped; not answered from here)</div>
