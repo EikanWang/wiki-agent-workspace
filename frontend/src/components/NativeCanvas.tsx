@@ -1433,8 +1433,10 @@ function NodeMenu({ at, children, onClose }: {
     document.body,
   );
 }
-function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, problems, overlay, pointer, readOnly, onSel, onMove, onResize, onWire, onExpand, onMark, onMarks, onOpen, onToggleCall, onFoldLoop, onShowData, only, onMenu }: {
+function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, problems, overlay, pointer, readOnly, wiring, onSel, onMove, onResize, onWire, onExpand, onMark, onMarks, onOpen, onToggleCall, onFoldLoop, onShowData, only, onMenu }: {
   onResize?: (key: string, size?: Size) => void;
+  /** A read-only sheet whose outcome ports still start a wire (a host that edits the routes itself). */
+  wiring?: boolean;
   /** View data flow only: the connectors drawn are this isolation's own (no control route, no start arrow). */
   only?: Iso | null;
   /** A node's or a data node's context menu: right-click, the Menu key or Shift+F10 (at the viewport point). */
@@ -1603,7 +1605,7 @@ function Sheet({ def, reg, layout, geo: original, mode, zoom, sel, marks, proble
     setAct({ type: "box", x0: p.x, y0: p.y, x: p.x, y: p.y, add: e.shiftKey || e.ctrlKey || e.metaKey });
   };
   const wire = (from: WireFrom | null, x: number, y: number) => (e: React.PointerEvent) => {
-    if (e.button !== 0 || readOnly || !from) return;
+    if (e.button !== 0 || (readOnly && !(wiring && "outcome" in (from ?? {}))) || !from) return;
     e.preventDefault(); e.stopPropagation();
     setAct({ type: "wire", from, x1: x, y1: y, x, y });
   };
@@ -3530,16 +3532,19 @@ export function NativeCanvas({ ed, reg: release, sel, onSel, viewer, fixtures, r
   );
 }
 
-/** A read-only drawing of a definition (an opened child workflow): no palette, no wiring, no editing. */
-export function GraphPreview({ def, reg, layout, sel, onSel, onOpen }: { def: WDef; reg: NRegistry; layout: NLayout | null; sel: string | null; onSel: (k: string | null) => void; onOpen?: (path: string) => void }) {
+/** A read-only drawing of a definition (an opened child workflow): no palette, no moving, no editing. With `onWire`,
+    an outcome port dragged onto a node (or released elsewhere: `to` null) is reported for the host to apply. */
+export function GraphPreview({ def, reg, layout, sel, onSel, onOpen, onWire }: { def: WDef; reg: NRegistry; layout: NLayout | null; sel: string | null; onSel: (k: string | null) => void; onOpen?: (path: string) => void;
+  onWire?: (from: { node: string; outcome: string }, to: string | null) => void }) {
   const calls = useCallInterfaces(def);
   // a preview has no folding controls: Focus is drawn as the full view
   const l = useMemo(() => { const x = layout ?? {}; return modeOf(x) === "focus" ? { ...x, view: { ...x.view, mode: "combined" } } : x; }, [layout]), mode = modeOf(l);
   const geo = useMemo(() => geometry(def, reg, l, mode), [def, reg, l, mode, calls]);
   const none = () => undefined;
+  const wire = (from: WireFrom, to: WireTo | null) => { if (onWire && "outcome" in from) onWire(from, to?.node || null); };
   return (
     <div className="agentsys-graph-box ncv-box" data-testid="cmp-graph" data-readonly="true">
-      <Sheet def={def} reg={reg} layout={l} geo={geo} mode={mode} zoom={0.85} sel={sel} marks={[]} problems={[]} overlay={null} readOnly onSel={onSel} onMove={none} onWire={none} onExpand={none} onMark={none} onOpen={onOpen} />
+      <Sheet def={def} reg={reg} layout={l} geo={geo} mode={mode} zoom={0.85} sel={sel} marks={[]} problems={[]} overlay={null} readOnly wiring={!!onWire} onSel={onSel} onMove={none} onWire={wire} onExpand={none} onMark={none} onOpen={onOpen} />
     </div>
   );
 }

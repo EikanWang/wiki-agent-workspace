@@ -3231,7 +3231,19 @@ under **Runs & history → Launch**. Your provider's normal settings and usage c
 
 **Choose how the team works.** The organization chart shows staffing and reporting relationships. The team
 workflow defines which assignments must finish before others can start. Each assignment still runs the
-selected employee's own frozen workflow. Choose a planning mode in the Task Force designer:
+selected employee's own frozen workflow.
+
+**The parts of a team.** In **Task forces**, select a team. Its form has three tabs, and a red dot on a tab marks
+problems to fix there before saving. **Save** saves all three. Selecting another team keeps the same tab open. A
+new or duplicated team opens on **Name & limits**.
+
+- **Name & limits:** the name, the manager's template, **Run at once**, **Steps per run**, the task and attempt
+  limits, and whether you accept each submission yourself.
+- **Organisation:** the chart of pools under the manager, each pool's slots, templates and Git targets, and
+  **Copy a saved team**.
+- **Team workflow:** how missions are organised, and the stage designer when the team follows stages.
+
+Choose a planning mode at the top of **Team workflow**:
 
 | Mode | What happens at launch | When to use it |
 |---|---|---|
@@ -3239,11 +3251,18 @@ selected employee's own frozen workflow. Choose a planning mode in the Task Forc
 | Workflow-driven | Studio creates one task per saved stage. Give the team an objective in **Launch**. | Repeatable processes with fixed assignments. |
 | Hybrid | The manager or a manual plan assigns one or more tasks to each required stage. | A fixed review process where the number of engineering tasks varies. |
 
-**Build a team workflow.** Select the example team and choose Workflow or Hybrid. The designer starts with
-one stage per pool. Rename the engineering stage **Reproduce** and the QA stage **Verify**. Select **Reproduce**,
-choose **+ Stage**, and assign the new **Implement** stage to engineering. In **Verify**, replace its dependency
-on **Reproduce** with **Implement**. You can also select a prerequisite, choose **Connect from**, then click
-the downstream stage in the graph to add or remove that connection. Saving in manager mode removes the team's
+**Build a team workflow.** Select the example team, open **Team workflow** and choose Workflow or Hybrid. The
+designer works like the project Designer: the pools, the stage graph and the selected stage's properties side by
+side. On a narrower screen the pools sit above the graph. It starts with one stage per pool. Rename the engineering
+stage **Reproduce** and the QA stage **Verify**. Drag **＋ Engineers** onto **Reproduce**, in the graph or in the
+stage list under it, to add an **Implement** stage that waits for it. A pool dropped on the background of the graph
+starts at once, and clicking a pool adds its stage after the selected one. Then drag the **then** ▸ port of
+**Implement** onto **Verify**, and the one of **Reproduce** onto **Verify** again to remove that connection. Each
+arrow also has a **→** ▸ port on the stage it starts from: drag it onto another stage to move the arrow there. To set
+a rework destination, drag the **REWORK** ▸ port of **Verify** onto **Implement**. Dragging it there again removes
+it. Without a mouse, select a prerequisite, choose
+**Connect from**, then choose the downstream stage in the graph or the list, or use the stage form's
+**Waits for** boxes and its rework list. Saving in manager mode removes the team's
 stages from future launches. Enter acceptance criteria for each stage. For example, require a failing test before the fix,
 a local commit and test command after it, and a passing rerun on the requested device. Use a human approval
 on **Verify** if someone must examine that evidence before the manager summarizes the mission.
@@ -3310,7 +3329,7 @@ revision and save the team. Existing missions keep their original revisions.
 2. Make a template for each combination of role, workflow and instructions. Use **Duplicate** to
    pair the same Grade 6 role with development and investigation workflows. Give the manager a template
    whose workflow can plan and summarize. [Manager replies](AGENT_STUDIO.md#task-forces) shows the expected format.
-3. Create a force, select the manager and add a development pool. Set **Slots**, **Always staffed** and **At once**
+3. Create a force, select the manager on **Name & limits**, then open **Organisation** and add a development pool. Set **Slots**, **Always staffed** and **At once**
    to 3 for three engineers who can work in parallel. Choose the development template as the default and override
    slot 3 with investigation. Add a separate QA pool. For temporary staffing, lower **Always staffed**. Additional
    slots are available on demand, up to the pool's limit. Automatic assignments use the lowest free slot and
@@ -3346,7 +3365,7 @@ in a separate pool: these worktrees are local. Pools without targets keep their 
 Set the default resources for its frozen role revision. All templates in this project using that revision
 inherit those defaults, even if they run different workflows. When the last template using a role changes,
 its saved defaults remain editable below the worker template list. Add or exclude resources on a template, then
-open **Task forces**, select a worker pool and adjust individual slots. Save the design before launching.
+open **Task forces → Organisation**, select a worker pool and adjust individual slots. Save the design before launching.
 
 For example, give the Software engineer role a setup wiki and a hardware specification. Add a review checklist
 to the reviewed engineer template. Give just the second engineer a test machine. On the mission's **Board → Team**,
@@ -3524,7 +3543,7 @@ In this scripted example, the Writer drops the speed claim but still says the ch
 
 #### Set up two stages
 
-Open **Task forces** in the Designer, select the example engineering team and choose **Hybrid**. The team defines the stages and you supply the individual tasks. Select each stage, set its **Id** and press Enter. Fill in the other fields as follows.
+Open **Task forces** in the Designer, select the example engineering team, open **Team workflow** and choose **Hybrid**. The team defines the stages and you supply the individual tasks. Select each stage, set its **Id** and press Enter. Fill in the other fields as follows.
 
 | Field | First stage | Second stage |
 | --- | --- | --- |

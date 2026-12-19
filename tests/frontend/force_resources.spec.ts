@@ -113,6 +113,7 @@ test("edit role defaults, template additions and slot exclusions and keep them a
   const openSlot = async () => {
     await view.getByTestId("tf-tab-forces").click();
     await view.getByTestId("tf-force-item").first().click();
+    await view.getByTestId("tf-ftab-org").click();
     await view.locator('[data-testid=tf-pool-node][data-id="engineers"] .tf-node-main').click();
     await view.locator('[data-testid=tf-slot-res][data-slot="2"] > summary').click();
   };
@@ -183,6 +184,7 @@ test("removing the last resource from a slot lets the pool shrink", async ({ pag
   await view.getByTestId("as-tab-forces").click();
   await view.getByTestId("tf-tab-forces").click();
   await view.getByTestId("tf-force-item").first().click();
+  await view.getByTestId("tf-ftab-org").click();
   await view.locator('[data-testid=tf-pool-node][data-id="qa"] .tf-node-main').click();
   const max = view.getByTestId("tf-pool-max");
   await max.fill("2");

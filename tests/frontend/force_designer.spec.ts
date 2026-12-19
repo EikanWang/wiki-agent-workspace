@@ -25,6 +25,7 @@ test("a saved draft is taken back without a conflict, even when the server reord
   await designer.getByTestId("tf-tab-forces").click();
   await designer.getByTestId("tf-force-item").first().click();
   await designer.getByTestId("tf-force-name").fill("Platform team");
+  await designer.getByTestId("tf-ftab-org").click();
   await designer.locator('[data-testid="tf-pool-node"][data-id="engineers"] .tf-node-main').click();
   // slot 1 set to the pool's own template (redundant: dropped when saved), slot 2 to the QA template
   const overrides = designer.getByTestId("tf-override");
@@ -50,6 +51,7 @@ test("a pool id is applied on leaving the field, and a taken id is refused witho
   const { errs, designer } = await setup(page, "fd-poolid");
   await designer.getByTestId("tf-tab-forces").click();
   await designer.getByTestId("tf-force-item").first().click();
+  await designer.getByTestId("tf-ftab-org").click();
   await designer.locator('[data-testid="tf-pool-node"][data-id="engineers"] .tf-node-main').click();
   const under = designer.getByTestId("tf-copy-under");
   await under.selectOption("engineers");
@@ -124,6 +126,28 @@ test("an unsaved copy stays chosen in Launch and is saved before it can launch",
   expect(errs).toEqual([]);
 });
 
+test("a new or duplicated task force opens on its name and limits, whichever part of the last one was open", async ({ page }) => {
+  const { errs, designer } = await setup(page, "fd-opens");
+  await designer.getByTestId("tf-tab-forces").click();
+  await designer.getByTestId("tf-force-item").first().click();
+  await designer.getByTestId("tf-ftab-flow").click();
+  await expect(designer.getByTestId("tf-fpanel-flow")).toBeVisible();
+  await designer.getByTestId("tf-force-duplicate").click();
+  await expect(designer.getByTestId("tf-ftab-general")).toHaveAttribute("aria-selected", "true");
+  await expect(designer.getByTestId("tf-force-name")).toHaveValue(/\(copy\)$/);
+  await designer.getByTestId("tf-ftab-org").click();
+  await expect(designer.getByTestId("tf-fpanel-org")).toBeVisible();
+  await designer.getByTestId("tf-force-add").click();
+  await expect(designer.getByTestId("tf-ftab-general")).toHaveAttribute("aria-selected", "true");
+  await expect(designer.getByTestId("tf-force-name")).toHaveValue("New task force");
+  // choosing another force keeps the part that is open
+  await designer.getByTestId("tf-ftab-org").click();
+  await designer.getByTestId("tf-force-item").first().click();
+  await expect(designer.getByTestId("tf-fpanel-org")).toBeVisible();
+  await expect(designer.getByTestId("tf-pool-node").first()).toBeVisible();
+  expect(errs).toEqual([]);
+});
+
 test("a hand-written JSON task graph is used or cancelled, and a malformed one is refused, before launching", async ({ page }) => {
   const { call, errs, designer, forces, base } = await setup(page, "fd-json");
   await designer.getByTestId("tf-tab-launch").click();
@@ -171,6 +195,7 @@ test("a new template and pool save, and edits made while the save is on its way 
   await designer.getByTestId("tf-template-name").fill("Technical writer");
   await designer.getByTestId("tf-tab-forces").click();
   await designer.getByTestId("tf-force-item").first().click();
+  await designer.getByTestId("tf-ftab-org").click();
   await designer.getByTestId("tf-pool-add").click();
   await designer.getByTestId("tf-pool-template").selectOption({ label: "Technical writer" });
   await designer.getByTestId("tf-pool-name").fill("Writers");
@@ -183,6 +208,7 @@ test("a new template and pool save, and edits made while the save is on its way 
   });
   await designer.getByTestId("tf-save").click();
   await expect(designer.getByTestId("tf-msg")).toHaveText("Saving…");
+  await designer.getByTestId("tf-ftab-general").click();
   await designer.getByTestId("tf-force-name").fill("Docs team");
   release();
   await expect(designer.getByTestId("tf-msg")).toHaveText("Saved.");

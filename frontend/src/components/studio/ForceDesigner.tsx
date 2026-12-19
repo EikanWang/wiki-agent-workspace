@@ -365,6 +365,8 @@ function Num({ value, onChange, label, test, min, max }: { value: number; onChan
 }
 
 type Tab = "library" | "forces" | "ideas" | "launch";
+/** The tabs of a task force's form: its name and limits, its organisation (pools and reporting lines) and its team workflow. */
+export type ForceTab = "general" | "org" | "flow";
 const emptyTemplate = (id: string, c: Catalog): Template => ({ id, name: "New worker", role: c.roles[0]?.revision ?? "", workflow: c.workflows[0]?.revision ?? "", instructions: "", workspace: "scratch" });
 
 export function ForceDesigner({ catalog, missions, busy, save, launch, openMission, starter, ideas, openWorkflow, link }: ForceProps & {
@@ -382,6 +384,7 @@ export function ForceDesigner({ catalog, missions, busy, save, launch, openMissi
   const [selT, setSelT] = useState<string | null>(catalog.templates[0]?.id ?? null);
   const [selF, setSelF] = useState<string | null>(catalog.forces[0]?.id ?? null);
   const [selP, setSelP] = useState<string | null>(null);
+  const [fTab, setFTab] = useState<ForceTab>("general");
   useEffect(() => {
     if (!link?.force) return;
     setTab("forces");
@@ -496,7 +499,7 @@ export function ForceDesigner({ catalog, missions, busy, save, launch, openMissi
       )}
       {tab === "forces" && (
         <Forces draft={draft} catalog={catalog} issues={issues} sel={selF} setSel={(id) => { setSelF(id); setSelP(null); }} selP={selP} setSelP={setSelP}
-          updF={updF} setForces={setForces} tName={tName} disabled={disabled} setMsg={setMsg} save={doSave} canSave={dirty && !conflict} />
+          updF={updF} setForces={setForces} tName={tName} disabled={disabled} setMsg={setMsg} save={doSave} canSave={dirty && !conflict} tab={fTab} setTab={setFTab} />
       )}
       {ideasSeen && <div hidden={tab !== "ideas"} data-testid="tf-ideas-pane">{ideas(tab === "ideas", selF, dirty || conflict || disabled, openLaunch)}</div>}
       {/* always mounted: the launch being written survives the other tabs */}
@@ -686,9 +689,9 @@ function Library({ draft, catalog, issues, sel, setSel, updT, setTemplates, setF
 interface ForcesProps {
   draft: Draft; catalog: Catalog; issues: Issue[]; sel: string | null; setSel: (id: string | null) => void; selP: string | null; setSelP: (id: string | null) => void;
   updF: (id: string, f: (x: Force) => Force) => void; setForces: (f: (l: Force[]) => Force[]) => void; tName: (id: string) => string; disabled: boolean; setMsg: (m: Msg) => void;
-  save: () => void; canSave: boolean;
+  save: () => void; canSave: boolean; tab: ForceTab; setTab: (t: ForceTab) => void;
 }
-function Forces({ draft, catalog, issues, sel, setSel, selP, setSelP, updF, setForces, tName, disabled, setMsg, save, canSave }: ForcesProps) {
+function Forces({ draft, catalog, issues, sel, setSel, selP, setSelP, updF, setForces, tName, disabled, setMsg, save, canSave, tab, setTab }: ForcesProps) {
   const f = draft.forces.find((x) => x.id === sel) ?? null;
   const [copyFrom, setCopyFrom] = useState("");
   const [copyUnder, setCopyUnder] = useState("");
@@ -698,13 +701,13 @@ function Forces({ draft, catalog, issues, sel, setSel, selP, setSelP, updF, setF
     const id = freshId("force", draft.forces.map((x) => x.id));
     const tpl = (draft.templates.find((t) => t.workspace === "scratch") ?? draft.templates[0])?.id ?? "";
     setForces((l) => [...l, { id, name: "New task force", version: 0, manager: tpl, pools: [], concurrency: 4, budget: 64, maxTasks: 32, maxAttempts: 3, review: true, failFast: false }]);
-    setSel(id);
+    setSel(id); setTab("general");
   };
   const duplicate = (x: Force) => {
     const id = freshId("force", draft.forces.map((y) => y.id));
     setForces((l) => [...l, { ...x, id, name: `${x.name} (copy)`.slice(0, LIMITS.name), version: 0, pools: x.pools.map(copyPool),
       ...(x.stages ? { stages: x.stages.map((st) => ({ ...st, dependsOn: [...st.dependsOn] })) } : {}) }]);
-    setSel(id);
+    setSel(id); setTab("general");
   };
   const remove = (x: Force) => {
     setForces((l) => l.filter((y) => y.id !== x.id)); setSel(null);
@@ -782,10 +785,37 @@ function Forces({ draft, catalog, issues, sel, setSel, selP, setSelP, updF, setF
   const pool = poolIndex >= 0 ? f.pools[poolIndex] : null;
   const fp = `forces.${f.id}`;
   const total = f.pools.reduce((n, p) => n + (Number.isFinite(p.max) ? p.max : 0), 0);
+  const GENERAL = new Set(["id", "name", "manager", "concurrency", "budget", "maxTasks", "maxAttempts"]);
+  const tabOf = (path: string): ForceTab | null => {
+    if (!path.startsWith(`${fp}.`)) return null;
+    const head = path.slice(fp.length + 1).split(".")[0];
+    return head === "pools" ? "org" : head === "stages" ? "flow" : GENERAL.has(head) ? "general" : null;
+  };
+  const count = (t: ForceTab) => issues.filter((x) => tabOf(x.path) === t).length;
+  const ftabs: [ForceTab, string][] = [["general", "Name & limits"], ["org", `Organisation (${f.pools.length})`],
+    ["flow", mode === "manager" ? "Team workflow" : `Team workflow (${f.stages?.length ?? 0})`]];
   return (
     <div className="tf-split">
       <ForceList draft={draft} issues={issues} sel={sel} setSel={setSel} add={add} disabled={disabled || full} />
-      <section className="tf-form" aria-label={`Task force ${f.name}`} data-testid="tf-force-form">
+      <section className="tf-form" aria-label={`Task force ${f.name}`} data-testid="tf-force-form" data-tab={tab}>
+        <div className="tf-row tf-force-head">
+          <strong className="grow" data-testid="tf-force-title">{f.name || "(no name)"}</strong>
+          {f.version > 0 && <span className="small muted">Saved version {f.version}</span>}
+          <button type="button" className="btn small" onClick={() => duplicate(f)} disabled={disabled || full} data-testid="tf-force-duplicate">Duplicate task force</button>
+          <button type="button" className="btn small danger" onClick={() => remove(f)} disabled={disabled} data-testid="tf-force-remove">Remove task force</button>
+        </div>
+        <div className="tf-tabs tf-force-tabs" role="tablist" aria-label={`Parts of ${f.name || "the task force"}`}>
+          {ftabs.map(([k, l]) => {
+            const n = count(k);
+            return (
+              <button key={k} type="button" role="tab" id={`tf-ftab-${k}`} aria-controls={`tf-fpanel-${k}`} aria-selected={tab === k} className={`btn small toggle${tab === k ? " on" : ""}`}
+                onClick={() => setTab(k)} data-testid={`tf-ftab-${k}`} data-bad={n ? "true" : "false"}>
+                {l}{n > 0 && <span className="tf-dot" aria-label={`${n} problem${n === 1 ? "" : "s"}`} title={`${n} problem${n === 1 ? "" : "s"} to fix`} />}
+              </button>
+            );
+          })}
+        </div>
+        {tab === "general" && <div className="tf-form" role="tabpanel" id="tf-fpanel-general" aria-labelledby="tf-ftab-general" data-testid="tf-fpanel-general">
         <div className="tf-row">
           <label className="tf-field grow"><span>Name</span><input value={f.name} maxLength={LIMITS.name} onChange={(e) => set({ name: e.target.value })} data-testid="tf-force-name" /><Err list={issues} path={`${fp}.name`} /></label>
           <label className="tf-field"><span>Manager (a scratch-folder template)</span><TemplateSelect templates={draft.templates} value={f.manager} onChange={(v) => set({ manager: v })} label="Manager" test="tf-force-manager" /><Err list={issues} path={`${fp}.manager`} /></label>
@@ -804,14 +834,6 @@ function Forces({ draft, catalog, issues, sel, setSel, selP, setSelP, updF, setF
             <pre className="small" data-testid="tf-plan-example">{HYBRID_EXAMPLE}</pre>
           </>}
         </details>
-        <fieldset className="tf-field tf-flow-mode" data-testid="tf-force-mode">
-          <legend>How missions are organised</legend>
-          {([["manager", "The manager plans", "tasks planned for each objective"], ["workflow", "Team workflow", "the same stages every time, one task each"], ["hybrid", "Hybrid", "the manager plans tasks within the stages"]] as const).map(([v, l, d]) => (
-            <label key={v} className="tf-check"><input type="radio" name={`mode-${f.id}`} checked={mode === v} onChange={() => setMode(v)} disabled={disabled} data-testid={`tf-force-mode-${v}`} /> {l} <span className="small muted">— {d}</span></label>
-          ))}
-          <span className="small muted" data-testid="tf-flow-explain" data-mode={mode}>{flowExplain(mode)}</span>
-          {mode === "manager" && !!f.stages?.length && <span className="small warn" data-testid="tf-flow-dropped">The {f.stages.length} stages of the team workflow are kept until you save; saving with the manager planning drops them.</span>}
-        </fieldset>
         <fieldset className="tf-limits">
           <legend>Limits</legend>
           <label className="tf-field"><span>Run at once</span><Num value={f.concurrency} onChange={(v) => set({ concurrency: v })} min={1} max={LIMITS.concurrency} label="Workers running at once" test="tf-force-concurrency" /><Err list={issues} path={`${fp}.concurrency`} /></label>
@@ -821,6 +843,8 @@ function Forces({ draft, catalog, issues, sel, setSel, selP, setSelP, updF, setF
           <label className="tf-check"><input type="checkbox" checked={f.review} onChange={(e) => set({ review: e.target.checked })} data-testid="tf-force-review" /> I accept each submission myself <span className="small muted">(off: successful submissions are accepted automatically)</span></label>
           <label className="tf-check"><input type="checkbox" checked={f.failFast} onChange={(e) => set({ failFast: e.target.checked })} data-testid="tf-force-failfast" /> Stop the mission at the first failed task</label>
         </fieldset>
+        </div>}
+        {tab === "org" && <div className="tf-form" role="tabpanel" id="tf-fpanel-org" aria-labelledby="tf-ftab-org" data-testid="tf-fpanel-org">
         <div className="tf-org-head">
           <strong>Organisation</strong>
           <span className={`small ${total > LIMITS.totalSlots ? "error-text" : "muted"}`} data-testid="tf-slot-total">{total}/{LIMITS.totalSlots} slots</span>
@@ -843,13 +867,21 @@ function Forces({ draft, catalog, issues, sel, setSel, selP, setSelP, updF, setF
           <button type="button" className="btn small" onClick={copyTeam} disabled={disabled || !source} data-testid="tf-copy-go">Copy</button>
         </div>
         {pool && <PoolForm key={f.id} draft={draft} sources={catalog.sources} force={f} pool={pool} index={poolIndex} templates={draft.templates} issues={issues} updPool={updPool} renamePool={renamePool} dupPool={dupPool} removePool={removePool} close={() => setSelP(null)} />}
-        {mode !== "manager" && <FlowEditor force={f} issues={issues} disabled={disabled} setMsg={setMsg} save={save} canSave={canSave}
-          setStages={(g) => upd((x) => ({ ...x, stages: g(x.stages ?? []) }))} />}
-        <div className="tf-row">
-          <button type="button" className="btn small" onClick={() => duplicate(f)} disabled={disabled || full} data-testid="tf-force-duplicate">Duplicate task force</button>
-          <button type="button" className="btn small danger" onClick={() => remove(f)} disabled={disabled} data-testid="tf-force-remove">Remove task force</button>
-          {f.version > 0 && <span className="small muted">Saved version {f.version}</span>}
-        </div>
+        </div>}
+        {tab === "flow" && <div className="tf-form" role="tabpanel" id="tf-fpanel-flow" aria-labelledby="tf-ftab-flow" data-testid="tf-fpanel-flow">
+        <fieldset className="tf-field tf-flow-mode" data-testid="tf-force-mode">
+          <legend>How missions are organised</legend>
+          {([["manager", "The manager plans", "tasks planned for each objective"], ["workflow", "Team workflow", "the same stages every time, one task each"], ["hybrid", "Hybrid", "the manager plans tasks within the stages"]] as const).map(([v, l, d]) => (
+            <label key={v} className="tf-check"><input type="radio" name={`mode-${f.id}`} checked={mode === v} onChange={() => setMode(v)} disabled={disabled} data-testid={`tf-force-mode-${v}`} /> {l} <span className="small muted">— {d}</span></label>
+          ))}
+          <span className="small muted" data-testid="tf-flow-explain" data-mode={mode}>{flowExplain(mode)}</span>
+          {mode === "manager" && !!f.stages?.length && <span className="small warn" data-testid="tf-flow-dropped">The {f.stages.length} stages of the team workflow are kept until you save; saving with the manager planning drops them.</span>}
+        </fieldset>
+        {mode === "manager"
+          ? <p className="small muted tf-empty" data-testid="tf-flow-off">Choose Team workflow or Hybrid to design the stages every mission goes through: who does each one, what it hands on and how its result is checked.</p>
+          : <FlowEditor force={f} issues={issues} disabled={disabled} setMsg={setMsg} save={save} canSave={canSave}
+              setStages={(g) => upd((x) => ({ ...x, stages: g(x.stages ?? []) }))} />}
+        </div>}
       </section>
     </div>
   );

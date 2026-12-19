@@ -2,7 +2,11 @@
 .tf-flow-mode { display: flex; flex-direction: column; gap: 4px; }
 .tf-flow { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--border); padding-top: 10px; min-width: 0; }
 .tf-flow-bar { align-items: center; }
-.tf-flow-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 380px); gap: 12px; align-items: start; }
+.tf-flow-body { display: grid; grid-template-columns: minmax(140px, 180px) minmax(0, 1fr) minmax(260px, 380px); gap: 12px; align-items: start; }
+.tf-flow-palette { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.tf-flow-palette > .btn { text-align: left; overflow-wrap: anywhere; cursor: grab; }
+.tf-flow-hint { margin: 6px 0 0; }
+.tf-flow-graph[data-editing=true] .agentsys-graph-box { max-height: 60vh; min-height: 240px; }
 .tf-flow-canvas { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .tf-flow-graph { min-width: 0; }
 .tf-flow-graph .agentsys-graph-box { max-height: 46vh; min-height: 160px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
@@ -22,6 +26,14 @@
 .tf-flow-preview ol { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
 .tf-flow-locked { padding: 8px 10px; border: 1px dashed var(--border); border-radius: 8px; }
 
-@media (max-width: 960px) {
+/* the editor's own size decides (the task force list and the app's panels take their share): the pools move above
+   the graph before the graph gets too narrow to drag between stages, and the stage form below it last */
+.tf-flow { container-type: inline-size; }
+@container (max-width: 1200px) {
+  .tf-flow-body { grid-template-columns: minmax(0, 1fr) minmax(260px, 320px); }
+  .tf-flow-palette { grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; align-items: center; }
+  .tf-flow-hint { flex-basis: 100%; margin: 0; }
+}
+@container (max-width: 720px) {
   .tf-flow-body { grid-template-columns: minmax(0, 1fr); }
 }

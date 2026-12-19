@@ -75,6 +75,7 @@ test("Pool Git targets: edited and saved clean, required per task in a manual la
   const { view } = await blankProject(page, store, "Targets");
   await view.getByTestId("as-tab-forces").click();
   const designer = view.getByTestId("tf-designer");
+  await designer.getByTestId("tf-ftab-org").click();
   await designer.locator('[data-testid=tf-pool-node][data-id="devs"] .tf-node-main').click();
   const pool = designer.getByTestId("tf-pool-form");
 

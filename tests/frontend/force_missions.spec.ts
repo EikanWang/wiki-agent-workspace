@@ -16,6 +16,7 @@ test("Task Forces: three independent engineers, QA, summary, and a lesson for th
   await request.post("/e2e/reset-ui-state");
   const { view, errs } = await example(page);
   const slot = (id: string) => view.locator(`[data-testid=tf-slot][data-slot="${id}"]`);
+  await view.getByTestId("tf-ftab-org").click();
   await expect(view.getByTestId("tf-slot")).toHaveCount(4);
   await expect(slot("engineers:1")).toHaveClass(/over/);
   await expect(slot("engineers:1")).toContainText("Engineer (review loop)");

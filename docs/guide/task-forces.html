@@ -8,7 +8,7 @@
 <header><a href="index.html">Wiki Agent Workspace / User guide</a></header>
 <main>
 Part of <a href="agent-studio-design-run-and-debug-typed-agent-workflows.html">Agent Studio (design, run and debug typed agent workflows)</a><h1 id="task-forces">Task Forces</h1>
-<details><summary>On this page</summary><ul><li><a href="#topic-14">A run held after an interrupted model call</a></li><li><a href="#topic-17">Try it locally</a></li><li><a href="#topic-20">Choose how the team works</a></li><li><a href="#topic-73">Build a team workflow</a></li><li><a href="#topic-106">Discuss an idea before launch</a></li><li><a href="#topic-131">Delete conversation</a></li><li><a href="#topic-134">If another window edits the same draft</a></li><li><a href="#topic-137">Edit a worker&#x27;s workflow</a></li><li><a href="#topic-140">Create your own team</a></li><li><a href="#topic-170">Use one pool for several repositories</a></li><li><a href="#topic-182">Give each role its own resources</a></li><li><a href="#topic-208">Working folders</a></li><li><a href="#topic-214">Follow the mission</a></li><li><a href="#topic-217">Reuse what you learned</a></li></ul></details>
+<details><summary>On this page</summary><ul><li><a href="#topic-14">A run held after an interrupted model call</a></li><li><a href="#topic-17">Try it locally</a></li><li><a href="#topic-20">Choose how the team works</a></li><li><a href="#topic-23">The parts of a team</a></li><li><a href="#topic-96">Build a team workflow</a></li><li><a href="#topic-129">Discuss an idea before launch</a></li><li><a href="#topic-154">Delete conversation</a></li><li><a href="#topic-157">If another window edits the same draft</a></li><li><a href="#topic-160">Edit a worker&#x27;s workflow</a></li><li><a href="#topic-163">Create your own team</a></li><li><a href="#topic-193">Use one pool for several repositories</a></li><li><a href="#topic-205">Give each role its own resources</a></li><li><a href="#topic-231">Working folders</a></li><li><a href="#topic-237">Follow the mission</a></li><li><a href="#topic-240">Reuse what you learned</a></li></ul></details>
 <blockquote>
 <p><strong>Example: Rehearse a handoff.</strong> In a practice project, open <strong>Task Forces → Designer → Add example team</strong>. Launch a local mission with the objective “Review the checkout release checklist.” Follow the three engineering reports into QA. The local example demonstrates routing with sample responses.</p>
 </blockquote>
@@ -34,7 +34,18 @@ configured provider and model, or select your own frozen workflows. Live models 
 under <strong>Runs &amp; history → Launch</strong>. Your provider's normal settings and usage charges apply.</p>
 <p id="topic-20"><strong>Choose how the team works.</strong> The organization chart shows staffing and reporting relationships. The team
 workflow defines which assignments must finish before others can start. Each assignment still runs the
-selected employee's own frozen workflow. Choose a planning mode in the Task Force designer:</p>
+selected employee's own frozen workflow.</p>
+<p id="topic-23"><strong>The parts of a team.</strong> In <strong>Task forces</strong>, select a team. Its form has three tabs, and a red dot on a tab marks
+problems to fix there before saving. <strong>Save</strong> saves all three. Selecting another team keeps the same tab open. A
+new or duplicated team opens on <strong>Name &amp; limits</strong>.</p>
+<ul>
+<li><strong>Name &amp; limits:</strong> the name, the manager's template, <strong>Run at once</strong>, <strong>Steps per run</strong>, the task and attempt
+limits, and whether you accept each submission yourself.</li>
+<li><strong>Organisation:</strong> the chart of pools under the manager, each pool's slots, templates and Git targets, and
+<strong>Copy a saved team</strong>.</li>
+<li><strong>Team workflow:</strong> how missions are organised, and the stage designer when the team follows stages.</li>
+</ul>
+<p>Choose a planning mode at the top of <strong>Team workflow</strong>:</p>
 <table>
 <thead>
 <tr>
@@ -61,11 +72,18 @@ selected employee's own frozen workflow. Choose a planning mode in the Task Forc
 </tr>
 </tbody>
 </table>
-<p id="topic-73"><strong>Build a team workflow.</strong> Select the example team and choose Workflow or Hybrid. The designer starts with
-one stage per pool. Rename the engineering stage <strong>Reproduce</strong> and the QA stage <strong>Verify</strong>. Select <strong>Reproduce</strong>,
-choose <strong>+ Stage</strong>, and assign the new <strong>Implement</strong> stage to engineering. In <strong>Verify</strong>, replace its dependency
-on <strong>Reproduce</strong> with <strong>Implement</strong>. You can also select a prerequisite, choose <strong>Connect from</strong>, then click
-the downstream stage in the graph to add or remove that connection. Saving in manager mode removes the team's
+<p id="topic-96"><strong>Build a team workflow.</strong> Select the example team, open <strong>Team workflow</strong> and choose Workflow or Hybrid. The
+designer works like the project Designer: the pools, the stage graph and the selected stage's properties side by
+side. On a narrower screen the pools sit above the graph. It starts with one stage per pool. Rename the engineering
+stage <strong>Reproduce</strong> and the QA stage <strong>Verify</strong>. Drag <strong>＋ Engineers</strong> onto <strong>Reproduce</strong>, in the graph or in the
+stage list under it, to add an <strong>Implement</strong> stage that waits for it. A pool dropped on the background of the graph
+starts at once, and clicking a pool adds its stage after the selected one. Then drag the <strong>then</strong> ▸ port of
+<strong>Implement</strong> onto <strong>Verify</strong>, and the one of <strong>Reproduce</strong> onto <strong>Verify</strong> again to remove that connection. Each
+arrow also has a <strong>→</strong> ▸ port on the stage it starts from: drag it onto another stage to move the arrow there. To set
+a rework destination, drag the <strong>REWORK</strong> ▸ port of <strong>Verify</strong> onto <strong>Implement</strong>. Dragging it there again removes
+it. Without a mouse, select a prerequisite, choose
+<strong>Connect from</strong>, then choose the downstream stage in the graph or the list, or use the stage form's
+<strong>Waits for</strong> boxes and its rework list. Saving in manager mode removes the team's
 stages from future launches. Enter acceptance criteria for each stage. For example, require a failing test before the fix,
 a local commit and test command after it, and a passing rerun on the requested device. Use a human approval
 on <strong>Verify</strong> if someone must examine that evidence before the manager summarizes the mission.</p>
@@ -91,7 +109,7 @@ when retries run out, leave fail-fast off. With fail-fast enabled, an unresolved
 run to inspect employee workflow steps. A required stage cannot be skipped by cancelling a task or adding
 a replacement. Review failed attempts, retry or revise where allowed, or cancel the mission and launch a new
 design. The launch snapshot preserves the original team and stages even after you change the design.</p>
-<p id="topic-106"><strong>Discuss an idea before launch.</strong> Each project has its own teams, conversations and missions. Save a team,
+<p id="topic-129"><strong>Discuss an idea before launch.</strong> Each project has its own teams, conversations and missions. Save a team,
 then open <strong>Task Forces → Designer → Discuss an idea</strong>. Choose the team and an available agent CLI, model and
 reasoning level. Even with the local example team, discussion uses your chosen CLI and may incur provider charges.
 For fixed workflows discuss the objective, then use <strong>Launch</strong> directly. The draft steps below apply to
@@ -108,18 +126,18 @@ The team uses your saved graph directly. Open the launched mission to follow pro
 in that conversation, including local edits. The conversation and launched missions stay available. If the
 project's task force catalog changes, draft again against the saved team before launching.</li>
 </ol>
-<p id="topic-131"><strong>Delete conversation</strong> removes the messages and drafts after confirmation. Missions you already launched
+<p id="topic-154"><strong>Delete conversation</strong> removes the messages and drafts after confirmation. Missions you already launched
 remain in the project's mission history. Each project can keep up to 200 conversations. Start a new conversation
 after 100 exchanges or 64 launched drafts. For long discussions, restate essential decisions in the final request:
 the agent receives a limited selection of earlier messages and draft details.</p>
-<p id="topic-134"><strong>If another window edits the same draft</strong>, compare its saved version with your changes. <strong>Use the saved version</strong>
+<p id="topic-157"><strong>If another window edits the same draft</strong>, compare its saved version with your changes. <strong>Use the saved version</strong>
 discards your local edits. <strong>Keep my edits</strong> lets you save your whole draft over the other version. If the other
 window has launched or replaced the draft, copy any local edits you want to reuse before leaving the project.
 Unsent messages and unsaved edits are local to the open page. Save or copy them before reloading.</p>
-<p id="topic-137"><strong>Edit a worker's workflow.</strong> Select the worker template and choose <strong>Open workflow in Designer</strong>. This opens the
+<p id="topic-160"><strong>Edit a worker's workflow.</strong> Select the worker template and choose <strong>Open workflow in Designer</strong>. This opens the
 workflow's editable design. Validate, save and freeze a new revision. Return to the template, choose the new
 revision and save the team. Existing missions keep their original revisions.</p>
-<p id="topic-140"><strong>Create your own team.</strong></p>
+<p id="topic-163"><strong>Create your own team.</strong></p>
 <ol>
 <li>In the project's <strong>Library</strong>, create and freeze a Role such as <em>Grade 6 engineer</em>. In the project Designer,
 freeze a workflow with a Text input named <code>task</code>, <code>question</code> or <code>objective</code>, optionally <code>evidence</code> (Text),
@@ -128,7 +146,7 @@ The workflow can call other workflows. Its internal agents keep their models, sk
 <li>Make a template for each combination of role, workflow and instructions. Use <strong>Duplicate</strong> to
 pair the same Grade 6 role with development and investigation workflows. Give the manager a template
 whose workflow can plan and summarize. <a href="../AGENT_STUDIO.md#task-forces">Manager replies</a> shows the expected format.</li>
-<li>Create a force, select the manager and add a development pool. Set <strong>Slots</strong>, <strong>Always staffed</strong> and <strong>At once</strong>
+<li>Create a force, select the manager on <strong>Name &amp; limits</strong>, then open <strong>Organisation</strong> and add a development pool. Set <strong>Slots</strong>, <strong>Always staffed</strong> and <strong>At once</strong>
 to 3 for three engineers who can work in parallel. Choose the development template as the default and override
 slot 3 with investigation. Add a separate QA pool. For temporary staffing, lower <strong>Always staffed</strong>. Additional
 slots are available on demand, up to the pool's limit. Automatic assignments use the lowest free slot and
@@ -142,7 +160,7 @@ keeps the saved settings and revision ids from launch. You can revise the design
 Switching to manager planning keeps your manual task graph in the form for later. <strong>Discard this launch</strong>
 clears the form. Save the design and finish or copy any draft work before closing the browser.</li>
 </ol>
-<p id="topic-170"><strong>Use one pool for several repositories.</strong> For example, give a pool two slots with the same <em>Kernel engineer</em>
+<p id="topic-193"><strong>Use one pool for several repositories.</strong> For example, give a pool two slots with the same <em>Kernel engineer</em>
 template. In the pool settings add two repository targets: <code>pytorch</code> pointing to <code>/project/pytorch</code> and
 <code>torch-xpu-ops</code> pointing to <code>/project/torch-xpu-ops</code>. Choose a branch, tag or commit for each, or leave the revision
 empty to use the checkout's <code>HEAD</code>. Save the team. Both checkouts must already exist on the server.</p>
@@ -156,11 +174,11 @@ Validation checks those IDs against the team being evaluated.</p>
 Git worktree at that commit, overriding the template's working folder. Retries and revisions keep the worktree
 even if another slot in that pool takes over. To change repositories, add a new task. Keep machine-based testing
 in a separate pool: these worktrees are local. Pools without targets keep their template workspace settings.</p>
-<p id="topic-182"><strong>Give each role its own resources.</strong> In <strong>Task Forces → Designer → Worker templates</strong>, select a template.
+<p id="topic-205"><strong>Give each role its own resources.</strong> In <strong>Task Forces → Designer → Worker templates</strong>, select a template.
 Set the default resources for its frozen role revision. All templates in this project using that revision
 inherit those defaults, even if they run different workflows. When the last template using a role changes,
 its saved defaults remain editable below the worker template list. Add or exclude resources on a template, then
-open <strong>Task forces</strong>, select a worker pool and adjust individual slots. Save the design before launching.</p>
+open <strong>Task forces → Organisation</strong>, select a worker pool and adjust individual slots. Save the design before launching.</p>
 <p>For example, give the Software engineer role a setup wiki and a hardware specification. Add a review checklist
 to the reviewed engineer template. Give just the second engineer a test machine. On the mission's <strong>Board → Team</strong>,
 expand <strong>Resources at launch</strong> under each worker to check the assignments, including slot overrides.</p>
@@ -184,7 +202,7 @@ can use worker resource names to plan assignments. Only the assigned worker gets
 may include information in reports that reach the manager and dependent tasks. Keep credentials and private
 keys out of descriptions, references and attached files. An assignment does not restrict other access the
 workflow or host CLI already has.</p>
-<p id="topic-208"><strong>Working folders.</strong> Scratch gives each attempt a separate folder. Shared lets workers exchange files in the
+<p id="topic-231"><strong>Working folders.</strong> Scratch gives each attempt a separate folder. Shared lets workers exchange files in the
 same mission; coordinate concurrent writes. For local code changes, configure pool targets or choose Git worktree
 on the template and enter the absolute path of the checkout. Each task gets its own branch,
 <code>waw-force/&lt;mission&gt;/&lt;task&gt;</code>, starting from the target's launch commit or, for a template checkout, its HEAD at
@@ -196,7 +214,7 @@ assigned to a remote Machine uses its own per-run folder there and requires scra
 <p>Workers receive the acceptance criteria and results of their direct dependencies so they can check reported
 values against expectations. Managers also see those criteria during updates and summaries. Long briefs can
 shorten the criteria, so put important thresholds first.</p>
-<p id="topic-214"><strong>Follow the mission.</strong> The <strong>Board</strong> shows the task dependencies, workers, attempts and results. Open the
+<p id="topic-237"><strong>Follow the mission.</strong> The <strong>Board</strong> shows the task dependencies, workers, attempts and results. Open the
 associated Studio run to inspect steps and answer workflow waits. Each accepted result releases tasks that need
 it. Enable review before launch to inspect submissions, accept them or request changes. The board keeps each
 revision request with the attempt it concerns. If another attempt arrives while you write feedback, review the
@@ -207,7 +225,7 @@ already running workflows can finish. Cancelling a mission stops further schedul
 active runs. It cannot undo changes already made by a provider. Closing the browser leaves the mission running.
 When the server restarts, the board reconnects to existing Studio runs. Check the last attempt before retrying
 any externally visible operation.</p>
-<p id="topic-217"><strong>Reuse what you learned.</strong> Under <strong>Insights</strong>, review the project's mission history. Save guidance you want
+<p id="topic-240"><strong>Reuse what you learned.</strong> Under <strong>Insights</strong>, review the project's mission history. Save guidance you want
 agents to use again and enable it for future launches. Enabled notes become part of the context sent to agents;
 leave out private information. Up to 12 enabled lessons totaling 6,000 characters can be included. Changing
 guidance leaves earlier launches intact.</p>

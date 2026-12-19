@@ -39,6 +39,10 @@ fieldset.tf-field, .tf-limits, .tf-deps, .tf-dup fieldset { border: 1px solid va
 .tf-dup-cols fieldset { flex: 1 1 200px; max-height: 220px; overflow: auto; }
 
 .tf-org-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; border-top: 1px solid var(--border); padding-top: 10px; }
+.tf-force-head { align-items: center; }
+.tf-force-tabs { border-bottom: 1px solid var(--border); padding-bottom: 6px; }
+.tf-force-tabs .btn { display: inline-flex; align-items: center; gap: 6px; }
+[role=tabpanel] > .tf-org-head:first-child, [role=tabpanel] > .tf-flow { border-top: none; padding-top: 0; }
 .tf-org { overflow-x: auto; padding-bottom: 4px; }
 .tf-org ul { list-style: none; margin: 0; padding-left: 22px; position: relative; }
 .tf-org > ul { padding-left: 0; }

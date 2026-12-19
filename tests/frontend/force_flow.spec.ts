@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { blankProject, login } from "./agentstudio_helpers";
 
 async function project(page: Page) {
@@ -12,8 +12,123 @@ async function project(page: Page) {
   await view.getByTestId("tf-starter-add").click();
   await expect(view.getByTestId("tf-tab-forces")).toContainText("(1)", { timeout: 15000 });
   await view.getByTestId("tf-tab-forces").click();
+  await view.getByTestId("tf-ftab-flow").click();
+  await expect(view.getByTestId("tf-fpanel-flow")).toBeVisible();
   return { view, call, errs, base };
 }
+
+/** Drag the outcome port `port` of the stage `from` onto the stage `to` in the editor's graph (pointer events). */
+async function wire(page: Page, graph: Locator, from: string, port: string, to: string) {
+  await graph.locator(`[data-testid=dat-op][data-node="${to}"]`).scrollIntoViewIfNeeded();
+  await graph.locator(`[data-testid=ncv-port][data-node="${from}"][data-port="${port}"]`).scrollIntoViewIfNeeded();
+  const a = await graph.locator(`[data-testid=ncv-port][data-node="${from}"][data-port="${port}"]`).boundingBox();
+  const b = await graph.locator(`[data-testid=dat-op][data-node="${to}"]`).boundingBox();
+  if (!a || !b) throw new Error(`no port ${from}.${port} or stage ${to} drawn`);
+  await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(b.x + 20, b.y + 12, { steps: 5 });
+  await page.mouse.up();
+}
+
+/** A point of the editor's graph (relative to its box) with no stage, port or arrow under it. */
+async function background(graph: Locator) {
+  const box = graph.locator(".agentsys-graph-box");
+  await box.scrollIntoViewIfNeeded();
+  const p = await box.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    for (let y = r.bottom - 12; y > r.top; y -= 10)
+      for (let x = r.right - 12; x > r.left; x -= 10) {
+        const hit = document.elementFromPoint(x, y);
+        if (hit && el.contains(hit) && !hit.closest('[data-testid="dat-op"], [data-testid="ncv-port"], [data-testid="dat-route"]')) return { x: x - r.left, y: y - r.top };
+      }
+    return null;
+  });
+  if (!p) throw new Error("the graph has no free background");
+  return { box, p };
+}
+
+test("Team workflow tab: stages are added from the pool palette and wired by dragging their ports", async ({ page }) => {
+  const { view, call, errs, base } = await project(page);
+  await expect(view.getByTestId("tf-flow-off")).toBeVisible();
+  await view.getByTestId("tf-force-mode-workflow").check();
+  const graph = view.getByTestId("tf-flow-graph");
+  const stages = view.getByTestId("tf-flow-stage");
+  await expect(graph).toHaveAttribute("data-editing", "true");
+  await expect(stages).toHaveCount(2);
+  const [first, second] = [await stages.nth(0).getAttribute("data-id"), await stages.nth(1).getAttribute("data-id")] as string[];
+  // a pool dropped on a stage adds a stage that waits for it
+  await view.getByTestId("tf-flow-close").click();
+  const qa = view.locator('[data-testid=tf-flow-pool-stencil][data-pool="qa"]');
+  await qa.dragTo(view.locator(`[data-testid=dat-op][data-node="${first}"]`));
+  await expect(stages).toHaveCount(3);
+  const third = await stages.nth(2).getAttribute("data-id") as string;
+  await expect(view.getByTestId("tf-flow-stage-form")).toHaveAttribute("data-id", third);
+  await expect(graph.locator(`[data-testid=dat-route][data-from="${first}"][data-to="${third}"]`)).toBeVisible();
+  // dragging `then` connects, dragging it onto the same stage again disconnects
+  const edge = graph.locator(`[data-testid=dat-route][data-from="${second}"][data-to="${third}"]`);
+  await wire(page, graph, second, "then", third);
+  await expect(edge).toBeVisible();
+  await wire(page, graph, second, "then", third);
+  await expect(edge).toHaveCount(0);
+  await wire(page, graph, second, "then", third);
+  await expect(edge).toBeVisible();
+  // an arrow dragged onto a stage that already waits merges into it; one that would loop is refused
+  const direct = graph.locator(`[data-testid=dat-route][data-from="${first}"][data-to="${third}"]`);
+  await wire(page, graph, first, `→ ${third}`, second);
+  await expect(direct).toHaveCount(0);
+  await expect(view.getByTestId("tf-msg")).toHaveText(`${third} no longer waits for ${first}; ${second} already did.`);
+  await wire(page, graph, second, `→ ${third}`, first);
+  await expect(view.getByTestId("tf-msg")).toHaveText(`${first} cannot wait for ${second}: ${second} already waits for ${first}.`);
+  await expect(edge).toBeVisible();
+  // REWORK onto an earlier stage of a straight chain sets the return path; onto a later one is refused
+  await wire(page, graph, third, "REWORK", second);
+  await expect(graph.locator(`[data-testid=dat-route][data-from="${third}"][data-kind=repeat]`)).toHaveCount(1);
+  await wire(page, graph, second, "REWORK", third);
+  await expect(view.getByTestId("tf-msg")).toContainText("only to a stage it waits for");
+  // the other tabs show where a problem is: a stage without a title is the Team workflow's
+  await expect(view.getByTestId("tf-ftab-flow")).toHaveAttribute("data-bad", "true");
+  await expect(view.getByTestId("tf-ftab-general")).toHaveAttribute("data-bad", "false");
+  await stages.nth(2).click();
+  await view.getByTestId("tf-flow-title").fill("Check the change");
+  await view.getByTestId("tf-flow-criteria").fill("The change passes");
+  await expect(view.getByTestId("tf-ftab-flow")).toHaveAttribute("data-bad", "false");
+  await view.getByTestId("tf-save").click();
+  await expect(view.getByTestId("tf-dirty")).toHaveCount(0);
+  const force = (await call("GET", base)).body.forces[0];
+  expect(force.orchestration).toBe("workflow");
+  expect(force.stages.find((s: { id: string }) => s.id === third)).toMatchObject({ pool: "qa", rework: second, dependsOn: [second] });
+  expect(errs).toEqual([]);
+});
+
+test("Team workflow tab: a pool dropped on the background starts at once, an arrow moves to another stage, a pool dropped on a listed stage waits for it", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 1100 }); // the pools and the stage list on screen together: a test's drag cannot scroll the page
+  const { view, errs } = await project(page);
+  await view.getByTestId("tf-force-mode-workflow").check();
+  const graph = view.getByTestId("tf-flow-graph");
+  const stages = view.getByTestId("tf-flow-stage");
+  await expect(stages).toHaveCount(2);
+  const [first, second] = [await stages.nth(0).getAttribute("data-id"), await stages.nth(1).getAttribute("data-id")] as string[];
+  await view.getByTestId("tf-flow-close").click();
+  const { box, p } = await background(graph);
+  await view.locator('[data-testid=tf-flow-pool-stencil][data-pool="engineers"]').dragTo(box, { targetPosition: p });
+  await expect(stages).toHaveCount(3);
+  const third = await stages.nth(2).getAttribute("data-id") as string;
+  await expect(view.getByTestId("tf-msg")).toContainText("starting at once");
+  await expect(stages.nth(2)).toContainText("starts at once");
+  await expect(graph.locator(`[data-testid=dat-route][data-to="${third}"]`)).toHaveCount(0);
+  // the first stage's arrow to the second now points to the new stage
+  await wire(page, graph, first, `→ ${second}`, third);
+  await expect(view.getByTestId("tf-msg")).toHaveText(`${third} now waits for ${first} instead of ${second}.`);
+  await expect(graph.locator(`[data-testid=dat-route][data-from="${first}"][data-to="${third}"]`)).toBeVisible();
+  await expect(graph.locator(`[data-testid=dat-route][data-to="${second}"]`)).toHaveCount(0);
+  await expect(stages.nth(1)).toContainText("starts at once");
+  await view.locator('[data-testid=tf-flow-pool-stencil][data-pool="qa"]').dragTo(stages.nth(2));
+  await expect(stages).toHaveCount(4);
+  const fourth = await stages.nth(3).getAttribute("data-id") as string;
+  await expect(stages.nth(3)).toContainText(`after ${third}`);
+  await expect(graph.locator(`[data-testid=dat-route][data-from="${third}"][data-to="${fourth}"]`)).toBeVisible();
+  expect(errs).toEqual([]);
+});
 
 test("Hybrid plan: two employees hand off to a required approval and the employee runs remain inspectable", async ({ page }) => {
   const { view, call, errs, base } = await project(page);

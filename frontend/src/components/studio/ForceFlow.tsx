@@ -3,7 +3,7 @@
    gates (evidence, approval, automatic retries) and its rework route back to an earlier stage. The stages are drawn
    with the Designer's own graph (GraphPreview) and edited in a properties form; a connection is made by choosing
    "Connect from" on a stage and then the stage that depends on it. Backend: studio/force_flow.py. */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type DragEvent } from "react";
 import { GraphPreview, type WDef } from "../NativeCanvas";
 import type { Handler, NLayout, NNode, NRegistry, Route } from "../DataEditor";
 import type { Msg } from "./common";
@@ -222,9 +222,12 @@ export function gatesOf(s: Stage): string[] {
 }
 
 const dict = <T,>(): Record<string, T> => Object.create(null) as Record<string, T>;
+/** The outcome ports an edited graph gives every stage: drag `then` onto the stage that waits for this one, `REWORK`
+    onto the earlier stage a failed check returns the work to. */
+export const THEN = "then", REWORK = "REWORK";
 /** The stages as a definition the Designer's graph draws: a card per stage, an arrow per dependency, a ↺ arrow per
-    rework route. Nothing of it is saved or run. */
-export function flowDefinition(f: Force): { def: WDef; reg: NRegistry } {
+    rework route. Nothing of it is saved or run. `editing` adds the ports a wire starts from. */
+export function flowDefinition(f: Force, editing = false): { def: WDef; reg: NRegistry } {
   const stages = f.stages ?? [];
   const ids = new Set(stages.map((s) => s.id));
   const handlers: Handler[] = [];
@@ -235,9 +238,10 @@ export function flowDefinition(f: Force): { def: WDef; reg: NRegistry } {
     const pool = f.pools.find((p) => p.id === s.pool);
     const next = dict<Route>();
     for (const d of stages.filter((x) => x.dependsOn.includes(s.id) && x.id !== s.id)) next[`→ ${d.id}`] = d.id;
-    if (s.rework && ids.has(s.rework) && s.rework !== s.id) next.REWORK = { repeat: s.rework };
+    if (s.rework && ids.has(s.rework) && s.rework !== s.id) next[REWORK] = { repeat: s.rework };
     const who = [pool?.name ?? (s.pool ? `${s.pool} (gone)` : "no pool"), s.worker, s.target ? `@${s.target}` : ""].filter(Boolean).join(" ");
-    handlers.push({ name: `stage:${s.id}`, kind: "agent", title: who });
+    const outcomes = editing ? [THEN, ...(s.dependsOn.length ? [REWORK] : [])] : undefined;
+    handlers.push({ name: `stage:${s.id}`, kind: "agent", title: who, ...(outcomes ? { outcomes } : {}) });
     const gates = gatesOf(s).filter((g) => !g.startsWith("rework"));
     if (gates.length) handlers.push({ name: `gates:${s.id}`, kind: "agent", title: gates.join(" · ") });
     nodes[s.id] = { kind: "agent", handler: `stage:${s.id}`, ...(gates.length ? { role: `gates:${s.id}` } : {}), next };
@@ -248,16 +252,21 @@ export function flowDefinition(f: Force): { def: WDef; reg: NRegistry } {
   };
 }
 
-/** The team workflow drawn read-only (a launch preview, a mission's stages). */
-export function FlowGraph({ force, sel = null, onSel, test = "tf-flow-graph" }: { force: Force; sel?: string | null; onSel?: (id: string | null) => void; test?: string }) {
-  const { def, reg } = useMemo(() => flowDefinition(force), [force]);
+/** The team workflow drawn read-only (a launch preview, a mission's stages), or with `onWire` the editor's graph: a
+    stage's outcome port dragged onto another stage is reported. */
+export function FlowGraph({ force, sel = null, onSel, onWire, test = "tf-flow-graph" }: { force: Force; sel?: string | null; onSel?: (id: string | null) => void;
+  onWire?: (from: { node: string; outcome: string }, to: string | null) => void; test?: string }) {
+  const editing = !!onWire;
+  const { def, reg } = useMemo(() => flowDefinition(force, editing), [force, editing]);
   const layout = useMemo((): NLayout => ({ nodes: dict(), data: dict() }), []);
   return (
-    <div className="tf-flow-graph" data-testid={test} aria-label={`Team workflow of ${force.name}: ${(force.stages ?? []).length} stages; arrows go from a stage to the stages that wait for it`}>
-      <GraphPreview def={def} reg={reg} layout={layout} sel={sel} onSel={(k) => onSel?.(k)} />
+    <div className="tf-flow-graph" data-testid={test} data-editing={editing ? "true" : "false"} aria-label={`Team workflow of ${force.name}: ${(force.stages ?? []).length} stages; arrows go from a stage to the stages that wait for it`}>
+      <GraphPreview def={def} reg={reg} layout={layout} sel={sel} onSel={(k) => onSel?.(k)} onWire={onWire} />
     </div>
   );
 }
+
+const POOL_DRAG = "tf-pool:";
 
 const newStageId = (stages: Stage[]) => {
   const used = new Set(stages.map((s) => s.id));
@@ -299,13 +308,55 @@ export function FlowEditor({ force, issues, disabled, setStages, setMsg, save, c
   const bad = (i: number) => issues.some((x) => x.path.startsWith(`${p}.${i}.`));
   const upd = (i: number, patch: Partial<Stage>) => setStages((l) => l.map((s, n) => (n === i ? { ...s, ...patch } : s)));
 
-  const add = () => {
+  /** A new stage done by `poolId` (default: the selected stage's pool) that waits for `after` (default: the selected
+      stage; null: it starts at once). */
+  const add = (poolId?: string, after: string | null | undefined = stage?.id) => {
+    if (stages.length >= most) { setMsg({ text: `At most ${most} stages.`, error: true }); return; }
     const id = newStageId(stages);
-    const after = stage?.id;
-    const pool = force.pools.find((x) => x.id === stage?.pool) ?? force.pools[0];
+    const pool = force.pools.find((x) => x.id === (poolId ?? stage?.pool)) ?? force.pools[0];
     const target = autoTarget(pool);
-    setStages((l) => [...l, { id, title: "", pool: pool?.id ?? "", dependsOn: after ? [after] : [], criteria: "", ...(target ? { target } : {}) }]);
+    const deps = after && stages.some((x) => x.id === after) ? [after] : [];
+    setStages((l) => [...l, { id, title: "", pool: pool?.id ?? "", dependsOn: deps, criteria: "", ...(target ? { target } : {}) }]);
     setSel(id);
+    setMsg({ text: `Added the stage ${id} for ${pool?.name ?? "no pool"}${deps.length ? `, after ${deps[0]}` : ", starting at once"}.` });
+  };
+  /** A failed check of `gate` returns the work to `to` (or no longer does, when it already did). */
+  const setRework = (gate: string, to: string) => {
+    const g = stages.find((x) => x.id === gate);
+    if (!g) return;
+    if (g.rework === to) {
+      setStages((l) => l.map((x) => { if (x.id !== gate) return x; const { rework: _r, ...rest } = x; return rest; }));
+      setMsg({ text: `${gate} no longer returns work to ${to}.` });
+      return;
+    }
+    if (!ancestors(stages, gate).has(to)) { setMsg({ text: `${gate} can return work only to a stage it waits for, directly or not.`, error: true }); return; }
+    setStages((l) => l.map((x) => (x.id === gate ? { ...x, rework: to } : x)));
+    setMsg({ text: `On a REWORK line ${gate} now returns the work to ${to}.` });
+  };
+  /** `was` waits for `src` no more and `to` does instead (an existing arrow dragged onto another stage). */
+  const reroute = (src: string, was: string, to: string) => {
+    const t = stages.find((x) => x.id === to);
+    if (!t) return;
+    if (!t.dependsOn.includes(src) && ancestors(stages, src).has(to)) { setMsg({ text: `${to} cannot wait for ${src}: ${src} already waits for ${to}.`, error: true }); return; }
+    setStages((l) => l.map((x) => (x.id === was ? { ...x, dependsOn: x.dependsOn.filter((d) => d !== src) }
+      : x.id === to && !x.dependsOn.includes(src) ? { ...x, dependsOn: [...x.dependsOn, src] } : x)));
+    setMsg({ text: t.dependsOn.includes(src) ? `${was} no longer waits for ${src}; ${to} already did.` : `${to} now waits for ${src} instead of ${was}.` });
+  };
+  const wire = (w: { node: string; outcome: string }, to: string | null) => {
+    if (disabled || !to || to === w.node || !stages.some((x) => x.id === to)) return;
+    const was = w.outcome.startsWith("→ ") ? w.outcome.slice(2) : null;
+    if (w.outcome === REWORK) setRework(w.node, to);
+    else if (was && stages.some((x) => x.id === was && x.dependsOn.includes(w.node))) { if (was !== to) reroute(w.node, was, to); }
+    else connect(w.node, to);
+  };
+  const drop = (e: DragEvent) => {
+    const data = e.dataTransfer.getData("text/plain");
+    if (disabled || !data.startsWith(POOL_DRAG)) return;
+    e.preventDefault();
+    // onto a stage's card in the graph or its row in the list: the new stage waits for it
+    const hit = (e.target as Element).closest?.('[data-testid="dat-op"], [data-testid="tf-flow-stage"]');
+    const on = hit?.getAttribute("data-node") ?? hit?.getAttribute("data-id") ?? null;
+    add(data.slice(POOL_DRAG.length), on);
   };
   const duplicate = (s: Stage) => {
     const used = new Set(stages.map((x) => x.id));
@@ -363,7 +414,7 @@ export function FlowEditor({ force, issues, disabled, setStages, setMsg, save, c
         <strong>Team workflow</strong>
         <span className={`small ${stages.length > most ? "error-text" : "muted"}`} data-testid="tf-flow-count">{stages.length}/{most} stages</span>
         <span className="spacer" />
-        <button type="button" className="btn small" onClick={add} disabled={disabled || stages.length >= most} data-testid="tf-flow-add">+ Stage{stage ? " after the selected" : ""}</button>
+        <button type="button" className="btn small" onClick={() => add()} disabled={disabled || stages.length >= most} data-testid="tf-flow-add">+ Stage{stage ? " after the selected" : ""}</button>
         {!from && <button type="button" className="btn small" onClick={() => stage && setFrom(stage.id)} disabled={disabled || !stage || stages.length < 2} data-testid="tf-flow-connect"
           title="Then choose the stage that waits for the selected one (choose a connected one to remove the connection)">Connect from {stage ? stage.id : "the selected stage"}…</button>}
         <button type="button" className="btn small primary" onClick={save} disabled={disabled || !canSave} data-testid="tf-flow-save">Save</button>
@@ -376,8 +427,19 @@ export function FlowEditor({ force, issues, disabled, setStages, setMsg, save, c
       )}
       <Err list={issues} path={p} />
       <div className="tf-flow-body">
-        <div className="tf-flow-canvas">
-          <FlowGraph force={force} sel={sel} onSel={pick} />
+        <div className="tf-flow-palette" role="group" aria-label="Pools: Enter adds a stage for the pool, or drag the pool onto the graph" data-testid="tf-flow-palette">
+          <strong className="small">Add a stage for</strong>
+          {force.pools.map((x) => (
+            <button key={x.id} type="button" className="btn small ncv-stencil" draggable={!disabled && stages.length < most} disabled={disabled || stages.length >= most}
+              title={`A stage done by ${x.name}${stage ? `, after ${stage.id}` : ""}. Drag onto the graph to start at once, or onto a stage to wait for it.`}
+              onDragStart={(e) => { e.dataTransfer.setData("text/plain", `${POOL_DRAG}${x.id}`); e.dataTransfer.effectAllowed = "copy"; }}
+              onClick={() => add(x.id)} data-testid="tf-flow-pool-stencil" data-pool={x.id}>＋ {x.name}</button>
+          ))}
+          {!force.pools.length && <span className="small muted">Add pools in Organisation first.</span>}
+          <p className="small muted tf-flow-hint">Drag a stage's <strong>{THEN}</strong> ▸ onto the stage that waits for it (again to disconnect), an arrow's <strong>→</strong> ▸ onto another stage to move it, and <strong>{REWORK}</strong> ▸ onto the earlier stage a failed check returns the work to.</p>
+        </div>
+        <div className="tf-flow-canvas" onDragOver={(e) => { if (!disabled && e.dataTransfer.types.includes("text/plain")) e.preventDefault(); }} onDrop={drop} data-testid="tf-flow-drop">
+          <FlowGraph force={force} sel={sel} onSel={pick} onWire={disabled ? undefined : wire} />
           <ol className="tf-flow-list" aria-label="Stages">
             {stages.map((s, i) => (
               <li key={i}>
