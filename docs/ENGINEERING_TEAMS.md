@@ -28,8 +28,10 @@ The quickest way to get one is `engineering_force.provision(app, project_id)`. I
 "Engineering issues" (pools *Engineers* and *QA*, one slot each, `maxAttempts` 4) with its own templates, roles and
 workflows. Without `live_model` its workers are the project's deterministic local model, which is useful only as a
 rehearsal. With `live_model={"provider": ..., "model": ...}` the engineer and QA are real agent CLIs of this host
-(`provider.host-cli@1`). This is refused unless the host runs live models (`[workflows] live_models`) and that
-provider is enabled. The closing summary is always canned: the team's coordinator makes no decision. Replaying the
+(`provider.host-cli@1`). An optional `"variant"` is their reasoning level (none: the provider's default). Their
+shared live Model keeps it in its `model` setting as `model#level` (see Live Models in
+[AGENT_STUDIO.md](AGENT_STUDIO.md)), so another level makes another team. This is refused unless the host runs live
+models (`[workflows] live_models`) and that provider is enabled. The closing summary is always canned: the team's coordinator makes no decision. Replaying the
 same `request_id` returns the same team while it still qualifies. If it was deleted or no longer fits,
 provisioning creates a replacement with a new ID and leaves any edited team alone. Select the replacement
 for repositories that used the old ID. Studio remembers issued team IDs independently of provisioning

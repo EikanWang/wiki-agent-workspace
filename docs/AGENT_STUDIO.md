@@ -22,7 +22,7 @@ project in one step (`studio/quickagent.py`, `POST /stores/{store}/projects/{pro
 Agent (`Agent`, `Agent 2`, …) with one Text output `result` written by `done`, the project's shared **Local test
 model** (the deterministic `provider.expr@1`, made once and reused) and a Skill of its own (`<name> skill`, package
 `agent-<id>`) generated from its ports. The request may give `name`, `interface`, `instructions` and `liveModel`
-`{provider, model}` for that first revision instead (the Designer's [discussion](#designer-discussion) creates designed Agents so). The node is placed with handler `agent.<revision>` (inside the selected Loop
+`{provider, model[, variant]}` for that first revision instead (the Designer's [discussion](#designer-discussion) creates designed Agents so). The node is placed with handler `agent.<revision>` (inside the selected Loop
 when one is) and its inspector opens. **Apply** there (`POST /stores/{store}/agents/{definition}/apply`, with the
 `baseRevision` it edits: a newer one is a `stale_revision` conflict) freezes the next revision from the name,
 instructions, ports, outcomes, Model and Skill; an Agent that binds its generated Skill gets it regenerated from the
@@ -53,11 +53,20 @@ pins r1 after another workflow's Apply froze r2 shows r1's own ports, validates 
 older pin. The revision applied over keeps its pin, the draft gains no undo step, and the inspector reads it again
 (a rename).
 
-**Live Models.** Apply with `liveModel: {provider, model}` binds a Model of `provider.host-cli@1` (core pack,
-`impls/hostcli.py`; settings `provider`, `model`, `timeoutSeconds`, `maxOutputChars`, validated against the
+**Live Models.** Apply with `liveModel: {provider, model[, variant]}` binds a Model of `provider.host-cli@1` (core
+pack, `impls/hostcli.py`; settings `provider`, `model`, `timeoutSeconds`, `maxOutputChars`, validated against the
 `agent-cli` adapter contract). It calls one of the host's agent CLIs through `workflows/native/hostmodel.py`. Each
 call is a new CLI session started in an empty scratch folder. It gets the full request (role title, instructions,
 Skill text, typed inputs, outcome and output schema).
+- **Reasoning level:** the `model` setting may end in `#level` (`anthropic/claude-sonnet-4#high`; `#high` alone is
+  the provider's default model at that level). The level is letters, digits, `-` and `_`, at most 40 characters and
+  not starting with `-` (`hostcli.split_model`; another is an `invalid_setting` at Apply and in Model validation).
+  Each call passes it to the CLI as the session's reasoning level (OpenCode `--model …#level` or `--variant`, Codex
+  `model_reasoning_effort`). As everywhere else a level is chosen, it is not checked against the levels the provider
+  lists: a provider that lacks it answers at its own default level or fails the call. `liveModel` may also give
+  `variant`, which replaces a level written in `model` (`{provider: "codex", model: "gpt-5", variant: "high"}` stores
+  `gpt-5#high`). The made Model's name carries the level (`Live codex gpt-5 high`), and
+  `GET …/agents/{definition}` reports it inside `liveModel.model`.
 - **Workflow tools:** the workflow offers none. No Tool, Source or Toolbox of the Agent reaches the CLI.
 - **The CLI's own behaviour:** what the CLI does in its session is up to the provider and its configuration on this
   host, not Studio. That covers its built-in tools, files outside the folder and the network. The host asks Codex
@@ -106,7 +115,7 @@ Reuse that id with the same body after an interrupted request. A mission replay 
 | Endpoint | Operation |
 |---|---|
 | `GET` / `POST` at the base | Read the catalog or replace `templates`, `forces` and `roleResources` using the `generation` just read. A stale edit or launch is refused. |
-| `POST /starter` | Add an example to the current `generation`; optional `liveModel` selects a configured provider and model. |
+| `POST /starter` | Add an example to the current `generation`; optional `liveModel` selects a configured provider and model, and optionally its reasoning level (`variant`, see Live Models above). |
 | `GET /ideas` | Agent CLI availability, provider choices and project conversation summaries. |
 | `POST /ideas` | Start a conversation with `{forceId, generation, provider, model, variant}`. |
 | `GET /ideas/{id}` | Read the conversation, its `version`, messages, mission drafts and links to launched missions. |

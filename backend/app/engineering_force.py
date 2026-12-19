@@ -1218,9 +1218,10 @@ def _provision(db, project: str, live: dict[str, Any] | None, name: str, request
 
 async def provision(app: Any, project_id: str, live_model: dict[str, Any] | None = None,
                     name: str = "Engineering issues", request_id: str | None = None) -> dict[str, Any]:
-    """Add a ready-made engineering team to a Studio project. `live_model` {provider, model[, timeoutSeconds]}
-    makes its engineer and QA real agent CLIs (refused unless this host runs that provider live); without it they
-    are the project's deterministic local model (a rehearsal). Replaying `request_id` returns the same team."""
+    """Add a ready-made engineering team to a Studio project. `live_model` {provider, model[, variant,
+    timeoutSeconds]} (`variant`: the model's reasoning level) makes its engineer and QA real agent CLIs (refused
+    unless this host runs that provider live); without it they are the project's deterministic local model (a
+    rehearsal). Replaying `request_id` returns the same team."""
     ctx = _ctx(app)
     live = None
     if live_model is not None:

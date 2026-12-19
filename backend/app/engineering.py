@@ -50,12 +50,14 @@ async def projects(request: Request, auth: tuple[AppContext, str] = Depends(requ
 @router.post("/teams")
 async def provision(request: Request, body: Any = Body(None), auth: tuple[AppContext, str] = Depends(require_owner_mutating)):
     b = _body(body)
-    for key in ("project_id", "name", "provider", "model"):
+    for key in ("project_id", "name", "provider", "model", "variant"):
         if not isinstance(b.get(key, ""), str):
             raise ApiError(400, "VALIDATION_ERROR", f"{key}: a string", location=key)
     if not b.get("project_id", "").strip():
         raise ApiError(400, "VALIDATION_ERROR", "choose a project", location="project_id")
     live = {"provider": b["provider"], "model": b.get("model", "")} if b.get("provider") else None
+    if live and b.get("variant", "").strip():  # the model's reasoning level (none: its default)
+        live["variant"] = b["variant"].strip()
     team = await q.adapter("force").provision(request.app, b["project_id"], live, b.get("name", "").strip() or "Engineering issues")
     q.notify(auth[0])
     return team

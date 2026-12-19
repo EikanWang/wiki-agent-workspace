@@ -4,7 +4,7 @@
    checks every one. Actions that start agents, write to GitHub or widen automation ask first. */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type React from "react";
-import { ApiError, type ModelList } from "../api";
+import { ApiError, type ModelList, variantsFor } from "../api";
 import { EngineeringTriage, type WithItems } from "../EngineeringTriage";
 import { confirmAction } from "./Confirm";
 import { providerModels } from "./ModelChoice";
@@ -1188,6 +1188,7 @@ function CreateTeam({ ctx, repo, close }: { ctx: Ctx; repo: Repo; close: () => v
   const [provider, setProvider] = useState("");
   const [model, setModel] = useState("");
   const [typed, setTyped] = useState(false);
+  const [variant, setVariant] = useState("");
   const [list, setList] = useState<ModelList>();
   const [listError, setListError] = useState("");
   useEffect(() => {
@@ -1220,15 +1221,21 @@ function CreateTeam({ ctx, repo, close }: { ctx: Ctx; repo: Repo; close: () => v
   const canLive = options.live_enabled && !!options.providers.length;
   const busy = ctx.busy(`repo:${repo.id}`);
   const loadingModels = !list && !listError;
-  const pickProvider = (p: string) => { setProvider(p); setModel(""); setTyped(false); setList(undefined); setListError(""); };
-  const pickModel = (v: string) => { setTyped(v === OTHER_MODEL); setModel(v === OTHER_MODEL ? "" : v); };
+  const levels = list ? variantsFor(list, model.trim()) : [];
+  const pickProvider = (p: string) => { setProvider(p); setModel(""); setTyped(false); setVariant(""); setList(undefined); setListError(""); };
+  // a reasoning level the new model does not offer goes back to the default
+  const changeModel = (id: string) => {
+    setModel(id);
+    if (list && !variantsFor(list, id.trim()).includes(variant)) setVariant("");
+  };
+  const pickModel = (v: string) => { setTyped(v === OTHER_MODEL); changeModel(v === OTHER_MODEL ? "" : v); };
   const modelNote = listError ? `Couldn’t load the models of ${provider} (${listError}). Use Provider default or enter an ID under Other…` : list?.note;
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (live && !(await confirmAction({ title: `Use a live team on ${repo.slug}?`, confirmLabel: "Create and use team", danger: false,
       message: `Queued and future assignments may send issue text and code to ${provider}. Agents can change code with your account's permissions.` }))) return;
     await ctx.run(`repo:${repo.id}`, async () => {
-      const team = await createTeam({ project_id: project, name: name.trim() || undefined, ...(live ? { provider, model: model.trim() || undefined } : {}) });
+      const team = await createTeam({ project_id: project, name: name.trim() || undefined, ...(live ? { provider, model: model.trim() || undefined, variant: variant || undefined } : {}) });
       close();
       try { await saveRepo(repo.id, { project_id: team.project_id, team_id: team.team_id }); }
       catch (e) { throw new Error(`Created ${teamLabel(team)} in Studio. Select it with Use this team. ${errText(e)}`); }
@@ -1253,7 +1260,11 @@ function CreateTeam({ ctx, repo, close }: { ctx: Ctx; repo: Repo; close: () => v
           {list?.models.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
           <option value={OTHER_MODEL}>Other…</option>
         </select></label>
-        {typed && <label className="eng-field">Model ID<input value={model} onChange={(e) => setModel(e.target.value)} placeholder="Provider default" /></label>}
+        {typed && <label className="eng-field">Model ID<input value={model} onChange={(e) => changeModel(e.target.value)} placeholder="Provider default" /></label>}
+        {levels.length > 0 && <label className="eng-field">Reasoning level<select value={variant} onChange={(e) => setVariant(e.target.value)}>
+          <option value="">{`Default${list?.default_variant ? ` (${list.default_variant})` : ""}`}</option>
+          {levels.map((v) => <option key={v} value={v}>{v}</option>)}
+        </select></label>}
       </>}
     </div>
     {live && modelNote && <p className="small" role="status">{modelNote}</p>}

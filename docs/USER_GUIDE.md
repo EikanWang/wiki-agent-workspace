@@ -929,7 +929,11 @@ replies and changes no code, so its runs cannot reach a verified commit or a pul
 how work is queued and dispatched. A **Live** team needs a **Provider**; it calls that provider and may
 incur charges. Its **Model** menu lists the provider's models. Keep **Provider default**, pick one, or
 choose **Other…** and type a **Model ID**. If the list can't be loaded, the default and **Other…** are
-still offered. Each team is listed with its project and either its provider or **Rehearsal (simulated)**.
+still offered. When the provider lists reasoning levels, the **Reasoning level** menu offers those of the
+chosen model (or of the provider default): keep **Default**, which names the provider's default level when
+it reports one, or pick a level for both the engineer and QA. Choosing another provider, or a model without
+the picked level, sets it back to **Default**. Each team is listed with its project and either its provider
+or **Rehearsal (simulated)**.
 Changing a repository's team, checkout, base branch or setup affects queued and future missions; running
 missions keep what they started with.
 

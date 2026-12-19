@@ -2548,3 +2548,46 @@ test("Engineering live teams take a model from the provider's list, its default 
   await expect(page.getByTestId("eng-team-select-r1")).toHaveValue("p::team0");
   expect(f.calls.map((c) => c.body)).toEqual([{ project_id: "p", provider: "other", model: "custom/model-1" }, { project_id: "p", team_id: "team0" }]);
 });
+
+test("Engineering live teams take a reasoning level the chosen model offers", async ({ page }) => {
+  const f = await fake(page, { repos: [repo()], options: { projects: [{ project_id: "p", name: "Widgets" }], live_enabled: true, providers: ["local", "other"] } });
+  await modelList(page, "local", { default_model: "local/a", default_variant: "medium", variants: ["low", "medium", "high"],
+    models: [{ id: "local/a", label: "Local A", default: true }, { id: "local/b", label: "Local B", variants: ["fast", "deep"] }] });
+  await modelList(page, "other", { models: [{ id: "fast", label: "Fast" }] });
+  await login(page);
+  await open(page, "teams");
+  const panel = page.getByTestId("eng-team-r1");
+  await page.getByRole("button", { name: "Create a ready-made team" }).click();
+  await page.getByLabel("Team type").selectOption("live");
+  const provider = panel.getByRole("combobox", { name: "Provider" });
+  const model = panel.getByRole("combobox", { name: "Model" });
+  const level = panel.getByRole("combobox", { name: "Reasoning level" });
+  // the provider default's levels, its own level named
+  await expect(level.locator("option")).toHaveText(["Default (medium)", "low", "medium", "high"]);
+  await expect(level).toHaveValue("");
+  await level.selectOption("high");
+  await model.selectOption("Local A");
+  await expect(level).toHaveValue("high");
+  // a model with levels of its own offers those; a level it lacks goes back to the default
+  await model.selectOption("Local B");
+  await expect(level.locator("option")).toHaveText(["Default (medium)", "fast", "deep"]);
+  await expect(level).toHaveValue("");
+  await level.selectOption("deep");
+  await model.selectOption("Other…");
+  await panel.getByRole("textbox", { name: "Model ID" }).fill("custom/x");
+  await expect(level.locator("option")).toHaveText(["Default (medium)", "low", "medium", "high"]);
+  await expect(level).toHaveValue("");
+  await level.selectOption("low");
+  // a provider without levels offers none; another provider starts again from its default level
+  await provider.selectOption("other");
+  await expect(model.locator("option")).toHaveText(["Provider default", "Fast", "Other…"]);
+  await expect(level).toBeHidden();
+  await provider.selectOption("local");
+  await expect(level).toHaveValue("");
+  await model.selectOption("Local B");
+  await level.selectOption("deep");
+  await page.getByRole("button", { name: "Create and use team" }).click();
+  await page.getByTestId("confirm-ok").click();
+  await expect(page.getByTestId("eng-team-select-r1")).toHaveValue("p::team0");
+  expect(f.calls.map((c) => c.body)).toEqual([{ project_id: "p", provider: "local", model: "local/b", variant: "deep" }, { project_id: "p", team_id: "team0" }]);
+});

@@ -1,6 +1,7 @@
 """The live provider of Agent Studio (`provider.host-cli@1`): an Agent's call answered by one of this host's agent
 CLIs, the same way a live native run calls one (`workflows/native/hostmodel.HostAgentModel`: a new session of the
-Model's `provider` and `model`, started in an empty scratch folder; the reply is the last JSON object).
+Model's `provider` and `model`, started in an empty scratch folder; the reply is the last JSON object). The `model`
+setting may end in `#level`, the reasoning level of the session (`split_model`).
 
 What the workflow controls is only what it offers: no workflow tool, Source or Toolbox reaches the CLI. What the CLI
 itself may do in that session (its own built-in tools, files outside the folder, the network) is the provider's
@@ -30,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -38,8 +40,23 @@ from . import RefusedReply, provider
 
 REF = "provider.host-cli@1"
 IMPL = "provider.hostCli"
+LEVEL = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,39}")
+LEVEL_DOC = "letters, digits, - and _ (at most 40 characters), not starting with -"
 # the AppContext and event loop of the running app (`attach` at app start): Studio providers answer in a worker thread
 _BRIDGE: dict[str, Any] = {}
+
+
+def split_model(value: Any) -> tuple[str, str | None]:
+    """(model identifier, reasoning level) of a live Model's `model` setting: "p/m#high" is p/m at level high, "#high"
+    the provider's default model at that level, "p/m" and "" set no level. The level reaches the CLI as a session's
+    own does (OpenCode's variant, Codex's reasoning effort, Antigravity's effort)."""
+    base, sep, level = str(value or "").partition("#")
+    return base, level if sep else None
+
+
+def join_model(model: str, level: str | None) -> str:
+    """The `model` setting of `model` at the reasoning `level` (none: `model` itself)."""
+    return f"{model}#{level}" if level else model
 
 
 def attach(ctx: Any, loop: asyncio.AbstractEventLoop) -> None:
@@ -126,9 +143,12 @@ class HostCliProvider:
         if request is None or not request.get("messages"):
             raise Fail("provider_unavailable", "the live provider needs the runtime's request")
         ctx, loop = _BRIDGE["ctx"], _BRIDGE["loop"]
-        st = {"provider": settings["provider"], "model": str(settings.get("model") or ""),
+        base, level = split_model(settings.get("model"))
+        st = {"provider": settings["provider"], "model": base,
               "timeoutSeconds": int(settings.get("timeoutSeconds") or 300),
               "maxOutputChars": int(settings.get("maxOutputChars") or 20000)}
+        if level:
+            st["variant"] = level
         from .. import machine
 
         # a run on a machine: the CLI answers there, with the machine's own CLI, in the run's folder on it

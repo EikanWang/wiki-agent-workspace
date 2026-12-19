@@ -1,7 +1,8 @@
 /** Agent Studio Designer: Apply in a project Agent's inspector, past the happy path. Changed output ports are
  * reconciled on the node (a new typed record, a read one kept with a note naming its reader) in one undoable step;
  * unapplied edits survive selecting another node; a palette refresh that fails after the freeze says so and Retry
- * finishes the re-pin; a live Model is picked from this host's agent CLIs (provider, then model); content an existing
+ * finishes the re-pin; a live Model is picked from this host's agent CLIs (provider, then model, which may end in
+ * #level, its reasoning level); content an existing
  * revision has is that revision (an earlier one is pinned, the edited one changes nothing). Each test adds its own
  * store; no live call is made (the e2e server's agent CLIs are fakes, and nothing here runs). */
 import { expect, test, type Locator } from "@playwright/test";
@@ -196,6 +197,23 @@ test("Agent Studio Designer: the live Model picker says the workflow offers no t
   await edit.getByTestId("as-d-agent-live-provider").selectOption("codex");
   await expect(edit.getByTestId("as-d-agent-live-behaviour")).toContainText("read-only sandbox");
   await expect(edit).not.toContainText("fresh read-only");
+  expect(errs).toEqual([]);
+});
+
+test("Agent Studio Designer: a live model ending in #level names its reasoning level", async ({ page }) => {
+  const { errs } = await login(page);
+  const { view } = await blankProject(page, `alv-${Date.now().toString(36)}`);
+  const wf = await create(view, "workflow", "Level");
+  await wf.getByTestId("ncv-agents").getByTestId("ncv-new-agent").click();
+  const edit = wf.getByTestId("as-d-agent-edit");
+  await edit.getByTestId("as-d-agent-model").selectOption("__live");
+  await edit.getByTestId("as-d-agent-live-model").fill("#high");
+  await edit.getByTestId("as-d-agent-apply").click();
+  await expect(wf.getByTestId("as-d-agent-live-now")).toContainText("Live: opencode · its default model · reasoning level high.");
+  await edit.getByTestId("as-d-agent-model").selectOption("__live");
+  await edit.getByTestId("as-d-agent-live-model").fill("fake/alpha#low");
+  await edit.getByTestId("as-d-agent-apply").click();
+  await expect(wf.getByTestId("as-d-agent-live-now")).toContainText("Live: opencode · fake/alpha · reasoning level low.");
   expect(errs).toEqual([]);
 });
 

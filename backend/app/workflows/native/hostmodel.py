@@ -143,7 +143,10 @@ class HostAgentModel:
                                             f"profile: a live run calls only live profiles")
         st = dict(profile.get("settings") or {})
         provider, model = str(st.get("provider") or ""), str(st.get("model") or "") or None
+        variant = str(st.get("variant") or "") or None  # a Studio live Model's reasoning level; profiles set none
         requested = {"provider": provider, "model": model, "settings": st}
+        if variant:
+            requested["variant"] = variant
         t0 = time.monotonic()
         shelf: Path | None = None
         obs: dict[str, Any] = {"mode": "live", "adapter": profile.get("adapter"), "profile": profile.get("ref"),
@@ -159,7 +162,8 @@ class HostAgentModel:
             try:
                 with on_machine(remote is not None):
                     sess = await SessionService(self.ctx).session_for_model(
-                        None, ModelChoiceIn(provider=provider, model=model), f"Workflow · {request['role']['title']}")
+                        None, ModelChoiceIn(provider=provider, model=model, variant=variant),
+                        f"Workflow · {request['role']['title']}")
             except ApiError as exc:
                 raise TransientError(f"{provider}: {exc.message}") from exc
             with self.ctx.db.write() as s:

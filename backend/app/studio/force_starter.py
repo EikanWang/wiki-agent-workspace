@@ -22,8 +22,8 @@ brief). The manager binds a Skill of its own whose output expression reads the p
 manager brief (`TASK FORCE PHASE: <phase>`, `force_manager.prompt`; a brief without one fails the call): a canned
 plan (three parallel engineering tasks, one per engineer slot, then QA depending on all three), no-op updates and a
 summary that says it is a simulation and asserts nothing about the work. With `liveModel`
-{provider, model} every Agent is a `quickagent` Agent on that live Model (refused unless the host calls it), so the
-manager plans, the workers work and the manager summarizes for real.
+{provider, model[, variant]} every Agent is a `quickagent` Agent on that live Model (refused unless the host calls
+it), so the manager plans, the workers work and the manager summarizes for real.
 
 The templates and the force are added to the existing library (`force_catalog.save`, generation checked) under ids
 and names not in use yet; component names are free names too. One write transaction (the caller's) with its

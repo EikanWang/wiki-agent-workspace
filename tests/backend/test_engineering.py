@@ -259,6 +259,28 @@ async def test_repositories_and_settings(running_app, tmp_path, fake):
     assert [x["slug"] for x in (await h.api.get("/api/v1/engineering")).json()["repos"]] == ["acme/app"]
 
 
+async def test_create_team_passes_the_live_model_and_its_reasoning_level(running_app, tmp_path, fake, monkeypatch):
+    h = await start(running_app, tmp_path)
+    made = []
+
+    async def provision(app, project, live, name):
+        made.append((project, live, name))
+        return {"project_id": project, "team_id": f"t{len(made) + 1}", "name": name, "description": ""}
+
+    monkeypatch.setattr(sys.modules["backend.app.engineering_force"], "provision", provision, raising=False)
+    url = "/api/v1/engineering/teams"
+    for body in ({"project_id": "p1", "provider": "opencode", "model": "fake/alpha", "variant": " high "},
+                 {"project_id": "p1", "provider": "opencode", "variant": ""},  # the default level
+                 {"project_id": "p1", "name": "Practice", "variant": "high"}):  # a rehearsal: no model, no level
+        r = await h.api.post(url, json=body)
+        assert r.status_code == 200, r.text
+    assert made == [("p1", {"provider": "opencode", "model": "fake/alpha", "variant": "high"}, "Engineering issues"),
+                    ("p1", {"provider": "opencode", "model": ""}, "Engineering issues"),
+                    ("p1", None, "Practice")]
+    r = await h.api.post(url, json={"project_id": "p1", "provider": "opencode", "variant": 3})
+    assert r.status_code == 400 and r.json()["error"]["location"] == "variant" and len(made) == 3
+
+
 # ---------------------------------------------------------------------- backlog sync
 
 

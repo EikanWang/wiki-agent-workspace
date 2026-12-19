@@ -1,8 +1,8 @@
 """A project Agent on a live Model (`provider.host-cli@1`, `studio/impls/hostcli.py`): chosen in the inspector's
-Apply with a provider and model, refused unless the host allows live models and enables that provider (at Apply, at
-launch and at the call), and answering a Reader -> Checker -> Text End run through the host's agent CLI with the
-Agents' real instructions, typed inputs and outcomes, a refused reply asked again. The CLI is the fake opencode of
-tests/fakes (its replies queued, its prompts recorded): no live call, no credential."""
+Apply with a provider, a model and optionally a reasoning level, refused unless the host allows live models and
+enables that provider (at Apply, at launch and at the call), and answering a Reader -> Checker -> Text End run through
+the host's agent CLI with the Agents' real instructions, typed inputs and outcomes, a refused reply asked again. The
+CLI is the fake opencode of tests/fakes (its replies queued, its prompts recorded): no live call, no credential."""
 import asyncio
 import json
 import os
@@ -177,6 +177,58 @@ async def test_a_live_reader_and_checker_answer_the_question_through_the_host_cl
     assert "Check that the answer is supported" in checker and "The ops team maintains it (ops/README.md)." in checker
     assert "Your last answer was refused" in again
     assert (_state() / "opencode_last_model").read_text() == "fake/alpha"
+
+
+async def test_a_live_model_keeps_its_reasoning_level_and_the_cli_runs_at_it(api, settings):
+    settings.workflows = {"live_models": True}
+    h, p, r, c = await _project(api)
+    for key, spec, path in (("b1", {**LIVE, "variant": "-high"}, "liveModel.variant"),
+                            ("b2", {**LIVE, "variant": 3}, "liveModel.variant"),
+                            ("b3", {**LIVE, "model": "fake/alpha#no spaces"}, "liveModel.model")):
+        bad = await _apply(h, r, key, liveModel=spec)
+        assert bad.status_code == 422 and bad.json()["error"]["details"]["diagnostics"][0]["path"] == path, bad.text
+    assert await _models(h, p) == ["Local test model"]
+    # `variant` is kept in the Model's model setting, in place of a level typed there
+    r = (await _apply(h, r, "a1", liveModel={**LIVE, "model": "fake/alpha#low", "variant": "high"},
+                      interface=READER)).json()
+    assert [m["name"] for m in r["made"]] == ["Live opencode fake-alpha high"]
+    assert (await h.ok("get", f"/agents/{r['definition']}"))["liveModel"]["model"] == "fake/alpha#high"
+    # a level alone: the provider's default model at that level
+    c = (await _apply(h, c, "a2", liveModel={"provider": "opencode", "model": "#low"}, interface=CHECKER)).json()
+    assert [m["name"] for m in c["made"]] == ["Live opencode default low"]
+    w = await h.component(p, "workflow", "Wiki reader", flat_graph(r, c))
+    ins = {"question": await h.input(p, "question", "Text", "Q?"), "evidence": await h.input(p, "evidence", "Text", "E.")}
+    _queue(_reply("done", {"answer": "A."}), _reply("done", {"verdict": "Supported.", "ok": True}))
+    run = await h.ok("post", "/runs", {"project": p, "revision": w["revision"], "inputs": ins, "requestId": "r1"})
+    got = await _finish(h, run["run"])
+    assert got["status"] == "completed", got
+    # OpenCode v2 takes the level in the model (the fake's configured default model is fake/alpha)
+    assert [t["model"] for t in _turns()] == ["fake/alpha#high", "fake/alpha#low"]
+
+
+async def test_opencode_v1_gets_the_live_models_level_as_its_variant(running_app, settings):
+    settings.workflows = {"live_models": True}
+    (_state() / "opencode_version").write_text("1.18.3")  # before the app first asks the CLI its version
+    app = await running_app()
+    h, p, r, c = await _project(app.api)
+    r = (await _apply(h, r, "a1", liveModel={**LIVE, "variant": "high"}, interface=READER)).json()
+    c = (await _apply(h, c, "a2", liveModel=LIVE, interface=CHECKER)).json()
+    w = await h.component(p, "workflow", "Wiki reader", flat_graph(r, c))
+    ins = {"question": await h.input(p, "question", "Text", "Q?"), "evidence": await h.input(p, "evidence", "Text", "E.")}
+    _queue(_reply("done", {"answer": "A."}), _reply("done", {"verdict": "Supported.", "ok": True}))
+    run = await h.ok("post", "/runs", {"project": p, "revision": w["revision"], "inputs": ins, "requestId": "r1"})
+    got = await _finish(h, run["run"])
+    assert got["status"] == "completed", got
+    # v1 takes the model as it is and the level as --variant; a Model without a level passes none
+    assert [(t["model"], t["variant"]) for t in _turns()] == [("fake/alpha", "high"), ("fake/alpha", None)]
+
+
+@pytest.mark.parametrize("setting, parts", [("p/m#high", ("p/m", "high")), ("#high", ("", "high")), ("p/m", ("p/m", None)),
+                                            ("", ("", None)), (None, ("", None)), ("p/m#", ("p/m", ""))])
+def test_a_model_setting_splits_into_model_and_reasoning_level(setting, parts):
+    assert hostcli.split_model(setting) == parts
+    if parts[1] != "":
+        assert hostcli.join_model(*parts) == (setting or "")
 
 
 async def test_a_live_run_is_refused_at_launch_when_the_host_no_longer_calls_it(running_app, settings):

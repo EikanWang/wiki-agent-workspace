@@ -1,6 +1,7 @@
 """Engineering issues through Studio Task Forces (backend/app/engineering_force.py): real store, real mission driver
 and workflow engine, real Git worktrees; only each worker's reply is scripted (it acts in its own worktree)."""
 import asyncio
+import json
 import os
 import shlex
 import shutil
@@ -812,6 +813,30 @@ async def test_live_team_names_provider(env, monkeypatch):
     monkeypatch.setattr(hostcli, 'problems', lambda *args: [])
     team = await ef.provision(app.app, repo['project_id'], live_model={'provider': 'codex', 'model': 'gpt-5'})
     assert team['provider'] == 'codex' and team['rehearsal'] is False and team in await ef.teams(app.app)
+
+
+async def test_live_team_keeps_the_reasoning_level(env, monkeypatch):
+    from backend.app.studio.impls import hostcli
+    app, repo, _ = env
+    project = repo['project_id']
+    monkeypatch.setattr(hostcli, 'problems', lambda *args: [])
+    high = {'provider': 'codex', 'model': 'gpt-5', 'variant': 'high'}
+    team = await ef.provision(app.app, project, high)
+    plain = await ef.provision(app.app, project, {'provider': 'codex', 'model': 'gpt-5'})
+    assert team['provider'] == 'codex' and not team['rehearsal'] and plain['team_id'] != team['team_id']
+    assert await ef.provision(app.app, project, dict(high)) == team  # the same request: the same team
+
+    def live_models(db):
+        rows = db.execute("SELECT r.body FROM revision r JOIN definition d USING(def_id) "
+                          "WHERE d.project_id=? AND d.kind='model'", (project,)).fetchall()
+        bodies = [json.loads(r['body']) for r in rows]
+        return sorted(b['settings']['model'] for b in bodies if b.get('provider') == hostcli.REF)
+
+    # the engineer and QA of each team share one live Model: the level is in its model setting
+    assert ef._host(app.ctx).session.read(live_models) == ['gpt-5', 'gpt-5#high']
+    with pytest.raises(ApiError, match='reasoning level') as refused:
+        await ef.provision(app.app, project, {**high, 'variant': 'very high'})
+    assert refused.value.status == 422
 
 
 async def test_provider_uses_effective_slot_overrides(env, monkeypatch):

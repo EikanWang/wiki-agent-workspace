@@ -7,9 +7,10 @@ per output port, over its required inputs (`parameters`). While an Agent still b
 regenerates it from the ports it is given, so an author edits ports, outcomes and instructions in the inspector and
 never writes a Skill by hand; binding another Skill revision of the project keeps that one as it is.
 
-Apply with `liveModel` {provider, model} binds a live Model instead (`provider.host-cli@1`, one of this host's agent
-CLIs; refused unless the host allows live models and enables that provider). The generated Skill of a live Agent is
-prose: its typed ports and outcomes, for the model to answer, with no expression.
+Apply with `liveModel` {provider, model[, variant]} binds a live Model instead (`provider.host-cli@1`, one of this
+host's agent CLIs, at an optional reasoning level; refused unless the host allows live models and enables that
+provider). The generated Skill of a live Agent is prose: its typed ports and outcomes, for the model to answer, with
+no expression.
 
 What this module made is marked on the revision (`note`): it reuses a Model, and regenerates a Skill, only when the
 latest revision is still its own, unarchived, with no unsaved draft. A Model an author changed (or one that merely
@@ -120,13 +121,22 @@ def shared_model(db, actor: str, project: str) -> tuple[str, bool]:
 
 
 def live_model(db, actor: str, project: str, spec: Any) -> tuple[str, bool]:
-    """The live Model {provider, model} the author chose (revision, made now): the same one this module made before,
-    else a new one. Refused unless this host calls that provider live now."""
+    """The live Model {provider, model[, variant]} the author chose (revision, made now): the same one this module
+    made before, else a new one. `variant`, a reasoning level, is kept in the Model's `model` setting as `#level`
+    (`hostcli.split_model`), in place of one typed there. Refused unless this host calls that provider live now."""
     from .impls import hostcli
 
-    if not (isinstance(spec, dict) and set(spec) <= {"provider", "model", "timeoutSeconds"}):
-        raise bad("liveModel is {provider, model[, timeoutSeconds]}", location="liveModel")
-    st: dict[str, Any] = {"provider": spec.get("provider"), "model": spec.get("model") or ""}
+    if not (isinstance(spec, dict) and set(spec) <= {"provider", "model", "variant", "timeoutSeconds"}):
+        raise bad("liveModel is {provider, model[, variant, timeoutSeconds]}", location="liveModel")
+    model, level = spec.get("model") or "", spec.get("variant") or None
+    if level is not None:
+        if not (isinstance(level, str) and hostcli.LEVEL.fullmatch(level)):
+            why = f"variant, the reasoning level, is {hostcli.LEVEL_DOC}"
+            raise rejected(f"the live Model is not valid: {why}", "invalid",
+                           [service.diag("liveModel.variant", "invalid_setting", why)])
+        if isinstance(model, str):
+            model = hostcli.join_model(hostcli.split_model(model)[0], level)
+    st: dict[str, Any] = {"provider": spec.get("provider"), "model": model}
     if spec.get("timeoutSeconds") is not None:
         st["timeoutSeconds"] = spec["timeoutSeconds"]
     probs = service._host_cli_problems(st)
@@ -137,7 +147,8 @@ def live_model(db, actor: str, project: str, spec: Any) -> tuple[str, bool]:
     live = hostcli.problems(st, "liveModel")
     if live:
         raise conflict(live[0]["message"], live[0]["code"], diagnostics=live)
-    label = re.sub(r"[^A-Za-z0-9 _.-]+", "-", f"{st['provider']} {st['model'] or 'default'}")[:70]
+    base, level = hostcli.split_model(st["model"])
+    label = re.sub(r"[^A-Za-z0-9 _.-]+", "-", f"{st['provider']} {base or 'default'}" + (f" {level}" if level else ""))[:70]
     return _made_model(db, actor, project, f"Live {label}", {"provider": hostcli.REF, "settings": st}, LIVE_NOTE)
 
 
@@ -301,7 +312,7 @@ def _view(db, d, rev: dict[str, Any], created: list[dict[str, Any]]) -> dict[str
 def create_agent(db, actor: str, project: str, body: dict[str, Any]) -> dict[str, Any]:
     """＋ New Agent: a new Agent definition frozen at revision 1 (name: `name`, else the next free `Agent`, `Agent 2`
     …), with one Text output `result` written by `done`, the shared local Model and a generated Skill of its own.
-    Given, `interface`, `instructions`, `workspace` and `liveModel` {provider, model} are its first revision's instead
+    Given, `interface`, `instructions`, `workspace` and `liveModel` (`live_model`) are its first revision's instead
     (the Designer's discussion creates designed Agents this way)."""
     service.require_cap(db, actor, project, "edit")
     name = body.get("name")
@@ -364,7 +375,7 @@ def _rev_name(db, rev_id: str) -> str:
 def apply_agent(db, actor: str, def_id: str, body: dict[str, Any]) -> dict[str, Any]:
     """The inspector's Apply: the Agent's latest revision with the given fields (name, instructions, interface,
     model, skill — a revision, or `generated` — role, policy) frozen as its next revision. Fields not given keep their
-    value (tools, sources, secrets …). `liveModel` {provider, model} binds a live Model instead of `model`.
+    value (tools, sources, secrets …). `liveModel` (`live_model`) binds a live Model instead of `model`.
     Refused while the Agent has an unsaved draft (`agent_draft`): Apply never freezes past an author's edits."""
     d = definition(db, def_id)
     if d is None or d["kind"] != "agent":

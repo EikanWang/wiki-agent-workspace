@@ -845,8 +845,9 @@ def model_tags(pd: dict[str, Any], body: dict[str, Any]) -> set[str]:
 
 
 def _host_cli_problems(st: dict[str, Any]) -> list[dict[str, Any]]:
-    """A live Model's settings against the host agent-CLI contract (`registry.MODEL_ADAPTERS["agent-cli"]`); whether
-    this host calls it now (live models on, the provider enabled) is a warning here and checked again at launch."""
+    """A live Model's settings against the host agent-CLI contract (`registry.MODEL_ADAPTERS["agent-cli"]`), its
+    `model` with an optional `#level` (`hostcli.split_model`); whether this host calls it now (live models on, the
+    provider enabled) is a warning here and checked again at launch."""
     from ..workflows.native.registry import MODEL_ADAPTERS
     from .impls import hostcli
 
@@ -856,8 +857,12 @@ def _host_cli_problems(st: dict[str, Any]) -> list[dict[str, Any]]:
         out.append(diag("settings.provider", "invalid_setting", f"provider is one of {', '.join(c['provider']['of'])}",
                         "pick the agent CLI that answers"))
     m = st.get("model", "")
-    if not (isinstance(m, str) and len(m) <= c["model"]["maxLength"] and re.fullmatch(c["model"]["pattern"], m)):
-        out.append(diag("settings.model", "invalid_setting", c["model"]["patternDoc"]))
+    base, level = hostcli.split_model(m) if isinstance(m, str) else ("", None)
+    if not (isinstance(m, str) and len(base) <= c["model"]["maxLength"] and re.fullmatch(c["model"]["pattern"], base)):
+        out.append(diag("settings.model", "invalid_setting",
+                        f"{c['model']['patternDoc']}, optionally followed by # and a reasoning level (such as #high)"))
+    elif level is not None and not hostcli.LEVEL.fullmatch(level):
+        out.append(diag("settings.model", "invalid_setting", f"the reasoning level after # is {hostcli.LEVEL_DOC}"))
     for k in ("timeoutSeconds", "maxOutputChars"):
         v = st.get(k)
         top = min(c[k]["max"], 3500) if k == "timeoutSeconds" else c[k]["max"]  # within the descriptor's timeMs

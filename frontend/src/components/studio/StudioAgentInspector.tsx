@@ -34,6 +34,11 @@ const choiceOf = (v: unknown) => {
   return rest;
 };
 const pick = (b: Body) => ({ instructions: b.instructions ?? "", interface: b.interface ?? {}, model: b.model ?? null, skill: b.skill ?? null, agentsMd: choiceOf(b.agentsMd), workspace: b.workspace === "write" ? "write" : "read" });
+// a live Model's model setting may end in #level, its reasoning level (hostcli.split_model in the backend)
+const liveModelText = (model?: string) => {
+  const [id, level] = (model ?? "").split("#");
+  return `${id || "its default model"}${level ? ` · reasoning level ${level}` : ""}`;
+};
 
 export default function AgentInspector({ store, items, rev, ro, onApplied, onLeave }: {
   store: string; items: Item[]; rev: string; ro: boolean;
@@ -161,7 +166,7 @@ export default function AgentInspector({ store, items, rev, ro, onApplied, onLea
             {models.map((m) => <option key={m.revision} value={m.revision}>{m.label}</option>)}
           </select>
         </label>
-        {view.liveModel && !live && <div className="small muted" data-testid="as-d-agent-live-now">Live: {view.liveModel.provider} · {view.liveModel.model || "its default model"}. Each run calls it and spends that account's credits. No workflow tools; {lo?.behaviour?.[view.liveModel.provider] ?? "the CLI applies its own configured permissions."}</div>}
+        {view.liveModel && !live && <div className="small muted" data-testid="as-d-agent-live-now">Live: {view.liveModel.provider} · {liveModelText(view.liveModel.model)}. Each run calls it and spends that account's credits. No workflow tools; {lo?.behaviour?.[view.liveModel.provider] ?? "the CLI applies its own configured permissions."}</div>}
         {liveNote && <div className="small muted" data-testid="as-d-agent-live-off">{liveNote}</div>}
         {live && <div className="as-agent-live" role="group" aria-label="Live model" data-testid="as-d-agent-live">
           <label className="small as-input">Provider
