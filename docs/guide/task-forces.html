@@ -24,8 +24,11 @@ has stopped. Then <strong>Cancel the mission on its board</strong> (or <strong>C
 and start fresh if needed. Its usage stays unknown, and clearing a token limit does not release the hold.</p>
 <p id="topic-17"><strong>Try it locally.</strong> In the Task Forces <strong>Designer</strong>, choose <strong>Add example team</strong>. The local example adds
 roles, frozen workflows, templates and a team with a manager, three engineers and QA. Give the team an objective
-and launch a mission. Engineers 1 and 2 run the same workflow independently. Engineer 3 uses the same role with
-an extra review step. QA receives all three reports after acceptance. The example uses deterministic responses
+and launch a mission. Engineer 1 works in a review loop (<strong>Engineer with review loop</strong>): a reviewer checks each
+round and lists its actionable comments. The engineer then addresses them, for at most three rounds, until the
+reviewer approves. Engineer 2 works alone, and Engineer 3 uses the same role with one review step. QA receives
+all three reports after acceptance. If the review rounds run out, the attempt fails and its error ends with the
+last report and the open comments. A retry, a rework stage or the manager then sees what is still open. The example uses deterministic responses
 so you can follow the handoffs without a model account. To perform real work, use the live option with a
 configured provider and model, or select your own frozen workflows. Live models require <strong>Live model calls</strong>
 under <strong>Runs &amp; history → Launch</strong>. Your provider's normal settings and usage charges apply.</p>
@@ -120,8 +123,8 @@ revision and save the team. Existing missions keep their original revisions.</p>
 <ol>
 <li>In the project's <strong>Library</strong>, create and freeze a Role such as <em>Grade 6 engineer</em>. In the project Designer,
 freeze a workflow with a Text input named <code>task</code>, <code>question</code> or <code>objective</code>, optionally <code>evidence</code> (Text),
-and a Text End. Connect the input to the agent that should receive the assignment. The workflow can call other
-workflows. Its internal agents keep their models, skills, policies and tools.</li>
+and a Text End or a <strong>Text Loop End</strong>. Connect the input to the agent that should receive the assignment.
+The workflow can call other workflows. Its internal agents keep their models, skills, policies and tools.</li>
 <li>Make a template for each combination of role, workflow and instructions. Use <strong>Duplicate</strong> to
 pair the same Grade 6 role with development and investigation workflows. Give the manager a template
 whose workflow can plan and summarize. <a href="../AGENT_STUDIO.md#task-forces">Manager replies</a> shows the expected format.</li>

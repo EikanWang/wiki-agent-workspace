@@ -317,3 +317,76 @@ def test_a_reserved_attempt_is_checked_against_its_recorded_workspace_without_ch
             force_runner.validate_reserved(m, task, x)
         assert exc.value.code == "workspace_unavailable"
     assert (git(repo, "rev-parse", "--abbrev-ref", "HEAD"), git(repo, "status", "--porcelain")) == before
+
+
+def pair(write_handler, read_handler):
+    return {"schemaVersion": 4, "registry": "studio@1", "entry": "Write", "returns": ["completed"],
+            "data": {"task": {"type": "Text", "input": "task"}, "w": {"type": "Text"}, "r": {"type": "Text"},
+                     "text": {"type": "Text"}},
+            "nodes": {"Write": {"kind": "agent", "handler": write_handler, "in": {"task": "task"}, "out": {"answer": "w"},
+                                "next": {"done": {"node": "Read"}}},
+                      "Read": {"kind": "agent", "handler": read_handler, "in": {"task": "w"}, "out": {"answer": "r"},
+                               "next": {"done": {"node": "End"}}},
+                      "End": {"kind": "end", "handler": "core.text-end@1", "in": {"text": "r"}, "out": {"text": "text"}}}}
+
+
+async def test_only_an_agent_that_edits_files_writes_and_only_in_its_force_workspace(running_app, settings, tmp_path,
+                                                                                    stubs):
+    from backend.app.models import Job
+
+    from backend.app.studio import quickagent
+
+    ctx, host, p, _, _ = await _app(running_app, settings)
+
+    def agent(name, **extra):
+        return host.session.write(lambda db: quickagent.create_agent(db, service.OWNER, p, {
+            "name": name, "interface": WORKER, "instructions": f"{name.upper()} instructions.", "liveModel": LIVE,
+            **extra}))
+
+    writer = agent("Writer", workspace="write")
+    reader = agent("Reader")
+    body = host.session.read(lambda db: service.get_revision(db, service.OWNER, writer["revision"]))["body"]
+    assert body["workspace"] == "write"
+    assert "workspace" not in host.session.read(lambda db: service.get_revision(db, service.OWNER,
+                                                                                reader["revision"]))["body"]
+    wf = host.session.write(lambda db: _freeze_workflow(db, p, pair(writer["handler"], reader["handler"])))
+    repo = tmp_path / "checkout"
+    make_workspace(repo)
+    m = mission(p, [template("coder", wf, "worktree", str(repo)), template("solo", wf)])
+    t1 = {"id": "t1", "title": "first"}
+    attempts = [attempt("a1", "coder"), attempt("a2", "solo")]
+    m.update(status="running", created=service.now(), tasks=[dict(t1, attempts=attempts)])
+    host.session.write(force_runtime._store, m)
+    _queue("w1", "r1", "w2", "r2", "w3", "r3")
+    wt, out = await _run(ctx, host, m, t1, attempts[0])
+    assert out == {"status": "completed", "output": "r1"}
+    scratch, _ = await _run(ctx, host, m, t1, attempts[1])
+    iv = host.session.write(lambda db: service.freeze_input(
+        db, service.OWNER, {"project": p, "port": "task", "type": "Text", "value": "hi", "requestId": "plain-in"}))
+    plain = await asyncio.to_thread(runs.launch, host, service.OWNER, {"project": p, "revision": wf,
+                                                                 "inputs": {"task": iv["inputVersion"]},
+                                                                 "requestId": "plain"})
+    await runs.drive(host, plain["run"])
+    with ctx.db.read() as s:
+        jobs = [(j.prompt, json.loads(j.context_json)) for j in
+                s.query(Job).filter(Job.kind == "agentsys").order_by(Job.created_at).all()]
+    assert len(jobs) == 6
+    who = ["WRITER" if "WRITER instructions." in pr else "READER" for pr, _ in jobs]
+    assert who == ["WRITER", "READER"] * 3
+    common = git(wt["workspace"], "rev-parse", "--path-format=absolute", "--git-common-dir")
+    # in the worktree the writer may change the worktree and commit in the checkout's Git folder; the reader reads
+    assert "_read_only" not in jobs[0][1] and jobs[0][1]["_cwd"] == wt["workspace"]
+    assert jobs[0][1]["_writable"] == [wt["workspace"], str(Path(common).resolve())]
+    assert jobs[1][1]["_read_only"] is True and "_writable" not in jobs[1][1]
+    # a scratch attempt: the writer may change its own folder only
+    assert "_read_only" not in jobs[2][1] and jobs[2][1]["_writable"] == [scratch["workspace"]]
+    assert jobs[3][1]["_read_only"] is True
+    # outside a task force it reads like every Agent
+    assert all(c["_read_only"] is True and "_writable" not in c for _, c in jobs[4:])
+
+
+def _freeze_workflow(db, project, body):
+    d = service.create_draft(db, service.OWNER, {"project": project, "kind": "workflow", "name": "Pair", "body": body,
+                                                 "layout": {}, "requestId": "pair-d"})
+    return service.freeze(db, service.OWNER, d["draft"], {"generation": d["generation"],
+                                                          "requestId": "pair-f"})["revision"]

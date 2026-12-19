@@ -184,6 +184,9 @@ def _pins(db: Any, rev_id: str) -> list[tuple[str, str]]:
 DOCUMENT_FORMATS = {"HTML": "text/html", "XML": "application/xml", "JSON": "application/json"}
 DOCUMENT_ENDS = {f"core.document-{name.lower()}-end@1": (name, media)
                  for name, media in {**DOCUMENT_FORMATS, "Markdown": "text/markdown"}.items()}
+# the Ends of a workflow that answers in one text (a Task Force worker, a discussion's workflow): the Text End, the
+# Text Loop End (its status follows the Loop's exit reason) and the document Ends
+TEXT_ENDS = {"core.text-end@1", "core.text-loop-end@1", *DOCUMENT_ENDS}
 
 
 def core_types(db: Any, used: set[str] | None = None, upto: int | None = None) -> dict[str, Any]:
@@ -503,7 +506,7 @@ def agent_handler(rev_id: str, name: str, body: dict[str, Any], types: dict[str,
                       inputs=_ports(iface.get("inputs")), outputs=outputs, outcomes=outcomes, run=run,
                       role=NativeRole(agent_handler_name(rev_id), name, body.get("instructions") or "",
                                       skill_ref(body["skill"]), model_ref(body["model"]), agents_md=agents_md,
-                                      isolate=agentsmd.isolates(body)))
+                                      isolate=agentsmd.isolates(body), writes=body.get("workspace") == "write"))
     h.check = _agent_check(types, outputs, outcomes)
     # the wrapper reads the accepted outcome from the context (`NativeContext.reply_outcome`)
     return h

@@ -32,7 +32,7 @@ const choiceOf = (v: unknown) => {
   const { inherited: _, ...rest } = v as Record<string, unknown>;
   return rest;
 };
-const pick = (b: Body) => ({ instructions: b.instructions ?? "", interface: b.interface ?? {}, model: b.model ?? null, skill: b.skill ?? null, agentsMd: choiceOf(b.agentsMd) });
+const pick = (b: Body) => ({ instructions: b.instructions ?? "", interface: b.interface ?? {}, model: b.model ?? null, skill: b.skill ?? null, agentsMd: choiceOf(b.agentsMd), workspace: b.workspace === "write" ? "write" : "read" });
 
 export default function AgentInspector({ store, items, rev, ro, onApplied, onLeave }: {
   store: string; items: Item[]; rev: string; ro: boolean;
@@ -108,7 +108,7 @@ export default function AgentInspector({ store, items, rev, ro, onApplied, onLea
       a = await spost<Applied>(`${base}/agents/${cap(view.definition)}/apply`, {
         requestId: requestId("agent-apply"), baseRevision: view.revision, ...(name.trim() !== view.name ? { name: name.trim() } : {}),
         instructions: body.instructions ?? "", interface: body.interface ?? {}, model: body.model ?? null, skill: skill || null,
-        agentsMd: choiceOf(body.agentsMd),
+        agentsMd: choiceOf(body.agentsMd), workspace: body.workspace === "write" ? "write" : "read",
         ...(live ? { liveModel: { provider: live.provider, model: live.model.trim() } } : {}),
       });
     } catch (e) {
@@ -171,6 +171,11 @@ export default function AgentInspector({ store, items, rev, ro, onApplied, onLea
           <div className="small muted" data-testid="as-d-agent-live-tools"><b>Workflow tools:</b> none. This Agent's Tools and Sources are not offered to the CLI; it answers from its inputs.</div>
           <div className="small muted" data-testid="as-d-agent-live-behaviour"><b>The CLI itself:</b> {lo?.behaviour?.[live.provider] ?? "it applies its own configured permissions."} Studio does not sandbox it.</div>
         </div>}
+        <label className="small as-input" title="In a Task Force attempt, its live CLI may change files of the attempt's workspace (and commit in a Git worktree). Elsewhere, and when this is off, its turns start read-only where the CLI supports it.">
+          <input type="checkbox" checked={body.workspace === "write"} data-testid="as-d-agent-workspace" aria-label="Edits files in its Task Force workspace"
+            onChange={(e) => { const b = { ...body }; if (e.target.checked) b.workspace = "write"; else delete b.workspace; setBody(b); }} />
+          {" "}Edits files in its Task Force workspace
+        </label>
         <label className="small as-input">Skill
           <select value={skill} onChange={(e) => setSkill(e.target.value)} data-testid="as-d-agent-skill" aria-label="Agent skill">
             <option value={GENERATED}>Generated from the ports (updated on Apply)</option>

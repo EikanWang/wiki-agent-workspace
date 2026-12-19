@@ -70,7 +70,7 @@ async def test_real_mission_planning_delegation_qa_and_history(api, settings):
     workers = {a['worker']: templates[a['template']] for a in attempts}
     first, second, third = (workers[f'engineers:{i}'] for i in (1, 2, 3))
     assert first['role'] == second['role'] == third['role'] != workers['qa:1']['role']
-    assert first['workflow'] == second['workflow'] != third['workflow']
+    assert len({first['workflow'], second['workflow'], third['workflow']}) == 3  # review loop, alone, reviewed
     assert len({a['run'] for a in attempts + final['manager']}) == len(attempts) + 2
     assert len({a['workspace'] for a in attempts + final['manager']}) == len(attempts) + 2
     for attempt in attempts + final['manager']:
@@ -239,6 +239,7 @@ async def test_resuming_reserved_assignment_rechecks_its_branch(running_app, set
     make_workspace(repo)
     pool = catalog['forces'][0]['pools'][0]
     catalog['forces'][0]['failFast'] = True
+    pool['overrides'] = {}  # engineers:1 uses the pool's own template
     tpl = next(t for t in catalog['templates'] if t['id'] == pool['template'])
     tpl.update(workspace='worktree', repo=str(repo))
     catalog = await post(app.api, base, **{k: catalog[k] for k in ('templates', 'forces', 'generation')})
@@ -436,6 +437,7 @@ async def test_waiting_assignment_reply_or_stop_before_expiry(running_app, setti
     }
     wf = await Http(api, 'engineering').component(project, 'workflow', 'Ask first', graph)
     pool = catalog['forces'][0]['pools'][0]
+    pool['overrides'] = {}  # engineers:1 uses the pool's own template
     next(t for t in catalog['templates'] if t['id'] == pool['template'])['workflow'] = wf['revision']
     catalog = await post(api, base, **{k: catalog[k] for k in ('templates', 'forces', 'generation')})
     m = await post(api, base + '/missions', **launch_body(catalog), tasks=[task(pool)])
@@ -514,6 +516,7 @@ async def test_reply_resuming_into_a_live_agent_rechecks_the_task_branch(running
     make_workspace(repo)
     pool = catalog['forces'][0]['pools'][0]
     pool['targets'] = [dict(id='core', repo=str(repo))]
+    pool['overrides'] = {}  # engineers:1 uses the pool's own template
     next(t for t in catalog['templates'] if t['id'] == pool['template'])['workflow'] = wf['revision']
     catalog = await post(api, base, **{k: catalog[k] for k in ('templates', 'forces', 'generation')})
     state = Path(os.environ['FAKE_AGENT_STATE'])

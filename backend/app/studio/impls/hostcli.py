@@ -8,6 +8,10 @@ own behaviour under its own configuration on this host, not something Studio enf
 read-only sandbox and Antigravity for plan mode, and starts OpenCode with no restriction of its own, so OpenCode
 applies its own configured permissions (`behaviour`).
 
+An Agent that edits files (`workspace: "write"` in its body) is the one exception: in a Task Force attempt its turns
+start in the attempt's workspace without the read-only request, and Codex may write there and, for a Git worktree, in
+the repository's Git folder (`force_runner.writable_roots`) so it can commit. Anywhere else it reads like any Agent.
+
 The model sees the runtime's request: the Agent's role and instructions, its Skill, the typed input data and the
 outcomes and output types it must answer with (`runtime.build_request`). The runtime checks the reply like any other
 and asks again with what was wrong.
@@ -48,8 +52,10 @@ def detach(ctx: Any) -> None:
 
 
 BEHAVIOUR = {
-    "codex": "Codex runs in its read-only sandbox (the host asks for it); its own tools follow Codex's rules.",
-    "antigravity": "Antigravity runs in plan mode (the host asks for it); its own tools follow Antigravity's rules.",
+    "codex": "Codex runs in its read-only sandbox (the host asks for it), or may write in its Task Force workspace when "
+             "the Agent edits files; its own tools follow Codex's rules.",
+    "antigravity": "Antigravity runs in plan mode (the host asks for it), unless the Agent edits files in its Task Force "
+                   "workspace; its own tools follow Antigravity's rules.",
     "opencode": "OpenCode runs with its own configured permissions: the host adds no restriction, so its built-in "
                 "tools (reading files, commands, the web) are whatever your OpenCode configuration allows.",
 }
@@ -134,11 +140,14 @@ class HostCliProvider:
                                                       loop).result(300)
             st["timeoutSeconds"] = max(st["timeoutSeconds"], int(snap.get("timeoutSeconds") or 0))
         # a task force attempt (`force_runner`): its turns, also those of nested workflows, start in its workspace
-        cwd = None
+        cwd, writable = None, None
         if cur and remote is None:
             from .. import force_runner
             found = force_runner.cwd_of(cur["host"], cur["run"])
             cwd = Path(found) if found else None
+            # an Agent that edits files (`workspace: write`) may change that workspace only; elsewhere it reads
+            if cwd is not None and request.get("workspace") == "write":
+                writable = force_runner.writable_roots(cwd)
         # the pictures of the run's own frozen inputs that this call's data names, in item order (`message_items`)
         pictures = []
         if cur:
@@ -151,7 +160,8 @@ class HostCliProvider:
         # the Studio Toolbox is not offered to a CLI: the request carries no tool
         req = dict(request, tools=[])
         fut = asyncio.run_coroutine_threadsafe(model.invoke(req, None, profile={"adapter": ADAPTER, "settings": st},
-                                                            remote=remote, cwd=cwd, pictures=pictures), loop)
+                                                            remote=remote, cwd=cwd, pictures=pictures,
+                                                            writable=writable), loop)
         t0, got, err = time.time(), None, None
         try:
             got = fut.result(st["timeoutSeconds"] + 30)

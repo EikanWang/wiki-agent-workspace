@@ -59,7 +59,7 @@ def workflow_ports(body: Any) -> list[str] | None:
     if len(mains) != 1 or set(ports) - {mains[0], EVIDENCE} or any(t != "Text" for t in ports.values()):
         return None
     ends = [n.get("handler") for n in body["nodes"].values() if isinstance(n, dict) and n.get("kind") == "end"]
-    if not ends or not set(ends) <= {"core.text-end@1", *release.DOCUMENT_ENDS}:
+    if not ends or not set(ends) <= release.TEXT_ENDS:
         return None
     return mains + ([EVIDENCE] if EVIDENCE in ports else [])
 

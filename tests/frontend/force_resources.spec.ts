@@ -36,7 +36,9 @@ test("Team view shows resources at launch, including a role shared by different 
       { id: "spec", kind: "hardware", name: "Lab profile", description: "32 GB RAM" },
     ] };
     engineer.resources = { add: [{ id: "notes", kind: "knowledge", name: "Release notes", reference: "Guide 3" }] };
-    team.forces[0].pools.find((p: { id: string }) => p.id === "engineers").slotResources = {
+    const engineers = team.forces[0].pools.find((p: { id: string }) => p.id === "engineers");
+    delete engineers.overrides["1"];  // slot 1 uses the engineer template itself, slot 3 its reviewed variant
+    engineers.slotResources = {
       "2": { remove: ["docs"], add: [{ id: "device", kind: "machine", name: "Test host" }] },
     };
     const saved = await call("POST", base, { generation: team.generation, templates: team.templates, forces: team.forces,

@@ -43,7 +43,17 @@ uses a pinned live model, the team is live and `provider` lists all distinct liv
 separated by a comma and space. The canned coordinator is excluded.
 
 A real engineer must be able to edit files and run `git commit` in its working directory. QA only needs to read
-and run commands. Configure the agent CLI's own permissions accordingly; Studio does not sandbox the CLI.
+and run commands. Studio starts every live Agent's turns read-only where the CLI supports it (Codex's read-only
+sandbox, Antigravity's plan mode). Give the engineer's Agents **Edits files in its Task Force workspace**
+(`workspace: "write"`, see Live Models in [AGENT_STUDIO.md](AGENT_STUDIO.md)). Their turns in the worktree then
+start without that request, and Codex may write in the worktree and the repository's Git folder. Leave the setting
+off for QA and reviewer Agents. Beyond that, configure the agent CLI's own permissions; Studio does not sandbox the CLI.
+
+An engineer workflow can repeat development and review until no actionable comment is left: a Loop of the
+engineer and a reviewer Agent, its comments kept in a slot with `core.text-append@1`, and a
+`core.text-loop-end@1` that maps running out of rounds to `partial`. The starter's **Engineer with review loop** is
+an example. A `partial` run fails the engineer's attempt with its open comments in the error, and the integration
+retries it with that error in the engineer's next brief.
 
 ## What a mission does
 

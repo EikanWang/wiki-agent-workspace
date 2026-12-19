@@ -15,8 +15,9 @@ Workspaces (`Template.workspace`), under `<state dir>/task-forces/<store>/<missi
   reset, clean or forced command runs in it; an existing folder is reused only when it is a worktree of that repo.
 
 A workflow assigned to a machine runs there in the run's own folder on the machine (`machine.Remote.workdir`), so
-only `scratch` is possible for it; `shared` and `worktree` are refused at launch. The agent CLI's own permissions
-are unchanged: the workspace only sets where it starts."""
+only `scratch` is possible for it; `shared` and `worktree` are refused at launch. The workspace sets where the agent
+CLI starts. Its turns are started read-only unless the Agent edits files (`workspace: "write"`): then it may write in
+the workspace and, for a worktree, the repository's Git folder (`writable_roots`); its own permissions still apply."""
 
 from __future__ import annotations
 
@@ -302,6 +303,18 @@ def cwd_of(h: Any, run_id: str) -> str | None:
     return row[0]
 
 
+def writable_roots(cwd: Path) -> list[Path]:
+    """The folders an Agent that edits files may change in the attempt's workspace `cwd`: the workspace itself and,
+    for a Git worktree, the repository's common Git folder (a commit there writes its objects, refs and index)."""
+    roots = [cwd]
+    if (cwd / ".git").is_file():
+        try:
+            roots.append(_common(cwd))
+        except ApiError:
+            pass
+    return roots
+
+
 def _inputs(h: Any, project: str, mid: str, aid: str, values: dict[str, str]) -> dict[str, str]:
     def freeze(db):
         return {port: service.freeze_input(db, service.OWNER, {
@@ -357,23 +370,35 @@ def launch(ctx: Any, h: Any, m: dict[str, Any], task: dict[str, Any] | None, att
     return {"run": res["run"], "workspace": ws}
 
 
+MAX_FAILED_TEXT = 3000  # characters of a failed run's text answer kept in the attempt's error
+
+
+def _answer(r: dict[str, Any]) -> str | None:
+    """The text answer a run's End returned (a document End's text), None for none."""
+    text = ((r.get("outputs") or {}).get("outputs") or {}).get("text")
+    if isinstance(text, dict) and "mediaType" in text and "text" in text:
+        from .impls.core import document_answer
+        text = document_answer(text)
+    return text if isinstance(text, str) and text.strip() else None
+
+
 def outcome(h: Any, rid: str) -> dict[str, str]:
     """The attempt status of run `rid`: completed with its text, failed or cancelled with why, waiting, or running."""
     r = runs.get_run(h, service.OWNER, rid)
     status = r.get("status")
+    text = _answer(r)
     if status == "completed":
-        text = ((r.get("outputs") or {}).get("outputs") or {}).get("text")
-        if isinstance(text, dict) and "mediaType" in text and "text" in text:
-            from .impls.core import document_answer
-            text = document_answer(text)
-        if isinstance(text, str) and text.strip():
+        if text:
             return {"status": "completed", "output": text}
         return {"status": "failed", "error": "the workflow returned no text answer"}
     if status == "cancelled" or (status in runs.TERMINAL and r.get("exitReason") == "cancelled"):
         return {"status": "cancelled", "error": "the run was cancelled"}
     if status in runs.TERMINAL:
+        # a Text Loop End that ends partial still returns its text (the last report and its open review comments,
+        # say): the error carries it to the retry, the rework stage or the manager
         why = r.get("error") or r.get("exitReason") or status
-        return {"status": "failed", "error": f"the run ended {status}: {why}"}
+        error = f"the run ended {status}: {why}" + (f"\n\n{text[:MAX_FAILED_TEXT]}" if text else "")
+        return {"status": "failed", "error": error}
     if status == "waiting":
         return {"status": "waiting"}
     return {"status": "running"}

@@ -1175,7 +1175,7 @@ def _provision(db, project: str, live: dict[str, Any] | None, name: str, request
                  for k, title in (("manager", "Engineering coordinator"), ("engineer", "Software engineer"),
                                   ("qa", "Independent QA engineer"))}
         mgr = fs._canned_manager(db, OWNER, project, "Engineering coordinator")
-        eng = fs._agent(db, OWNER, project, "Issue engineer", IFACE, ENGINEER_TEXT, live)
+        eng = fs._agent(db, OWNER, project, "Issue engineer", IFACE, ENGINEER_TEXT, live, writes=True)
         qae = fs._agent(db, OWNER, project, "Independent QA", IFACE, QA_TEXT, live)
         wf = {"manager": fs._workflow(db, OWNER, project, "Engineering coordinator", [("Manager", mgr, {PORT: PORT})]),
               "engineer": fs._workflow(db, OWNER, project, "Issue engineer", [("Engineer", eng, {PORT: PORT})]),

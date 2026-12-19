@@ -717,8 +717,8 @@ def work_prompt(m: dict, task: dict, attempt: dict) -> str:
     lines = []
     for n, a in enumerate(history[-3:], max(len(history) - 2, 1)):
         lines.append(f"- attempt {n} by `{a.get('worker')}`: {a.get('status')}")
-        if a.get("error"):
-            lines.append(f"  error: {clip(a['error'], 800)}")
+        if a.get("error"):  # the latest one in full: a loop that ran out of rounds puts its open comments there
+            lines.append(f"  error: {clip(a['error'], 3200 if a is history[-1] else 800)}")
         if a.get("feedback"):
             lines.append(f"  feedback: {clip(a['feedback'], 1500)}")
     last = _result({"attempts": history})

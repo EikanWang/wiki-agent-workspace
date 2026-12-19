@@ -176,3 +176,33 @@ test("Agent Studio Designer: the live Model picker says the workflow offers no t
   await expect(edit).not.toContainText("fresh read-only");
   expect(errs).toEqual([]);
 });
+
+test("Agent Studio Designer: an Agent edits files of its Task Force workspace only while its box is ticked", async ({ page }) => {
+  const { call, errs } = await login(page);
+  const store = `ws-${Date.now().toString(36)}`;
+  const { view, project } = await blankProject(page, store);
+  const wf = await create(view, "workflow", "Writes");
+  await wf.getByTestId("ncv-agents").getByTestId("ncv-new-agent").click();
+  await expect(op(wf, "Agent")).toBeVisible();
+  const body = async (rev: string) => (await call("GET", `/studio/stores/${store}/revisions/${rev}`)).body.body;
+  const r1 = latest(await catalog(call, store, project), "Agent");
+  expect((await body(r1)).workspace).toBeUndefined();
+  await selectNode(wf, "Agent");
+  const edit = wf.getByTestId("as-d-agent-edit"), box = edit.getByTestId("as-d-agent-workspace");
+  await expect(box).not.toBeChecked();
+  await box.check();
+  await edit.getByTestId("as-d-agent-apply").click();
+  await expect(shell(wf)).toContainText("Agent r2 frozen");
+  const r2 = latest(await catalog(call, store, project), "Agent");
+  expect((await body(r2)).workspace).toBe("write");
+  await expect(edit).toHaveAttribute("data-revision", r2);
+  await expect(edit).toHaveAttribute("data-dirty", "false");
+  await expect(box).toBeChecked();
+  // unticking is an unapplied edit like any other (read is the default, frozen as no key); Reset ticks it again
+  await box.uncheck();
+  await expect(edit).toHaveAttribute("data-dirty", "true");
+  await edit.getByTestId("as-d-agent-reset").click();
+  await expect(box).toBeChecked();
+  await expect(edit).toHaveAttribute("data-dirty", "false");
+  expect(errs).toEqual([]);
+});

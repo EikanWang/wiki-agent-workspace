@@ -1138,6 +1138,8 @@ def build_request(h: NativeHandler, data: dict[str, Any], skill_text: str, recei
     if role.agents_md or role.isolate:
         extra["agentsMd"] = {"files": [{"name": n, "sha256": hashlib.sha256(t.encode()).hexdigest()}
                                        for n, t in role.agents_md], "isolate": role.isolate}
+    if role.writes:
+        extra["workspace"] = "write"
     return {"role": {"id": role.id, "title": role.title}, "handler": h.name,
             "skill": {"ref": role.skill, "package": receipt["package"], "digest": receipt["digest"]},
             "model": role.model, "outcomes": list(h.outcomes), "output": {p: v.type for p, v in h.outputs.items()},

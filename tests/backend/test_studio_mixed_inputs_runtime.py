@@ -551,7 +551,7 @@ def _fake_model(tmp_path, monkeypatch, mode="cli"):
         async def cancel(self, jid):
             pass
 
-    async def turn(self, sid, prompt, cwd, timeout, remote=None, isolate=False, attachments=None):
+    async def turn(self, sid, prompt, cwd, timeout, remote=None, isolate=False, attachments=None, writable=None):
         seen["prompt"], seen["files"] = prompt, [(p, open(p, "rb").read()) for p in attachments or []]
         return "j1", json.dumps({"outcome": "done", "data": {}})
 

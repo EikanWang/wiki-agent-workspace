@@ -17,7 +17,8 @@ test("Task Forces: three independent engineers, QA, summary, and a lesson for th
   const { view, errs } = await example(page);
   const slot = (id: string) => view.locator(`[data-testid=tf-slot][data-slot="${id}"]`);
   await expect(view.getByTestId("tf-slot")).toHaveCount(4);
-  await expect(slot("engineers:1")).toHaveText("1");
+  await expect(slot("engineers:1")).toHaveClass(/over/);
+  await expect(slot("engineers:1")).toContainText("Engineer (review loop)");
   await expect(slot("engineers:2")).toHaveText("2");
   await expect(slot("engineers:3")).toHaveClass(/over/);
   await expect(slot("engineers:3")).toContainText("Engineer (reviewed)");

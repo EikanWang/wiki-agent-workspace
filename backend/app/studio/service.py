@@ -1101,6 +1101,9 @@ def validate_component(db, project: str, kind: str, body: Any, actor: str | None
                                                                   for x in sec)):
             out.append(diag("secrets", "invalid_secrets", "secrets lists secret references (NAME: A-Z, 0-9 and _)",
                             "name the host's secret, never its value"))
+        if body.get("workspace", "read") not in ("read", "write"):  # whether it edits a Task Force workspace
+            out.append(diag("workspace", "invalid_workspace", "workspace is read or write",
+                            "write lets its live CLI edit files of a Task Force attempt's workspace"))
         needs = body.get("needs")  # provider capabilities the Agent requires (optional)
         if needs is not None and not (isinstance(needs, list) and all(isinstance(x, str) for x in needs)):
             out.append(diag("needs", "invalid_needs", "needs lists provider capabilities"))

@@ -43,7 +43,7 @@ def choices(db, workspace):
             if ports not in ({"question": "Text"}, {"question": "Text", "evidence": "Text"}):
                 continue
             ends = [n.get("handler") for n in body["nodes"].values() if n["kind"] == "end"]
-            if not ends or not set(ends) <= {"core.text-end@1", *release.DOCUMENT_ENDS}:
+            if not ends or not set(ends) <= release.TEXT_ENDS:
                 continue
             candidates.append(Choice(workspace, pid, item["definition"], rev, item["name"], "evidence" in ports))
         # Prefer the project-named entry point over its subflows.

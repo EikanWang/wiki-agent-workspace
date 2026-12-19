@@ -310,6 +310,7 @@ def test_a_live_model_is_refused_unless_the_host_calls_it(st):
     ("instructions", {"text": "not text"}, "instructions"),
     ("name", 7, "name"),
     ("model", ["x"], "model"),
+    ("workspace", "edit", "workspace"),
 ])
 def test_apply_refuses_incomplete_fields_at_the_field_and_makes_nothing(st, field, value, path):
     a = new(st)
@@ -319,6 +320,22 @@ def test_apply_refuses_incomplete_fields_at_the_field_and_makes_nothing(st, fiel
     assert e.value.code == "invalid", e.value
     assert path in [x["path"] for x in e.value.details["diagnostics"]]
     assert {k: [len(i["revisions"]) for i in items(st, k)] for k in ("agent", "skill", "model")} == before
+
+
+def test_an_agent_edits_files_only_when_it_says_so_and_read_is_no_key(st):
+    a = new(st, name="Coder", workspace="write")
+    body = st.r(service.get_revision, st.actor, a["revision"])["body"]
+    assert body["workspace"] == "write"
+    off = apply(st, a, workspace="read")
+    assert "workspace" not in st.r(service.get_revision, st.actor, off["revision"])["body"]
+    plain = new(st, name="Plain", workspace="read")
+    assert "workspace" not in st.r(service.get_revision, st.actor, plain["revision"])["body"]
+    with pytest.raises(ApiError) as e:
+        new(st, name="Bad", workspace=True)
+    assert e.value.code == "invalid" and "workspace" in [x["path"] for x in e.value.details["diagnostics"]]
+    # an Agent definition saved by hand is validated the same way
+    diags = st.r(service.validate_component, st.project, "agent", dict(body, workspace="all"), st.actor, a["definition"])
+    assert [d["code"] for d in diags if d["path"] == "workspace"] == ["invalid_workspace"]
 
 
 def test_a_live_skill_text_never_raises_on_incomplete_values():

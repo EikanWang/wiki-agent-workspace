@@ -36,7 +36,7 @@ MODEL_BODY = {"provider": "provider.expr@1", "settings": {}}
 DEFAULT_IFACE = {"inputs": {}, "outputs": {"result": "Text"}, "outcomes": {"done": ["result"]}}
 DEFAULT_INSTRUCTIONS = "Describe what this Agent does with its inputs."
 GENERATED = "generated"
-FIELDS = ("instructions", "interface", "model", "skill", "role", "policy", "agentsMd")
+FIELDS = ("instructions", "interface", "model", "skill", "role", "policy", "agentsMd", "workspace")
 MODEL_NOTE = "quickagent:model"  # the revision notes of what this module freezes
 LIVE_NOTE = "quickagent:live-model"
 
@@ -301,8 +301,8 @@ def _view(db, d, rev: dict[str, Any], created: list[dict[str, Any]]) -> dict[str
 def create_agent(db, actor: str, project: str, body: dict[str, Any]) -> dict[str, Any]:
     """＋ New Agent: a new Agent definition frozen at revision 1 (name: `name`, else the next free `Agent`, `Agent 2`
     …), with one Text output `result` written by `done`, the shared local Model and a generated Skill of its own.
-    Given, `interface`, `instructions` and `liveModel` {provider, model} are its first revision's instead (the
-    Designer's discussion creates designed Agents this way)."""
+    Given, `interface`, `instructions`, `workspace` and `liveModel` {provider, model} are its first revision's instead
+    (the Designer's discussion creates designed Agents this way)."""
     service.require_cap(db, actor, project, "edit")
     name = body.get("name")
     if name is not None and not (isinstance(name, str) and service.NAME.fullmatch(name.strip())):
@@ -314,7 +314,11 @@ def create_agent(db, actor: str, project: str, body: dict[str, Any]) -> dict[str
         content = {"interface": json.loads(json.dumps(body.get("interface", DEFAULT_IFACE))),
                    "instructions": body.get("instructions", DEFAULT_INSTRUCTIONS),
                    "model": None, "skill": None, "tools": [], "policy": None}
+        if body.get("workspace") is not None:
+            content["workspace"] = body["workspace"]
         _check_fields(db, project, want, content, {})
+        if content.get("workspace") == "read":
+            content.pop("workspace")
         if body.get("liveModel") is not None:
             model, new = live_model(db, actor, project, body["liveModel"])
         else:
@@ -346,6 +350,8 @@ def _check_fields(db, project: str, name: str, content: dict[str, Any], body: di
             errs.append(service.diag(k, f"invalid_{k}", f"{k} is a revision id"))
     from . import agentsmd
     errs += service.errors_of(agentsmd.choice_problems(content.get("agentsMd")))
+    if content.get("workspace", "read") not in ("read", "write"):
+        errs.append(service.diag("workspace", "invalid_workspace", "workspace is read or write"))
     if errs:
         raise rejected(f"the agent {name} has errors", "invalid", errs)
 
@@ -386,6 +392,8 @@ def apply_agent(db, actor: str, def_id: str, body: dict[str, Any]) -> dict[str, 
             content.pop("role", None)
         if content.get("agentsMd") is None:
             content.pop("agentsMd", None)
+        if content.get("workspace") in (None, "read"):  # read is the default: no key, the same body as before
+            content.pop("workspace", None)
         _check_fields(db, project, d["name"], content, body)
         made: list[dict[str, Any]] = []
         if body.get("liveModel") is not None:

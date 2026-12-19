@@ -717,6 +717,16 @@ async def test_teams_lists_only_fitting_forces(env):
     app, repo, team = env
     assert team['rehearsal'] is True and team['provider'] == '' and team['project_name'].startswith('Eng ')
     assert 'simulated' in team['description'].lower() and team in await ef.teams(app.app)
+    from backend.app.studio import routes as studio_routes
+
+    def workspaces(db):  # the engineer edits files in its worktree; QA only reads
+        out = {}
+        for i in service.catalog(db, service.OWNER, repo["project_id"], kind="agent"):
+            body = service.get_revision(db, service.OWNER, i["revisions"][-1]["revision"])["body"]
+            out[i["name"]] = body.get("workspace", "read")
+        return out
+    got = studio_routes._host(app.ctx, "default").session.read(workspaces)
+    assert (got["Issue engineer"], got["Independent QA"]) == ("write", "read")
     r = await app.api.post(f"/api/v1/studio/stores/default/projects/{repo['project_id']}/task-forces/starter",
                            json={"requestId": service.new_id(), "generation": (await app.api.get(
                                f"/api/v1/studio/stores/default/projects/{repo['project_id']}/task-forces")

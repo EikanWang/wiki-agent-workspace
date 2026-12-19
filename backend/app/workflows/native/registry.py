@@ -139,6 +139,8 @@ class NativeRole:
     # the agent CLI's own AGENTS.md discovery is turned off for its calls
     agents_md: tuple[tuple[str, str], ...] = ()
     isolate: bool = False
+    # the Agent may edit files of a Task Force attempt's workspace (its CLI turns there are not started read-only)
+    writes: bool = False
 
 
 @dataclass
@@ -251,6 +253,8 @@ class NativeRegistry:
                 if h.role.agents_md or h.role.isolate:
                     e["role"]["agentsMd"] = {"files": [{"name": n, "sha256": hashlib.sha256(t.encode()).hexdigest()}
                                                        for n, t in h.role.agents_md], "isolate": h.role.isolate}
+                if h.role.writes:
+                    e["role"]["workspace"] = "write"
             hs[h.name] = e
         return {"release": self.release, "format": NATIVE_FORMAT, "mode": self.mode, "model": copy.deepcopy(self.model),
                 "types": copy.deepcopy(self.types), "handlers": hs,

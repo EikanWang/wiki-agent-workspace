@@ -122,6 +122,15 @@ def _binary(fn):
     return factory
 
 
+@impl("core.textAppend")
+def text_append(desc: dict[str, Any]):
+    """`text`, a blank line, then `more`; an empty part (only whitespace) is left out, with no separator."""
+    def run(ctx, values):
+        parts = [t for t in (values.get("text") or "", values.get("more") or "") if t.strip()]
+        return NativeResult("done", {"text": "\n\n".join(p.strip("\n") for p in parts)})
+    return run
+
+
 impl("core.add")(_binary(lambda a, b: a + b))
 impl("core.max")(_binary(max))
 

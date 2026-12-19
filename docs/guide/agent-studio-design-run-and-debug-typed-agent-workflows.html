@@ -567,6 +567,13 @@ and an object <code>data</code> is refused, and the model is asked again with th
 the run's trace.</p>
 </li>
 <li>
+<p><strong>Edits files in its Task Force workspace.</strong> By default a live Agent's turns start read-only where the CLI
+supports it. Tick this for an Agent that must change code, for example the engineer of a review loop. In a
+Task Force attempt its turns then start in the attempt's workspace without that read-only request. Codex may
+write in the workspace and, in a Git worktree, commit to the repository. Leave it off for reviewers. Outside a
+Task Force the Agent still reads only. OpenCode keeps its own configured permissions either way.</p>
+</li>
+<li>
 <p><strong>AGENTS.md files.</strong> Tick <strong>Choose the AGENTS.md files this Agent is given</strong> to give the Agent instruction
 files of its own. In the Library, create an <strong>AGENTS.md</strong> component: write the Markdown, or <strong>Import from
 host</strong> (an absolute path on this server) or <strong>Upload…</strong> a file, then Freeze. Its <strong>Scope</strong> is <em>per Agent</em> (an

@@ -59,6 +59,13 @@ Skill text, typed inputs, outcome and output schema).
   host, not Studio. That covers its built-in tools, files outside the folder and the network. The host asks Codex
   for its read-only sandbox and Antigravity for plan mode. It adds no restriction for OpenCode, which applies its own
   configured permissions. `GET /stores/{store}/live` reports this per provider (`behaviour`).
+- **Agents that edit files:** an Agent body with `workspace: "write"` (default `read`, stored as no key; Apply,
+  ＋ New Agent and the inspector's **Edits files in its Task Force workspace** set it; another value is
+  `invalid_workspace`) is the one exception. In a Task Force attempt its turns start in the attempt's workspace
+  without the read-only request (`_read_only`). They get the workspace and, for a Git worktree, the repository's common
+  Git folder as writable roots (`force_runner.writable_roots`; Codex `sandbox_workspace_write.writable_roots` under
+  its configured sandbox), so it can commit. Outside a Task Force, and for every other Agent, turns stay read-only.
+  The setting is part of the frozen role (`NativeRole.writes`) and of the request (`workspace`).
 - **Replies:** the reply must be one envelope: a text `outcome` and an object `data` (`{}` when the outcome writes no
   output), nothing else. Anything else is refused with the reason (`impls.RefusedReply`; the call is recorded
   `invalid`, `malformed_reply: …`). The runtime then asks again with that reason, up to its output retries. A missing
@@ -190,6 +197,18 @@ against the board the manager reviewed before committing any changes. The summar
 answer. These are values inside the workflow; the live provider still follows the Agent's regular typed output
 contract. A template passes its Role title and instructions through the task input. It does not rewrite the
 called workflow's agents or authorize additional tools.
+
+**Worker workflows.** A template's workflow takes one Text input (`task`, `question` or `objective`, and optionally
+`evidence`) and ends at a `core.text-end@1`, a document End or a `core.text-loop-end@1` (`release.TEXT_ENDS`). The
+Text Loop End takes `text`, the Loop's `reason` and a `statusByReason` StatusMap, so a Loop whose rounds run out
+can end `partial`. Any terminal status other than `completed` fails the attempt. If the run returned a text answer
+anyway, its first 3,000 characters follow the error (`force_runner.outcome`). The next attempt's brief shows the
+latest earlier error up to 3,200 characters (older ones 800), so a retry, rework or manager update sees the open
+comments. `core.text-append@1` (`text`, `more` → `text`: the two joined by a blank line, an empty part left out)
+builds such a history in a Loop slot. The starter's **Engineer with review loop** (`force_starter.loop_graph`)
+shows the pattern: up to three rounds of an engineer Agent with `workspace: "write"` and a read-only reviewer
+(`comments`, `approved`). Approval exits `approved` → `completed`; `budget_exhausted` → `partial` with the last
+report and its open comments.
 
 Each assignment gets a fresh workflow run. The launch budget applies to that run's activation tree, including
 child workflows. The force separately bounds worker concurrency, tasks and attempts. A retry gets its own run

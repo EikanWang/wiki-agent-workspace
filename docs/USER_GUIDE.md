@@ -2789,6 +2789,11 @@ which close with Escape.
       The inspector shows this for the chosen provider. An answer that isn't one JSON object with a text `outcome`
       and an object `data` is refused, and the model is asked again with the reason. The refused reply stays in
       the run's trace.
+    - **Edits files in its Task Force workspace.** By default a live Agent's turns start read-only where the CLI
+      supports it. Tick this for an Agent that must change code, for example the engineer of a review loop. In a
+      Task Force attempt its turns then start in the attempt's workspace without that read-only request. Codex may
+      write in the workspace and, in a Git worktree, commit to the repository. Leave it off for reviewers. Outside a
+      Task Force the Agent still reads only. OpenCode keeps its own configured permissions either way.
     - **AGENTS.md files.** Tick **Choose the AGENTS.md files this Agent is given** to give the Agent instruction
       files of its own. In the Library, create an **AGENTS.md** component: write the Markdown, or **Import from
       host** (an absolute path on this server) or **Upload…** a file, then Freeze. Its **Scope** is *per Agent* (an
@@ -3209,8 +3214,11 @@ and start fresh if needed. Its usage stays unknown, and clearing a token limit d
 
 **Try it locally.** In the Task Forces **Designer**, choose **Add example team**. The local example adds
 roles, frozen workflows, templates and a team with a manager, three engineers and QA. Give the team an objective
-and launch a mission. Engineers 1 and 2 run the same workflow independently. Engineer 3 uses the same role with
-an extra review step. QA receives all three reports after acceptance. The example uses deterministic responses
+and launch a mission. Engineer 1 works in a review loop (**Engineer with review loop**): a reviewer checks each
+round and lists its actionable comments. The engineer then addresses them, for at most three rounds, until the
+reviewer approves. Engineer 2 works alone, and Engineer 3 uses the same role with one review step. QA receives
+all three reports after acceptance. If the review rounds run out, the attempt fails and its error ends with the
+last report and the open comments. A retry, a rework stage or the manager then sees what is still open. The example uses deterministic responses
 so you can follow the handoffs without a model account. To perform real work, use the live option with a
 configured provider and model, or select your own frozen workflows. Live models require **Live model calls**
 under **Runs & history → Launch**. Your provider's normal settings and usage charges apply.
@@ -3291,8 +3299,8 @@ revision and save the team. Existing missions keep their original revisions.
 
 1. In the project's **Library**, create and freeze a Role such as *Grade 6 engineer*. In the project Designer,
    freeze a workflow with a Text input named `task`, `question` or `objective`, optionally `evidence` (Text),
-   and a Text End. Connect the input to the agent that should receive the assignment. The workflow can call other
-   workflows. Its internal agents keep their models, skills, policies and tools.
+   and a Text End or a **Text Loop End**. Connect the input to the agent that should receive the assignment.
+   The workflow can call other workflows. Its internal agents keep their models, skills, policies and tools.
 2. Make a template for each combination of role, workflow and instructions. Use **Duplicate** to
    pair the same Grade 6 role with development and investigation workflows. Give the manager a template
    whose workflow can plan and summarize. [Manager replies](AGENT_STUDIO.md#task-forces) shows the expected format.

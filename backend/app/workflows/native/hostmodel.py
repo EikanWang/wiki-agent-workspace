@@ -72,7 +72,7 @@ class HostAgentModel:
 
     async def _turn(self, sid: str, prompt: str, cwd: Path | None, timeout: float,
                     remote: dict[str, Any] | None = None, isolate: bool = False,
-                    attachments: list[str] | None = None) -> tuple[str, str]:
+                    attachments: list[str] | None = None, writable: list[Path] | None = None) -> tuple[str, str]:
         from ...models import Job, JobEvent
 
         if self.ctx.jobs is None:
@@ -90,6 +90,9 @@ class HostAgentModel:
 
         context = ({"_remote": remote, "_skill_list": []} if remote else
                    {"_cwd": str(cwd), "_read_only": True, "_skill_list": []})
+        if writable is not None and not remote:  # an Agent that edits its task force workspace: these folders only
+            context.pop("_read_only")
+            context["_writable"] = [str(p) for p in writable]
         if isolate:  # the Agent was given its AGENTS.md files: the CLI's own discovery is off where it can be
             context["_isolate"] = "instructions"
         if attachments:  # the call's pictures, as the CLI's image attachments (copied to a machine by the runner)
@@ -120,13 +123,16 @@ class HostAgentModel:
     async def invoke(self, request: dict[str, Any], tools: Any, *, profile: dict[str, Any] | None = None,
                      observe: Callable[[dict[str, Any]], None] | None = None,
                      remote: dict[str, Any] | None = None, cwd: Path | None = None,
-                     pictures: list[tuple[str, str, bytes]] | None = None) -> dict[str, Any]:
+                     pictures: list[tuple[str, str, bytes]] | None = None,
+                     writable: list[Path] | None = None) -> dict[str, Any]:
         """`remote`: the `_remote` context of a turn on a machine (`studio.machine.remote_context`): the machine's
         own CLI answers there, in its folder (no local scratch folder, no local CLI needed). `cwd`: the existing
         folder a local turn starts in instead of a new scratch folder (a task force attempt's workspace).
         `pictures`: (name, media type, bytes) the request's data names, in order: each call writes its own files
         (`<sandbox>/.attachments/<call>/<n>-<name>.<ext>`, removed after the call) as the CLI's image attachments, and the
-        prompt lists them in that order. A CLI whose turn takes no picture (OpenCode's server mode) is refused."""
+        prompt lists them in that order. A CLI whose turn takes no picture (OpenCode's server mode) is refused.
+        `writable`: the folders a local turn may change (an Agent that edits its task force workspace): the turn is
+        not started read-only and Codex gets them as its writable roots; None (the default) starts it read-only."""
         from ...models import AgentSession
         from ...sessions import ModelChoiceIn, SessionService
         from ..engine import Fail
@@ -185,7 +191,7 @@ class HostAgentModel:
             while True:
                 jid, text = await self._turn(sess.id, prompt, cwd, float(st.get("timeoutSeconds") or 300), remote,
                                              bool((request.get("agentsMd") or {}).get("isolate")),
-                                             attached if rounds == 0 else None)
+                                             attached if rounds == 0 else None, writable)
                 if "observed" not in obs:
                     seen = self._observed(jid)
                     obs |= {"observed": {**seen, "session": sess.id, "job": jid}, "reproducible": False,

@@ -1,15 +1,20 @@
 """The one-click Task Force starter of a project: an engineering team (a manager, three engineer slots, one of them
-on a reviewed workflow, and QA) made of ordinary frozen Studio components, added to the project's Task Force
-library, ready to launch.
+in a review loop and one on a reviewed workflow, and QA) made of ordinary frozen Studio components, added to the
+project's Task Force library, ready to launch.
 
-It makes three Studio Roles (manager, engineer, QA), four project Agents and four frozen workflows, each workflow
-taking one Text input `task` and returning a Text End (what `force_catalog` accepts as a template workflow):
+It makes three Studio Roles (manager, engineer, QA), six project Agents and five frozen workflows, each workflow
+taking one Text input `task` and returning a Text End or a Text Loop End (what `force_catalog` accepts as a template
+workflow):
 
 - `Engineering manager`: the manager Agent;
 - `Engineer`: one engineer Agent;
 - `Engineer with review`: the engineer, then a reviewer Agent over the task and the engineer's draft (pinned by the
   third engineer slot's override template);
-- `QA check`: the QA Agent.
+- `QA check`: the QA Agent;
+- `Engineer with review loop` (`loop_graph`, pinned by the first engineer slot's override template): up to `ROUNDS`
+  rounds of an engineer Agent that edits files (`workspace: "write"`) and a read-only reviewer Agent that lists its
+  actionable comments and says whether it approves. The comments build up in a Loop slot; approval ends the run
+  completed, rounds that run out end it partial with the open comments (a failed attempt, retried or reworked).
 
 Without `liveModel` every Agent pins the project's shared local Model (`quickagent.shared_model`, the deterministic
 expression provider). The workers bind the Skill `quickagent` generates for them (a deterministic report over their
@@ -38,6 +43,14 @@ from .service import bad, rejected
 PORT = "task"
 IFACE = {"inputs": {PORT: "Text"}, "outputs": {"result": "Text"}, "outcomes": {"done": ["result"]}}
 REVIEW_IFACE = {"inputs": {PORT: "Text", "draft": "Text"}, "outputs": {"result": "Text"}, "outcomes": {"done": ["result"]}}
+# the review loop: the engineer gets the review comments so far; the reviewer says whether any comment is actionable
+LOOP_ENGINEER_IFACE = {"inputs": {PORT: "Text", "comments": "Text"}, "outputs": {"result": "Text"},
+                       "outcomes": {"done": ["result"]}}
+LOOP_REVIEW_IFACE = {"inputs": {PORT: "Text", "draft": "Text"}, "outputs": {"comments": "Text", "approved": "Boolean"},
+                     "outcomes": {"done": ["comments", "approved"]}}
+ROUNDS = 3  # review rounds of the review loop
+LOOP_STATUS = {"approved": "completed", "budget_exhausted": "partial"}
+LOOP_RETURNS = ("completed", "partial")  # every status the Text Loop End may return
 NOTE = "forcestarter"
 PHASES = ("plan", "update", "summary")
 
@@ -72,7 +85,8 @@ ROLES = {"manager": "Engineering manager", "engineer": "Software engineer", "qa"
 
 MANAGER_TEXT = (
     "You lead a small engineering team: an Engineers pool of three slots (engineers:1, engineers:2, engineers:3; the "
-    "third works on a reviewed workflow) and a QA pool (qa:1). When you plan, split the objective into independent "
+    "first works in a review loop until no actionable review comment is left, the third on a reviewed workflow) and a "
+    "QA pool (qa:1). When you plan, split the objective into independent "
     "engineering tasks, one per engineer so they work in parallel, then one QA task that depends on all of them and "
     "checks each result against its acceptance criteria. Example plan: " + json.dumps(PLAN, separators=(",", ":"))
     + "\nWhen you update, retry or revise a failed task with a note saying what to change. When you summarize, say "
@@ -81,6 +95,13 @@ ENGINEER_TEXT = ("You are a software engineer of the team. Do exactly the task o
                  "criteria, use the results of the tasks it depends on, and answer with a concise report of what you "
                  "did and how it meets the criteria.")
 REVIEWED_TEXT = ENGINEER_TEXT + " A reviewer checks your draft before it is submitted."
+LOOP_ENGINEER_TEXT = (ENGINEER_TEXT + " A reviewer checks every round of your work. The comments input holds the "
+                      "review comments of the earlier rounds, oldest first (empty in the first round): address every "
+                      "open one, in the workspace when you have one, and say in your report how you addressed each.")
+LOOP_REVIEWER_TEXT = ("You review an engineer's work on the task against its acceptance criteria and the code or text "
+                      "it changed. Do not change anything yourself. List every actionable comment in comments, one per "
+                      "line, with where it applies and what to change; approved is true only when no actionable "
+                      "comment is left (then comments says so in one line).")
 REVIEWER_TEXT = ("You review an engineer's draft against the task's acceptance criteria. Answer with the final "
                  "report: the draft, corrected where it misses a criterion, and a line saying what you changed.")
 QA_TEXT = ("You are the QA engineer of the team. Check each result your brief gives you against its acceptance "
@@ -130,9 +151,12 @@ def _canned_manager(db, actor: str, project: str, name: str) -> dict[str, Any]:
     return {"definition": d["def_id"], "revision": rev["revision"], "handler": release.agent_handler_name(rev["revision"])}
 
 
-def _agent(db, actor: str, project: str, name: str, iface: dict[str, Any], text: str, live: Any) -> dict[str, Any]:
+def _agent(db, actor: str, project: str, name: str, iface: dict[str, Any], text: str, live: Any,
+           writes: bool = False) -> dict[str, Any]:
     body: dict[str, Any] = {"name": qa._free_name(db, project, "agent", name), "interface": json.loads(json.dumps(iface)),
                             "instructions": text}
+    if writes:  # its live CLI may edit the files of a Task Force attempt's workspace
+        body["workspace"] = "write"
     if live is not None:
         body["liveModel"] = live
     return qa.create_agent(db, actor, project, body)
@@ -153,6 +177,54 @@ def _graph(steps: list[tuple[str, dict[str, Any], dict[str, str]]]) -> tuple[dic
     body = {"schemaVersion": 4, "registry": "studio@1", "entry": steps[0][0], "returns": ["completed"],
             "data": data, "nodes": nodes}
     layout = {"nodes": {nid: {"x": 280 * i, "y": 0} for i, nid in enumerate(nodes)}}
+    return body, layout
+
+
+def loop_graph(engineer: str, reviewer: str, rounds: int = ROUNDS) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The review loop over the Agent handlers `engineer` and `reviewer`: in each of at most `rounds` rounds the
+    engineer works on the task with the review comments so far (a slot that `core.text-append@1` builds up), then the
+    reviewer judges the work. Approved leaves the loop with the engineer's report (completed); when the rounds run out
+    the Text Loop End returns the last report and its open comments with status partial (a failed attempt)."""
+    t = {"type": "Text"}
+    body = {
+        "schemaVersion": 4, "registry": "studio@1", "entry": "Rounds", "returns": list(LOOP_RETURNS),
+        "data": {PORT: {"type": "Text", "input": PORT}, "no_comments": {"type": "Text", "literal": ""},
+                 "open_heading": {"type": "Text", "literal": "Open review comments:"},
+                 "statusByReason": {"type": "StatusMap", "literal": dict(LOOP_STATUS)},
+                 "final": t, "why": {"type": "ExitReason"}, "text": t},
+        "nodes": {
+            "Rounds": {
+                "kind": "loop", "entry": "Engineer", "maxIterations": rounds, "iteration": "round",
+                "slots": {"comments": {"initial": "no_comments", "current": "comments_so_far",
+                                       "feedback": {"Engineer": "comments_next"}}},
+                "data": {"round": {"type": "Iteration"}, "comments_so_far": t, "engineer_result": t,
+                         "review_comments": t, "approved": {"type": "Boolean"}, "comments_next": t,
+                         "open_comments": t, "report": t, "verdict": t},
+                "nodes": {
+                    "Engineer": {"kind": "agent", "handler": engineer,
+                                 "in": {PORT: PORT, "comments": "comments_so_far"},
+                                 "out": {"result": "engineer_result"}, "next": {"done": {"node": "Reviewer"}}},
+                    "Reviewer": {"kind": "agent", "handler": reviewer, "in": {PORT: PORT, "draft": "engineer_result"},
+                                 "out": {"comments": "review_comments", "approved": "approved"},
+                                 "next": {"done": {"node": "History"}}},
+                    "History": {"kind": "task", "handler": "core.text-append@1",
+                                "in": {"text": "comments_so_far", "more": "review_comments"},
+                                "out": {"text": "comments_next"}, "next": {"done": {"node": "Open"}}},
+                    "Open": {"kind": "task", "handler": "core.text-append@1",
+                             "in": {"text": "open_heading", "more": "review_comments"},
+                             "out": {"text": "open_comments"}, "next": {"done": {"node": "Report"}}},
+                    "Report": {"kind": "task", "handler": "core.text-append@1",
+                               "in": {"text": "engineer_result", "more": "open_comments"},
+                               "out": {"text": "report"}, "next": {"done": {"node": "Approved"}}},
+                    "Approved": {"kind": "branch", "in": {"selector": "approved"}, "out": {"selected": "verdict"},
+                                 "next": {"true": {"exit": "approved"}, "false": {"repeat": "Engineer"}}}},
+                "publish": {"approved": {"text": "engineer_result"}, "budget_exhausted": {"text": "report"}},
+                "out": {"text": "final", "reason": "why"},
+                "next": {"approved": "End", "budget_exhausted": "End"}},
+            "End": {"kind": "end", "handler": "core.text-loop-end@1",
+                    "in": {"text": "final", "reason": "why", "statusByReason": "statusByReason"},
+                    "out": {"text": "text"}}}}
+    layout = {"nodes": {"Rounds": {"x": 0, "y": 0}, "End": {"x": 320, "y": 0}}}
     return body, layout
 
 
@@ -202,6 +274,10 @@ def create(db, actor: str, project: str, body: dict[str, Any]) -> dict[str, Any]
         eng = _agent(db, actor, project, "Engineer", IFACE, ENGINEER_TEXT, live)
         rvw = _agent(db, actor, project, "Code reviewer", REVIEW_IFACE, REVIEWER_TEXT, live)
         qae = _agent(db, actor, project, "QA engineer", IFACE, QA_TEXT, live)
+        leng = _agent(db, actor, project, "Looping engineer", LOOP_ENGINEER_IFACE, LOOP_ENGINEER_TEXT, live,
+                      writes=True)
+        lrvw = _agent(db, actor, project, "Loop reviewer", LOOP_REVIEW_IFACE, LOOP_REVIEWER_TEXT, live)
+        looped, looped_layout = loop_graph(leng["handler"], lrvw["handler"])
         wf = {
             "manager": _workflow(db, actor, project, "Engineering manager", [("Manager", mgr, {PORT: PORT})]),
             "engineer": _workflow(db, actor, project, "Engineer", [("Engineer", eng, {PORT: PORT})]),
@@ -209,6 +285,8 @@ def create(db, actor: str, project: str, body: dict[str, Any]) -> dict[str, Any]
                                   [("Engineer", eng, {PORT: PORT}),
                                    ("Reviewer", rvw, {PORT: PORT, "draft": "engineer_result"})]),
             "qa": _workflow(db, actor, project, "QA check", [("QA", qae, {PORT: PORT})]),
+            "looped": _freeze(db, actor, project, "workflow", "Engineer with review loop", looped,
+                              looped_layout)["revision"],
         }
         tids = {t["id"] for t in cat["templates"]}
         tnames = {t["name"] for t in cat["templates"]}
@@ -220,13 +298,14 @@ def create(db, actor: str, project: str, body: dict[str, Any]) -> dict[str, Any]
         made = [template("manager", "Engineering manager", "manager", "manager", MANAGER_TEXT),
                 template("engineer", "Engineer", "engineer", "engineer", ENGINEER_TEXT),
                 template("engineer-reviewed", "Engineer (reviewed)", "engineer", "reviewed", REVIEWED_TEXT),
-                template("qa", "QA engineer", "qa", "qa", QA_TEXT)]
-        m, e, r, q = (t["id"] for t in made)
+                template("qa", "QA engineer", "qa", "qa", QA_TEXT),
+                template("engineer-review-loop", "Engineer (review loop)", "engineer", "looped", LOOP_ENGINEER_TEXT)]
+        m, e, r, q, lp = (t["id"] for t in made)
         force = {"id": _free({f["id"] for f in cat["forces"]}, "engineering-team", "-"),
                  "name": _free({f["name"] for f in cat["forces"]}, "Engineering team", " "), "version": 0,
                  "manager": m,
                  "pools": [{"id": ENGINEERS, "name": "Engineers", "template": e, "min": 0, "max": 3, "concurrency": 3,
-                            "overrides": {"3": r}},
+                            "overrides": {"1": lp, "3": r}},
                            {"id": QA, "name": "QA", "template": q, "min": 0, "max": 1, "concurrency": 1}],
                  "concurrency": 4, "budget": 64, "maxTasks": 16, "maxAttempts": 2, "review": False,
                  "failFast": False}
