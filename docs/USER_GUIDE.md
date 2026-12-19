@@ -3053,6 +3053,13 @@ which close with Escape.
       so with **Retry** and **Use an empty form**. Choosing another start meanwhile wins.
     - A version whose type does not match the chosen revision's input is dropped, and so is a typed value of an input
       that is gone or changed type.
+    - A version keeps the revision of its project type it was saved under. If the workflow reads the same type name
+      at another revision, the launch checks the version against the workflow's revision first: a different unit
+      anywhere in the value (for example ms where the workflow reads µs) is refused with `incompatible_unit`, naming
+      the input, the field and both units, because units never convert. A value that does not fit the workflow's
+      revision (a field it does not know) is refused too. Nothing is started; save the value again under the
+      workflow's revision, or adopt the new type revision in the workflow. Compatible changes, such as an optional
+      field the value doesn't use, still launch.
   - **Inputs**: one field per run input of the chosen revision, with its type and the nodes that read it. The field
     fits the type. A `MixedMessage` lets you combine a prompt, images and documents as in **Interact**.
     A prompt, question, task or notes input is a multi-line text box. An input named like a folder,
