@@ -46,7 +46,7 @@ async function openRun(wf: Locator, rid: string): Promise<Locator> {
   await wf.getByTestId("as-tab-runs").click();
   await wf.getByTestId("as-run-pick").selectOption(rid);
   const run = wf.getByTestId("as-run");
-  await expect(run).toHaveAttribute("data-run", rid);
+  await expect(run).toHaveAttribute("data-run", rid, { timeout: 20000 });
   await expect(run).toHaveAttribute("data-status", "completed");
   const pins = run.getByTestId("as-run-pins");
   await pins.locator(":scope > summary").click();

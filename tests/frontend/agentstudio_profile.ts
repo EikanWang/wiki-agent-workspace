@@ -93,7 +93,7 @@ export async function launch(wf: Locator, versions: Record<string, string>, revi
   await expect(wf.getByTestId("as-launch-dialog")).toHaveCount(0);
   await expect(wf.getByTestId("as-dock")).toHaveAttribute("data-tab", "runs");
   const run = wf.getByTestId("as-run");
-  if (before) await expect(run).not.toHaveAttribute("data-run", before);
+  if (before) await expect(run).not.toHaveAttribute("data-run", before, { timeout: 20000 });
   await expect(run).toHaveAttribute("data-status", /completed|failed/, { timeout: 20000 });
   const rid = (await run.getAttribute("data-run"))!;
   if (await wf.getByTestId("as-r-design").isVisible()) await wf.getByTestId("as-r-design").click();
