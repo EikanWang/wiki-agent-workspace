@@ -926,10 +926,12 @@ Task Forces that implement and then verify with separate engineer and QA pools a
 have none, **Create a ready-made team**: select the **Studio project**, an optional **Team name**
 and the **Team type**, then **Create and use team**. A **Rehearsal (simulated)** team produces canned
 replies and changes no code, so its runs cannot reach a verified commit or a pull request. Use it to see
-how work is queued and dispatched. A **Live** team needs a **Provider** and, optionally, a **Model**; it
-calls that provider and may incur charges. Each team is listed with its project and either its provider
-or **Rehearsal (simulated)**. Changing a repository's team, checkout, base branch or setup affects queued
-and future missions; running missions keep what they started with.
+how work is queued and dispatched. A **Live** team needs a **Provider**; it calls that provider and may
+incur charges. Its **Model** menu lists the provider's models. Keep **Provider default**, pick one, or
+choose **Other…** and type a **Model ID**. If the list can't be loaded, the default and **Other…** are
+still offered. Each team is listed with its project and either its provider or **Rehearsal (simulated)**.
+Changing a repository's team, checkout, base branch or setup affects queued and future missions; running
+missions keep what they started with.
 
 **Run work.** In **Backlog**, **Queue** one item, or tick several and use **Queue N**, **Hold N** or
 **Priority**. After a bulk action Engineering says how many items were queued, released from a hold and

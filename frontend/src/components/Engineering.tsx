@@ -4,9 +4,10 @@
    checks every one. Actions that start agents, write to GitHub or widen automation ask first. */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type React from "react";
-import { ApiError } from "../api";
+import { ApiError, type ModelList } from "../api";
 import { EngineeringTriage, type WithItems } from "../EngineeringTriage";
 import { confirmAction } from "./Confirm";
+import { providerModels } from "./ModelChoice";
 import { usePersistentState } from "../persist";
 import {
   BASE_RE, type Candidate, createTeam, dispatch, disputedIdentity, missingLaunch, projects, type Projects, releases, removeRepo, replaceCheckout, unlanded, usage, type Usage,
@@ -1175,6 +1176,9 @@ function TeamPicker({ ctx, repo }: { ctx: Ctx; repo: Repo }) {
   );
 }
 
+// The Model menu's entry for an ID the provider's list lacks ("" is the provider's default).
+const OTHER_MODEL = "__custom__";
+
 function CreateTeam({ ctx, repo, close }: { ctx: Ctx; repo: Repo; close: () => void }) {
   const [options, setOptions] = useState<Projects>();
   const [error, setError] = useState("");
@@ -1183,6 +1187,9 @@ function CreateTeam({ ctx, repo, close }: { ctx: Ctx; repo: Repo; close: () => v
   const [live, setLive] = useState(false);
   const [provider, setProvider] = useState("");
   const [model, setModel] = useState("");
+  const [typed, setTyped] = useState(false);
+  const [list, setList] = useState<ModelList>();
+  const [listError, setListError] = useState("");
   useEffect(() => {
     let current = true;
     projects().then((result) => {
@@ -1197,11 +1204,25 @@ function CreateTeam({ ctx, repo, close }: { ctx: Ctx; repo: Repo; close: () => v
     });
     return () => { current = false; };
   }, [repo.project_id]);
+  useEffect(() => {
+    if (!live || !provider) return;
+    let current = true;
+    providerModels(provider).then((result) => {
+      if (current) { setList(result); setListError(""); }
+    }).catch((e) => {
+      if (current) { setList(undefined); setListError(errText(e)); }
+    });
+    return () => { current = false; };
+  }, [live, provider]);
   if (error) return <div role="alert" className="eng-error">{error}</div>;
   if (!options) return <p>Loading projects…</p>;
   if (!options.projects.length) return <p>No project yet. Open Agent Studio to set up the default workspace and create a project first. <button className="btn" onClick={() => ctx.onOpenStudio("")}>Open Agent Studio</button></p>;
   const canLive = options.live_enabled && !!options.providers.length;
   const busy = ctx.busy(`repo:${repo.id}`);
+  const loadingModels = !list && !listError;
+  const pickProvider = (p: string) => { setProvider(p); setModel(""); setTyped(false); setList(undefined); setListError(""); };
+  const pickModel = (v: string) => { setTyped(v === OTHER_MODEL); setModel(v === OTHER_MODEL ? "" : v); };
+  const modelNote = listError ? `Couldn’t load the models of ${provider} (${listError}). Use Provider default or enter an ID under Other…` : list?.note;
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (live && !(await confirmAction({ title: `Use a live team on ${repo.slug}?`, confirmLabel: "Create and use team", danger: false,
@@ -1224,12 +1245,18 @@ function CreateTeam({ ctx, repo, close }: { ctx: Ctx; repo: Repo; close: () => v
         <option value="rehearsal">Rehearsal (simulated)</option><option value="live" disabled={!canLive}>Live</option>
       </select></label>
       {live && <>
-        <label className="eng-field">Provider<select value={provider} onChange={(e) => setProvider(e.target.value)}>
+        <label className="eng-field">Provider<select value={provider} onChange={(e) => pickProvider(e.target.value)}>
           {options.providers.map((p) => <option key={p}>{p}</option>)}
         </select></label>
-        <label className="eng-field">Model<input value={model} onChange={(e) => setModel(e.target.value)} placeholder="Provider default" /></label>
+        <label className="eng-field">Model<select value={typed ? OTHER_MODEL : model} disabled={loadingModels || list?.can_select_model === false} onChange={(e) => pickModel(e.target.value)}>
+          <option value="">{loadingModels ? "Loading models…" : `Provider default${list?.default_model ? ` (${list.default_model})` : ""}`}</option>
+          {list?.models.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+          <option value={OTHER_MODEL}>Other…</option>
+        </select></label>
+        {typed && <label className="eng-field">Model ID<input value={model} onChange={(e) => setModel(e.target.value)} placeholder="Provider default" /></label>}
       </>}
     </div>
+    {live && modelNote && <p className="small" role="status">{modelNote}</p>}
     {!live && <p className="small">Rehearsal replies are simulated. The team changes no code.{!canLive && " Live providers are unavailable."}</p>}
     <div className="eng-actions"><button className="btn primary" disabled={busy}>Create and use team</button>
       <button className="btn" type="button" onClick={close}>Cancel</button></div>

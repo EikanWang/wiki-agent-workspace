@@ -460,6 +460,13 @@ async function intercept(page: Page, path: string) {
   return { pending };
 }
 
+// The model list of a live provider (GET /providers/{name}/models), or the HTTP status of a read that fails.
+async function modelList(page: Page, provider: string, list: Json | number) {
+  await page.route(`**/api/v1/providers/${provider}/models`, (route) => typeof list === "number"
+    ? route.fulfill({ status: list, json: { error: { code: "PROVIDER_FAILED", message: `${provider} is not answering`, details: {} } } })
+    : route.fulfill({ json: { provider, models: [], variants: [], can_select_model: true, default_model: null, default_variant: null, note: null, ...list } }));
+}
+
 test("Engineering meaningful actions drive overview, bulk eligibility and GitHub policy notices", async ({ page }) => {
   const pr = { status: "review", pr_number: 9, pr_state: "open", pr_base: "main", head_sha: SHA, published_sha: SHA, ci: "passed", approved: true };
   const items = [item({ id: "queued", status: "queued" }), item({ id: "held", status: "held", number: 2, held_from: "queued" }),
@@ -2487,16 +2494,57 @@ test("Engineering creates and assigns simulated and live Studio teams", async ({
   }
   await page.getByTestId("eng-nav-teams").click();
   expect(f.calls.map((c) => c.body)).toEqual([{ project_id: "p", name: "Practice" }, { project_id: "p", team_id: "team0" }]);
+  await modelList(page, "local", { models: [{ id: "small", label: "Small" }] });
+  await modelList(page, "other", { models: [{ id: "fast", label: "Fast" }] });
   await create.click();
   await page.getByLabel("Team type").selectOption("live");
   const provider = page.getByTestId("eng-team-r1").getByRole("combobox", { name: "Provider" });
   await expect(provider).toBeVisible();
   await provider.selectOption("other");
-  await page.getByTestId("eng-team-r1").getByRole("textbox", { name: "Model" }).fill("fast");
+  await page.getByTestId("eng-team-r1").getByRole("combobox", { name: "Model" }).selectOption("Fast");
   await page.getByRole("button", { name: "Create and use team" }).click();
   await expect(page.getByTestId("confirm-dialog")).toContainText("send issue text and code to other");
   await page.getByTestId("confirm-ok").click();
   await expect(page.getByTestId("eng-team-select-r1")).toHaveValue("p::team1");
   await expect(page.getByTestId("eng-team-select-r1").locator("option:checked")).toHaveText("Engineering issues · Widgets · other");
   expect(f.calls.slice(2).map((c) => c.body)).toEqual([{ project_id: "p", provider: "other", model: "fast" }, { project_id: "p", team_id: "team1" }]);
+});
+
+test("Engineering live teams take a model from the provider's list, its default or a typed ID", async ({ page }) => {
+  const f = await fake(page, { repos: [repo()], options: { projects: [{ project_id: "p", name: "Widgets" }], live_enabled: true, providers: ["local", "quiet", "other"] } });
+  await modelList(page, "local", { default_model: "local/a", models: [{ id: "local/a", label: "Local A", default: true }, { id: "local/b", label: "Local B" }] });
+  await modelList(page, "quiet", { note: "The provider did not return a model list; type a model id manually." });
+  await modelList(page, "other", 502);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/api/v1/providers/local/models", async (route) => { await held; await route.fallback(); });
+  await login(page);
+  await open(page, "teams");
+  const panel = page.getByTestId("eng-team-r1");
+  await page.getByRole("button", { name: "Create a ready-made team" }).click();
+  await page.getByLabel("Team type").selectOption("live");
+  const provider = panel.getByRole("combobox", { name: "Provider" });
+  const model = panel.getByRole("combobox", { name: "Model" });
+  await expect(model).toBeDisabled();
+  await expect(model.locator("option:checked")).toHaveText("Loading models…");
+  release();
+  await expect(model).toBeEnabled();
+  await expect(model.locator("option")).toHaveText(["Provider default (local/a)", "Local A", "Local B", "Other…"]);
+  await model.selectOption("Local B");
+  // another provider starts again from its default, with its own list
+  await provider.selectOption("quiet");
+  await expect(model).toHaveValue("");
+  await expect(model.locator("option")).toHaveText(["Provider default", "Other…"]);
+  await expect(panel.getByRole("status")).toHaveText("The provider did not return a model list; type a model id manually.");
+  // a list that cannot be read still offers the default and a typed ID
+  await provider.selectOption("other");
+  await expect(panel.getByRole("status")).toContainText("Couldn’t load the models of other (other is not answering)");
+  await expect(model).toBeEnabled();
+  await expect(model.locator("option")).toHaveText(["Provider default", "Other…"]);
+  await model.selectOption("Other…");
+  await panel.getByRole("textbox", { name: "Model ID" }).fill("custom/model-1");
+  await page.getByRole("button", { name: "Create and use team" }).click();
+  await page.getByTestId("confirm-ok").click();
+  await expect(page.getByTestId("eng-team-select-r1")).toHaveValue("p::team0");
+  expect(f.calls.map((c) => c.body)).toEqual([{ project_id: "p", provider: "other", model: "custom/model-1" }, { project_id: "p", team_id: "team0" }]);
 });
