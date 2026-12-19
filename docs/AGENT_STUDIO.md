@@ -83,6 +83,10 @@ Skill text, typed inputs, outcome and output schema).
   output), nothing else. Anything else is refused with the reason (`impls.RefusedReply`; the call is recorded
   `invalid`, `malformed_reply: …`). The runtime then asks again with that reason, up to its output retries. A missing
   or non-object `data` is never read as `{}`.
+- **Time limit:** one call may take the Model's `timeoutSeconds` (10..3600, default 300; an Engineering ready-made
+  team's Model: 3500 unless chosen otherwise) and 30 s more (`HostCliProvider.call_seconds`). The Agent's step may
+  take as long as the reply and its one re-ask (`runtime.attempt_limit`: 660 s with the default, 7,060 s at 3500 s),
+  when that is longer than the run's attempt timeout. A slower step is retried like any other late attempt.
 
 It's an explicit opt-in per Agent; nothing global changes. The host's settings decide:
 - `[workflows] live_models` must be on, and the provider must be enabled. Otherwise Apply refuses (`live_off`,
@@ -214,10 +218,12 @@ called workflow's agents or authorize additional tools.
 **Worker workflows.** A template's workflow takes one Text input (`task`, `question` or `objective`, and optionally
 `evidence`) and ends at a `core.text-end@1`, a document End or a `core.text-loop-end@1` (`release.TEXT_ENDS`). The
 Text Loop End takes `text`, the Loop's `reason` and a `statusByReason` StatusMap, so a Loop whose rounds run out
-can end `partial`. Any terminal status other than `completed` fails the attempt. If the run returned a text answer
-anyway, its first 3,000 characters follow the error (`force_runner.outcome`). The next attempt's brief shows the
-latest earlier error up to 3,200 characters (older ones 800), so a retry, rework or manager update sees the open
-comments. `core.text-append@1` (`text`, `more` → `text`: the two joined by a blank line, an empty part left out)
+can end `partial`. Any terminal status other than `completed` fails the attempt. The error says why the run ended:
+the message of its failure, which names the step (`the run ended failed: Work: the attempt took 700 s (limit 660 s)
+(after 2 retries)`), else its error code or exit reason. If the run returned a text answer anyway, its first 3,000
+characters follow the error (`force_runner.outcome`). The next attempt's brief shows the latest earlier error up
+to 3,200 characters (older ones 800), so a retry, rework or manager update sees the open comments.
+`core.text-append@1` (`text`, `more` → `text`: the two joined by a blank line, an empty part left out)
 builds such a history in a Loop slot. The starter's **Engineer with review loop** (`force_starter.loop_graph`)
 shows the pattern: up to three rounds of an engineer Agent with `workspace: "write"` and a read-only reviewer
 (`comments`, `approved`). Approval exits `approved` → `completed`; `budget_exhausted` → `partial` with the last
@@ -890,8 +896,10 @@ values per Round, usage per attempt, and the recorded Round boundaries; a bounda
 
 A task attempt that outlasts its descriptor's attempt timeout on the store clock is retried as a new attempt of the
 same operation on the same input versions; a result that arrives later for the timed-out attempt is recorded once as
-a discarded `late` step and changes nothing. The timeout is the attempt's lease: a result that arrives at or after
-it is expired (also when it arrives exactly at the deadline), and its reply is not reused by the retry. When another
+a discarded `late` step and changes nothing. The attempt timeout is the run policy's (60 s; on a machine, 4 × its
+`timeoutSeconds`), or for an Agent on a live Model the time its calls may take, when that is longer (**Live Models**
+above). The timeout is the attempt's lease: a result that arrives at or after it is expired (also when it arrives
+exactly at the deadline), and its reply is not reused by the retry. When another
 worker moved the run on during an adapter call (a sibling arm's return), the worker rereads the run and commits its
 result there if the operation, its attempt and its input versions are unchanged, without calling the provider again
 (also when the reread ends after the lease, because the result arrived in time). Any other error while committing an

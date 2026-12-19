@@ -4,6 +4,7 @@ nested workflow, start in that workspace: an empty scratch folder per attempt (a
 folder per mission, or a Git worktree per task that leaves the user's checkout untouched. The CLI is the fake
 opencode of tests/fakes: no live call, no credential."""
 import asyncio
+import datetime as dt
 import json
 import os
 import subprocess
@@ -172,6 +173,48 @@ async def test_outcomes_lookup_and_normal_runs(running_app, settings, stubs):
                                                                  "requestId": "plain"})
     assert force_runner.cwd_of(host, plain["run"]) is None
     runs.cancel(host, service.OWNER, plain["run"])
+
+
+class Clock:
+    """The runs' clock: a test says how long each agent call takes on it."""
+
+    def __init__(self):
+        self.t = 1_900_000_000.0
+
+    def now(self):
+        return dt.datetime.fromtimestamp(self.t, dt.timezone.utc)
+
+    def advance(self, seconds):  # a retry's delay passes on this clock, never on the wall clock
+        self.t += seconds
+
+
+async def test_a_live_agent_step_may_take_as_long_as_its_calls_and_a_failed_run_says_why(running_app, settings, stubs,
+                                                                                         monkeypatch):
+    """Issue #8: a step of a live Agent may take as long as its calls may (an answer and one re-ask, each within the
+    Model's 300 s and a 30 s margin: 660 s), not the run policy's 60 s. A slower step is retried, and when its retries
+    are spent the attempt's error is the run's own message, not only its exit reason."""
+    from backend.app.studio.impls import hostcli
+
+    ctx, host, p, work, _ = await _app(running_app, settings)
+    host.clock = clock = Clock()
+    real, took = hostcli.HostCliProvider.answer, []
+
+    def slow(self, *args, **kwargs):
+        got = real(self, *args, **kwargs)
+        clock.t += took[-1]
+        return got
+
+    monkeypatch.setattr(hostcli.HostCliProvider, "answer", slow)
+    m, task = mission(p, [template("solo", work)]), {"id": "t1", "title": "slow"}
+    _queue("in time", "late", "late again", "too late")
+    took.append(200)
+    _, out = await _run(ctx, host, m, task, attempt("a1", "solo"))
+    assert out == {"status": "completed", "output": "in time"} and len(_turns()) == 1
+    took.append(661)
+    _, out = await _run(ctx, host, m, task, attempt("a2", "solo"))
+    assert out == {"status": "failed",
+                   "error": "the run ended failed: Work: the attempt took 661 s (limit 660 s) (after 2 retries)"}
+    assert len(_turns()) == 4  # each late answer was discarded and the step asked again
 
 
 def _stub(tmp_path):

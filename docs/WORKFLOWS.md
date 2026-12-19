@@ -304,10 +304,14 @@ The list also has the fields and views the inputs can draw on. The inspectors ar
   effect. If the provider can't say whether the effect exists, the run ends `blocked / effect_unknown`.
 - **Policy** (pinned with the run): 2 retries with delays of 1 s and 2 s, 60 s per attempt and 20 tool calls per
   invocation. Fixture runs count these on the virtual clock. Exhausted retries fail with `retry_exhausted`, and too
-  many tool calls with `tool_limit`. An attempt that took more than 60 s is retried (exactly 60 s is in time). An
-  error while committing an answered attempt fails the run `handler_error` and never sends the attempt again. Agent
-  Studio's host opts into stricter rules on the same engine (`Engine.strict_deadline`, `revalidate_commits`,
-  `consume_failed_events`, see [AGENT_STUDIO.md](AGENT_STUDIO.md)). The Workflows view keeps the rules above.
+  many tool calls with `tool_limit`. An attempt that took more than its limit is retried (exactly the limit is in
+  time). A step of a live Agent ([Live model profiles](#live-model-profiles)) may take as long as its calls may, when
+  that is longer than 60 s: each CLI turn within the profile's `timeoutSeconds` and 30 s, for the reply and the one
+  re-ask after a refused reply (up to 33 turns a call when the Agent has source tools: one per tool round). With the
+  default 300 s and no source tools, that is 660 s. An error while committing an answered attempt fails the run
+  `handler_error` and never sends the attempt again. Agent Studio's host opts into stricter rules on the same
+  engine (`Engine.strict_deadline`, `revalidate_commits`, `consume_failed_events`, see
+  [AGENT_STUDIO.md](AGENT_STUDIO.md)). The Workflows view keeps the rules above.
 - **Waits and the inbox.** The wait is registered before the run yields. Every delivery goes into the inbox with
   its provider account and delivery ID, and is deduplicated on them. An event that arrived early is kept and
   matched. A delivery first recorded after the deadline cannot reopen the run. A notification only prompts the
@@ -740,7 +744,7 @@ the host's agent CLIs instead of the scripted fixture. It is the only live adapt
 | `toolCalls` | fixed `false`: the CLI session is offered no tool of the workflow (but see the opencode limitation below; a placed Agent's source tools are run by the host, see [Source tools of a placed Agent](#source-tools-of-a-placed-agent)) |
 | `inputModalities` | `["text"]` |
 | `maxOutputChars` | at most 20000 |
-| `timeoutSeconds` | at most 300 |
+| `timeoutSeconds` | the time limit of one CLI turn: 10 to 3600 s, default 300 (a step may take as long as its turns, see **Policy** under [The executor](#the-executor)) |
 
 The connection is the CLI's own login on this host (`opencode auth login`, `codex login`, …). Nothing is stored
 with the profile, and no credential appears in a request, a report or a run.

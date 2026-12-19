@@ -80,7 +80,7 @@ class NativeContext:
     adapters: Adapters
     op_attempt: int = 0
     reply_outcome: str | None = None  # an Agent leaf: the outcome its accepted reply named
-    lease: float | None = None  # the current attempt's deadline on the run's clock (its start + attemptTimeoutSeconds)
+    lease: float | None = None  # the current attempt's deadline on the run's clock (its start + `attempt_limit`)
 
     @property
     def registry(self) -> NativeRegistry:
@@ -689,9 +689,20 @@ def _authorize(a: _Activation, h: NativeHandler, refs: dict[str, _Ref]) -> None:
                                              f"on the output of a handler that issues it)", port=f"{a.path}.{port}", data=did)
 
 
+def attempt_limit(engine: Any, hc: NativeContext, policy: dict[str, Any]) -> Any:
+    """How long one attempt of the step may take, in seconds: the run policy's `attemptTimeoutSeconds`, or for an
+    Agent leaf whose model adapter says how long one of its calls may take (`call_seconds(hc)`: a live model's own
+    time limit and margin; None for a scripted one) all the calls an attempt may make (the reply and each re-ask
+    after a refused one), when that is longer. A slow live call answered within its own limit is then kept."""
+    limit = policy["attemptTimeoutSeconds"]
+    calls = getattr(hc.adapters.model, "call_seconds", None) if hc.handler.kind == "agent" else None
+    each = calls(hc) if calls is not None else None
+    return max(limit, (1 + engine.output_retries) * each) if each else limit
+
+
 class AttemptTimeout(TransientError):
-    """An attempt whose result arrived after its deadline on the run's clock (`attemptTimeoutSeconds`): the result
-    is late and discarded (never written or routed) and the same operation is retried; `late` is its audit record."""
+    """An attempt whose result arrived after its deadline on the run's clock (`attempt_limit`): the result is late
+    and discarded (never written or routed) and the same operation is retried; `late` is its audit record."""
 
     def __init__(self, hc: Any, t0: float, limit: float, res: Any, inputs: dict[str, Any]):
         now = hc.now()
@@ -741,12 +752,13 @@ async def _handled(a: _Activation) -> None:
     key = sha({port: r.row.id for port, r in refs.items()})
     hc = NativeContext(engine, run, h, a.path, a.op_id, engine.adapters(run.id))
     policy = engine._policy(run)
+    limit = attempt_limit(engine, hc, policy)
     retries = run.attempt - 1
     op_id = a.op_id
     while True:
         hc.op_attempt = engine._op_started(run, a.path, h, op_id)
         t0 = hc.now()
-        hc.lease = t0 + policy["attemptTimeoutSeconds"]
+        hc.lease = t0 + limit
         try:
             if h.kind == "agent":
                 res = await _agent(engine, hc, values, key, policy)
@@ -755,9 +767,9 @@ async def _handled(a: _Activation) -> None:
                 if inspect.isawaitable(res):
                     res = await res
             if engine.strict_deadline and hc.now() >= hc.lease:  # at the deadline or later: strictly before it counts
-                raise AttemptTimeout(hc, t0, policy["attemptTimeoutSeconds"], res, bound)
-            if hc.now() - t0 > policy["attemptTimeoutSeconds"]:
-                raise TransientError(f"the attempt took {hc.now() - t0:g} s (limit {policy['attemptTimeoutSeconds']} s)")
+                raise AttemptTimeout(hc, t0, limit, res, bound)
+            if hc.now() - t0 > limit:
+                raise TransientError(f"the attempt took {hc.now() - t0:g} s (limit {limit} s)")
             outputs = _accept(a.reg, h, res)
             break
         except Rejected as exc:

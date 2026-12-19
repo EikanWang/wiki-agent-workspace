@@ -33,8 +33,12 @@ workflows. Without `live_model` its workers are the project's deterministic loca
 rehearsal. With `live_model={"provider": ..., "model": ...}` the engineer and QA are real agent CLIs of this host
 (`provider.host-cli@1`). An optional `"variant"` is their reasoning level (none: the provider's default). Their
 shared live Model keeps it in its `model` setting as `model#level` (see Live Models in
-[AGENT_STUDIO.md](AGENT_STUDIO.md)), so another level makes another team. This is refused unless the host runs live
-models (`[workflows] live_models`) and that provider is enabled. The closing summary is always canned: the team's coordinator makes no decision. Replaying the
+[AGENT_STUDIO.md](AGENT_STUDIO.md)), so another level makes another team. An optional `"timeoutSeconds"` (10 to
+3500, default 3500; `POST /api/v1/engineering/teams` and the team form's **Time limit per call** pass it) is how
+long each of their calls may take. An engineer or QA step may take as long as its call and one re-ask, each with
+30 s more (7,060 s at the default), before Studio retries it. Another limit makes another team. This is refused
+unless the host runs live models (`[workflows] live_models`) and that provider is enabled. The closing summary is
+always canned: the team's coordinator makes no decision. Replaying the
 same `request_id` returns the same team while it still qualifies. If it was deleted or no longer fits,
 provisioning creates a replacement with a new ID and leaves any edited team alone. Select the replacement
 for repositories that used the old ID. Studio remembers issued team IDs independently of provisioning
@@ -138,7 +142,9 @@ leaves the outcome unknown. Keep the claim and check again before releasing it.
    and the evidence. Studio then writes its closing summary; the result does not wait for it.
 
 A failed engineer or QA run is retried while the force's attempts last. After that, or when a mission is cancelled
-or fails in Studio, the result is `failed` with the reason.
+or fails in Studio, the result is `failed` with the reason. A failed run's reason is its own error, which names the
+step and why (`the run ended failed: Engineer: the attempt took 7100 s (limit 7060 s) (after 2 retries)`), not only
+its exit reason.
 
 ## Polling
 

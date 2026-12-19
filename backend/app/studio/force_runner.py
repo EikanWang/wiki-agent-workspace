@@ -382,6 +382,15 @@ def _answer(r: dict[str, Any]) -> str | None:
     return text if isinstance(text, str) and text.strip() else None
 
 
+def _why(r: dict[str, Any]) -> str:
+    """Why an ended run ended as it did: the message its failure record keeps (the step and its error, such as
+    `Engineer: the attempt took 187 s (limit 60 s) (after 2 retries)`), else its error code, exit reason or status."""
+    message = (r.get("outputs") or {}).get("error") if isinstance(r.get("outputs"), dict) else None
+    if isinstance(message, str) and message.strip():
+        return message
+    return r.get("error") or r.get("exitReason") or r["status"]
+
+
 def outcome(h: Any, rid: str) -> dict[str, str]:
     """The attempt status of run `rid`: completed with its text, failed or cancelled with why, waiting, or running."""
     r = runs.get_run(h, service.OWNER, rid)
@@ -396,8 +405,7 @@ def outcome(h: Any, rid: str) -> dict[str, str]:
     if status in runs.TERMINAL:
         # a Text Loop End that ends partial still returns its text (the last report and its open review comments,
         # say): the error carries it to the retry, the rework stage or the manager
-        why = r.get("error") or r.get("exitReason") or status
-        error = f"the run ended {status}: {why}" + (f"\n\n{text[:MAX_FAILED_TEXT]}" if text else "")
+        error = f"the run ended {status}: {_why(r)}" + (f"\n\n{text[:MAX_FAILED_TEXT]}" if text else "")
         return {"status": "failed", "error": error}
     if status == "waiting":
         return {"status": "waiting"}

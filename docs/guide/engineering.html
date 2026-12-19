@@ -53,7 +53,10 @@ choose <strong>Other…</strong> and type a <strong>Model ID</strong>. If the li
 still offered. When the provider lists reasoning levels, the <strong>Reasoning level</strong> menu offers those of the
 chosen model (or of the provider default): keep <strong>Default</strong>, which names the provider's default level when
 it reports one, or pick a level for both the engineer and QA. Choosing another provider, or a model without
-the picked level, sets it back to <strong>Default</strong>. Each team is listed with its project (and its workspace, when
+the picked level, sets it back to <strong>Default</strong>. <strong>Time limit per call</strong> is how many seconds each engineer or
+QA call may take, from 10 to 3500 (default 3500, enough for a long change); the button stays off while the
+value is outside that range. A step waits for its call and one re-ask, so a slow but working call is kept;
+only a step that takes longer is retried. Each team is listed with its project (and its workspace, when
 there are several) and either its provider or <strong>Rehearsal (simulated)</strong>. Changing a repository's team or
 workspace, checkout, base branch or setup affects queued and future missions; running missions keep what
 they started with, including their workspace, and a mission's <strong>Open in Studio</strong> opens the workspace it

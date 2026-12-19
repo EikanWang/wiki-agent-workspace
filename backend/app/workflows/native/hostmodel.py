@@ -44,6 +44,8 @@ LIMITATION = ("the provider names no immutable model build: the identifier it re
               "again)")
 NO_REPORT = ("the provider did not report which model answered: the requested identifier is recorded as asked for, "
              "not as observed")
+CALL_TIMEOUT = MODEL_ADAPTERS[ADAPTER]["settings"]["timeoutSeconds"]["default"]  # s of a turn: a profile that sets none
+CALL_MARGIN = 30  # s a call may take beyond its time limit (the session's start, the turn's cancellation)
 
 
 def live_enabled(ctx: AppContext) -> bool:
@@ -69,6 +71,16 @@ class HostAgentModel:
 
     def __init__(self, ctx: AppContext, sandbox: Path):
         self.ctx, self.sandbox = ctx, sandbox
+
+    def call_seconds(self, hc: Any) -> int | None:
+        """How long one call of the leaf's pinned live profile may take (`runtime.attempt_limit` sizes the step by
+        it): each of its turns, one per tool round when the Agent was given tools, within the profile's time limit
+        and a margin; None for a scripted pin."""
+        pin = (hc.run.resolved.get("_nodes") or {}).get(hc.node) or {}
+        if not is_live(pin.get("modelAdapter")):
+            return None
+        turns = MAX_TOOL_ROUNDS + 1 if pin.get("tools") else 1
+        return turns * (int((pin.get("modelSettings") or {}).get("timeoutSeconds") or CALL_TIMEOUT) + CALL_MARGIN)
 
     async def _turn(self, sid: str, prompt: str, cwd: Path | None, timeout: float,
                     remote: dict[str, Any] | None = None, isolate: bool = False,
@@ -193,7 +205,7 @@ class HostAgentModel:
             limit = int(st.get("maxOutputChars") or 20000)
             rounds = 0
             while True:
-                jid, text = await self._turn(sess.id, prompt, cwd, float(st.get("timeoutSeconds") or 300), remote,
+                jid, text = await self._turn(sess.id, prompt, cwd, float(st.get("timeoutSeconds") or CALL_TIMEOUT), remote,
                                              bool((request.get("agentsMd") or {}).get("isolate")),
                                              attached if rounds == 0 else None, writable)
                 if "observed" not in obs:

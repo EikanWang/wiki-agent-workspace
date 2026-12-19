@@ -934,7 +934,10 @@ choose **Other…** and type a **Model ID**. If the list can't be loaded, the de
 still offered. When the provider lists reasoning levels, the **Reasoning level** menu offers those of the
 chosen model (or of the provider default): keep **Default**, which names the provider's default level when
 it reports one, or pick a level for both the engineer and QA. Choosing another provider, or a model without
-the picked level, sets it back to **Default**. Each team is listed with its project (and its workspace, when
+the picked level, sets it back to **Default**. **Time limit per call** is how many seconds each engineer or
+QA call may take, from 10 to 3500 (default 3500, enough for a long change); the button stays off while the
+value is outside that range. A step waits for its call and one re-ask, so a slow but working call is kept;
+only a step that takes longer is retried. Each team is listed with its project (and its workspace, when
 there are several) and either its provider or **Rehearsal (simulated)**. Changing a repository's team or
 workspace, checkout, base branch or setup affects queued and future missions; running missions keep what
 they started with, including their workspace, and a mission's **Open in Studio** opens the workspace it
@@ -2567,7 +2570,9 @@ which close with Escape.
     output limit (tokens) and a time limit (ms), and a connection (only one this host authorizes; the local
     adapters need none). You may narrow them. If you ask for something the adapter does not support (a setting, a
     modality, a limit above its own), the form marks it at that field and refuses to freeze. Runs keep to the
-    limits: an answer that is too long is rejected, and one that is too late is retried. An Agent that binds Tools
+    limits: an answer that is too long is rejected, and one that is too late is retried. A live Model's
+    **timeoutSeconds** setting is how long one call may take (default 300). Its Agent's step waits for the answer
+    and one re-ask, each within that time and 30 s more, before the step is retried. An Agent that binds Tools
     to a Model without tool support is marked at its Tools. **Test** sends one prompt (a Skill of the project) with
     the inputs you give. It shows, one row per capability, what the Model asks for, what the adapter declares and
     what the call actually showed (the model identity included), marks a mismatch, and records no run.
@@ -2803,7 +2808,9 @@ which close with Escape.
       This takes effect immediately across projects, Studio discussions and native workflows. Restarting restores
       `[workflows] live_models` from `config.toml` (off by default). The provider must be enabled. Each run spends that
       account's credits. The host is checked again at Apply, at launch and at every call, so a run is refused if
-      live models were turned off or the provider was disabled since.
+      live models were turned off or the provider was disabled since. Each call may take the Model's
+      **timeoutSeconds** (300 seconds unless the Model sets another). The Agent's step waits for the call and one
+      re-ask, so a slow answer that arrives in time is kept; only a step that takes longer is retried.
     - The workflow gives a live Agent no tools: it answers from its inputs. That's not a sandbox, though. What the
       CLI itself may do in its session is the provider's own behaviour under its configuration on this host:
       - Codex runs in its read-only sandbox, and Antigravity in plan mode (the host asks for both);

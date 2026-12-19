@@ -295,7 +295,9 @@ the other fields with what it declares: input and output modalities, structured 
 output limit (tokens) and a time limit (ms), and a connection (only one this host authorizes; the local
 adapters need none). You may narrow them. If you ask for something the adapter does not support (a setting, a
 modality, a limit above its own), the form marks it at that field and refuses to freeze. Runs keep to the
-limits: an answer that is too long is rejected, and one that is too late is retried. An Agent that binds Tools
+limits: an answer that is too long is rejected, and one that is too late is retried. A live Model's
+<strong>timeoutSeconds</strong> setting is how long one call may take (default 300). Its Agent's step waits for the answer
+and one re-ask, each within that time and 30 s more, before the step is retried. An Agent that binds Tools
 to a Model without tool support is marked at its Tools. <strong>Test</strong> sends one prompt (a Skill of the project) with
 the inputs you give. It shows, one row per capability, what the Model asks for, what the adapter declares and
 what the call actually showed (the model identity included), marks a mismatch, and records no run.</li>
@@ -561,7 +563,9 @@ The host owner can switch <strong>Live model calls</strong> on or off in <strong
 This takes effect immediately across projects, Studio discussions and native workflows. Restarting restores
 <code>[workflows] live_models</code> from <code>config.toml</code> (off by default). The provider must be enabled. Each run spends that
 account's credits. The host is checked again at Apply, at launch and at every call, so a run is refused if
-live models were turned off or the provider was disabled since.</p>
+live models were turned off or the provider was disabled since. Each call may take the Model's
+<strong>timeoutSeconds</strong> (300 seconds unless the Model sets another). The Agent's step waits for the call and one
+re-ask, so a slow answer that arrives in time is kept; only a step that takes longer is retried.</p>
 </li>
 <li>
 <p>The workflow gives a live Agent no tools: it answers from its inputs. That's not a sandbox, though. What the

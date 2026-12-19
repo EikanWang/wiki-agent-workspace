@@ -533,9 +533,10 @@ async def test_reply_resuming_into_a_live_agent_rechecks_the_task_branch(running
     subprocess.run(['git', 'switch', '-q', '-c', 'another'], cwd=ws, check=True)
     await post(api, f"{BASE}/runs/{first['run']}/replies?wait=true", wait=wid, value='Proceed')
     end = await until(api, url, lambda x: x['tasks'][0]['attempts'][0]['status'] == 'failed')
-    assert 'workspace_unavailable' in end['tasks'][0]['attempts'][0]['error']
+    error = end['tasks'][0]['attempts'][0]['error']  # the run's own error: the step and why, not only its code
+    assert error.startswith('the run ended blocked: Work: the task worktree ') and ' is on another, not on ' in error, error
     run = await api.get(f"{BASE}/runs/{first['run']}")
-    assert 'another' in run.text, run.text[:2000]
+    assert run.json()['error'] == 'workspace_unavailable' and 'another' in run.text, run.text[:2000]
     assert not (state / 'opencode_turns.jsonl').exists()
     assert json.loads((state / 'opencode_replies.json').read_text())  # the queued answer was never taken
     await post(api, url, action='cancel')

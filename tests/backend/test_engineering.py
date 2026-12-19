@@ -287,6 +287,34 @@ async def test_create_team_passes_the_live_model_and_its_reasoning_level(running
     assert r.status_code == 400 and r.json()["error"]["location"] == "variant" and len(made) == 3
 
 
+async def test_create_team_passes_the_time_limit_of_each_live_call(running_app, tmp_path, fake, monkeypatch):
+    h = await start(running_app, tmp_path)
+    made = []
+
+    async def provision(app, project, live, name, *, store=None):
+        made.append(live)
+        return {"project_id": project, "team_id": f"t{len(made)}", "name": name, "description": ""}
+
+    monkeypatch.setattr(sys.modules["backend.app.engineering_force"], "provision", provision, raising=False)
+    url = "/api/v1/engineering/teams"
+    for body in ({"project_id": "p1", "provider": "opencode", "model": "fake/alpha", "timeoutSeconds": 600},
+                 {"project_id": "p1", "provider": "opencode", "timeoutSeconds": 10},
+                 {"project_id": "p1", "provider": "opencode", "timeoutSeconds": 3500},
+                 {"project_id": "p1", "provider": "opencode"},  # none: the team's default
+                 {"project_id": "p1", "timeoutSeconds": 600}):  # a rehearsal makes no call
+        r = await h.api.post(url, json=body)
+        assert r.status_code == 200, r.text
+    assert made == [{"provider": "opencode", "model": "fake/alpha", "timeoutSeconds": 600},
+                    {"provider": "opencode", "model": "", "timeoutSeconds": 10},
+                    {"provider": "opencode", "model": "", "timeoutSeconds": 3500},
+                    {"provider": "opencode", "model": ""}, None]
+    for bad in (9, 3501, 600.5, "600", True, [600]):
+        r = await h.api.post(url, json={"project_id": "p1", "provider": "opencode", "timeoutSeconds": bad})
+        assert r.status_code == 400, (bad, r.text)
+        assert r.json()["error"]["location"] == "timeoutSeconds", bad
+    assert len(made) == 5
+
+
 # ---------------------------------------------------------------------- backlog sync
 
 

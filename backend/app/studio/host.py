@@ -56,6 +56,17 @@ class LocalModel:
     def __init__(self, host: "Host"):
         self.host = host
 
+    def call_seconds(self, hc: Any) -> int | None:
+        """How long one call of the leaf's Model may take, when its provider implementation says (`call_seconds` of
+        a live provider: the Model's own time limit and a margin); None otherwise. `runtime.attempt_limit` sizes the
+        step by it, so a live Agent's step may take as long as its calls."""
+        reg: NativeRegistry = hc.registry
+        prof = reg.model_profile(hc.handler.role.model)
+        pdesc = (reg.metadata.get("providers") or {}).get(prof.get("provider")) or {}
+        impls.load()
+        each = getattr(impls.PROVIDERS.get(pdesc.get("impl")), "call_seconds", None)
+        return each(dict(prof.get("settings") or {})) if each is not None else None
+
     async def invoke(self, request: dict[str, Any], tools: Any, context: Any) -> dict[str, Any]:
         """One provider call, in a worker thread: it reads and writes the store (the attempt ledger, the Toolbox) and
         runs the provider's synchronous `answer`, so the engine's event loop only waits for it."""

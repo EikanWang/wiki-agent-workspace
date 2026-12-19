@@ -76,10 +76,15 @@ async def provision(request: Request, body: Any = Body(None), auth: tuple[AppCon
             raise ApiError(400, "VALIDATION_ERROR", f"{key}: a string", location=key)
     if not b.get("project_id", "").strip():
         raise ApiError(400, "VALIDATION_ERROR", "choose a project", location="project_id")
+    limit = b.get("timeoutSeconds")  # each live call's time limit, as a live Model allows (none: the team's 3500 s)
+    if limit is not None and (type(limit) is not int or not 10 <= limit <= 3500):
+        raise ApiError(400, "VALIDATION_ERROR", "timeoutSeconds: a whole number from 10 to 3500", location="timeoutSeconds")
     store = _store(b.get("store", ""))
     live = {"provider": b["provider"], "model": b.get("model", "")} if b.get("provider") else None
     if live and b.get("variant", "").strip():  # the model's reasoning level (none: its default)
         live["variant"] = b["variant"].strip()
+    if live and limit is not None:
+        live["timeoutSeconds"] = limit
     team = await q.adapter("force").provision(request.app, b["project_id"], live, b.get("name", "").strip() or "Engineering issues",
                                               store=store)
     q.notify(auth[0])

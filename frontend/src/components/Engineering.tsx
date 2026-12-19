@@ -1233,6 +1233,8 @@ function TeamPicker({ ctx, repo }: { ctx: Ctx; repo: Repo }) {
 
 // The Model menu's entry for an ID the provider's list lacks ("" is the provider's default).
 const OTHER_MODEL = "__custom__";
+// The seconds one agent call of a live team may take: what a live Model allows, and the team's default.
+const CALL_LIMIT = { min: 10, max: 3500, default: 3500 };
 
 /** A ready-made team for `repo` in a project of the Studio workspace `store`, by default `project` as it was when
     the form opened (the picker opens the form again for another workspace). */
@@ -1247,6 +1249,7 @@ function CreateTeam({ ctx, repo, store, project: preferred, close }: { ctx: Ctx;
   const [model, setModel] = useState("");
   const [typed, setTyped] = useState(false);
   const [variant, setVariant] = useState("");
+  const [limit, setLimit] = useState(String(CALL_LIMIT.default));
   const [list, setList] = useState<ModelList>();
   const [listError, setListError] = useState("");
   useEffect(() => {
@@ -1290,12 +1293,15 @@ function CreateTeam({ ctx, repo, store, project: preferred, close }: { ctx: Ctx;
   };
   const pickModel = (v: string) => { setTyped(v === OTHER_MODEL); changeModel(v === OTHER_MODEL ? "" : v); };
   const modelNote = listError ? `Couldn’t load the models of ${provider} (${listError}). Use Provider default or enter an ID under Other…` : list?.note;
+  const seconds = Number(limit);
+  const badLimit = live && (!Number.isInteger(seconds) || seconds < CALL_LIMIT.min || seconds > CALL_LIMIT.max);
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (badLimit) return;
     if (live && !(await confirmAction({ title: `Use a live team on ${repo.slug}?`, confirmLabel: "Create and use team", danger: false,
       message: `Queued and future assignments may send issue text and code to ${provider}. Agents can change code with your account's permissions.` }))) return;
     await ctx.run(`repo:${repo.id}`, async () => {
-      const team = await createTeam({ store, project_id: project, name: name.trim() || undefined, ...(live ? { provider, model: model.trim() || undefined, variant: variant || undefined } : {}) });
+      const team = await createTeam({ store, project_id: project, name: name.trim() || undefined, ...(live ? { provider, model: model.trim() || undefined, variant: variant || undefined, timeoutSeconds: seconds } : {}) });
       close();
       try { await saveRepo(repo.id, { studio_store: team.store, project_id: team.project_id, team_id: team.team_id }); }
       catch (e) { throw new Error(`Created ${teamLabel(team, ctx.state)} in Studio. Select it with Use this team. ${errText(e)}`); }
@@ -1325,11 +1331,14 @@ function CreateTeam({ ctx, repo, store, project: preferred, close }: { ctx: Ctx;
           <option value="">{`Default${list?.default_variant ? ` (${list.default_variant})` : ""}`}</option>
           {levels.map((v) => <option key={v} value={v}>{v}</option>)}
         </select></label>}
+        <label className="eng-field"><span>Time limit per call</span>
+          <input type="number" min={CALL_LIMIT.min} max={CALL_LIMIT.max} value={limit} onChange={(e) => setLimit(e.target.value)} aria-invalid={badLimit} />
+          <span className={badLimit ? "eng-error" : "hint"}>{badLimit ? `${CALL_LIMIT.min} to ${CALL_LIMIT.max} seconds` : "Seconds each agent call may take"}</span></label>
       </>}
     </div>
     {live && modelNote && <p className="small" role="status">{modelNote}</p>}
     {!live && <p className="small">Rehearsal replies are simulated. The team changes no code.{!canLive && " Live providers are unavailable."}</p>}
-    <div className="eng-actions"><button className="btn primary" disabled={busy}>Create and use team</button>
+    <div className="eng-actions"><button className="btn primary" disabled={busy || badLimit}>Create and use team</button>
       <button className="btn" type="button" onClick={close}>Cancel</button></div>
   </form>;
 }

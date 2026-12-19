@@ -172,8 +172,9 @@ export function dispatch(id: string, batch: Item[]) {
 }
 export const usage = (id: string) => api<{ items: Record<string, Usage> }>("GET", `/engineering/repos/${encodeURIComponent(id)}/usage`);
 export const projects = (store: string) => api<Projects>("GET", `/engineering/projects?store=${encodeURIComponent(store)}`);
-export const createTeam = (body: { store: string; project_id: string; name?: string; provider?: string; model?: string; variant?: string }) =>
-  api<Team>("POST", "/engineering/teams", body);
+export const createTeam = (body: {
+  store: string; project_id: string; name?: string; provider?: string; model?: string; variant?: string; timeoutSeconds?: number;
+}) => api<Team>("POST", "/engineering/teams", body);
 export const act = (id: string, action: Action, body: Record<string, unknown> = {}) =>
   api<Item>("POST", `/engineering/items/${encodeURIComponent(id)}/${action}`, action === "release-launch" ? undefined : body);
 

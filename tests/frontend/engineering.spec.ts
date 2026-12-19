@@ -2600,7 +2600,7 @@ test("Engineering creates and assigns simulated and live Studio teams", async ({
   await page.getByTestId("confirm-ok").click();
   await expect(page.getByTestId("eng-team-select-r1")).toHaveValue("team1");
   await expect(page.getByTestId("eng-team-select-r1").locator("option:checked")).toHaveText("Engineering issues · other");
-  expect(f.calls.slice(2).map((c) => c.body)).toEqual([{ store: "default", project_id: "p", provider: "other", model: "fast" }, { studio_store: "default", project_id: "p", team_id: "team1" }]);
+  expect(f.calls.slice(2).map((c) => c.body)).toEqual([{ store: "default", project_id: "p", provider: "other", model: "fast", timeoutSeconds: 3500 }, { studio_store: "default", project_id: "p", team_id: "team1" }]);
 });
 
 test("Engineering live teams take a model from the provider's list, its default or a typed ID", async ({ page }) => {
@@ -2639,7 +2639,7 @@ test("Engineering live teams take a model from the provider's list, its default 
   await page.getByRole("button", { name: "Create and use team" }).click();
   await page.getByTestId("confirm-ok").click();
   await expect(page.getByTestId("eng-team-select-r1")).toHaveValue("team0");
-  expect(f.calls.map((c) => c.body)).toEqual([{ store: "default", project_id: "p", provider: "other", model: "custom/model-1" }, { studio_store: "default", project_id: "p", team_id: "team0" }]);
+  expect(f.calls.map((c) => c.body)).toEqual([{ store: "default", project_id: "p", provider: "other", model: "custom/model-1", timeoutSeconds: 3500 }, { studio_store: "default", project_id: "p", team_id: "team0" }]);
 });
 
 test("Engineering live teams take a reasoning level the chosen model offers", async ({ page }) => {
@@ -2682,5 +2682,31 @@ test("Engineering live teams take a reasoning level the chosen model offers", as
   await page.getByRole("button", { name: "Create and use team" }).click();
   await page.getByTestId("confirm-ok").click();
   await expect(page.getByTestId("eng-team-select-r1")).toHaveValue("team0");
-  expect(f.calls.map((c) => c.body)).toEqual([{ store: "default", project_id: "p", provider: "local", model: "local/b", variant: "deep" }, { studio_store: "default", project_id: "p", team_id: "team0" }]);
+  expect(f.calls.map((c) => c.body)).toEqual([{ store: "default", project_id: "p", provider: "local", model: "local/b", variant: "deep", timeoutSeconds: 3500 }, { studio_store: "default", project_id: "p", team_id: "team0" }]);
+});
+
+test("Engineering live teams take the time limit of each agent call", async ({ page }) => {
+  const f = await fake(page, { repos: [repo()], options: { projects: [{ project_id: "p", name: "Widgets" }], live_enabled: true, providers: ["local"] } });
+  await modelList(page, "local", { models: [{ id: "small", label: "Small" }] });
+  await login(page);
+  await open(page, "teams");
+  const panel = page.getByTestId("eng-team-r1");
+  await page.getByRole("button", { name: "Create a ready-made team" }).click();
+  const limit = panel.getByRole("spinbutton", { name: "Time limit per call" });
+  await expect(limit).toBeHidden();  // a rehearsal makes no agent call
+  await page.getByLabel("Team type").selectOption("live");
+  await expect(limit).toHaveValue("3500");
+  const submit = page.getByRole("button", { name: "Create and use team" });
+  for (const bad of ["9", "3501", "12.5", ""]) {
+    await limit.fill(bad);
+    await expect(limit).toHaveAttribute("aria-invalid", "true");
+    await expect(panel).toContainText("10 to 3500 seconds");
+    await expect(submit).toBeDisabled();
+  }
+  await limit.fill("600");
+  await expect(limit).toHaveAttribute("aria-invalid", "false");
+  await submit.click();
+  await page.getByTestId("confirm-ok").click();
+  await expect(page.getByTestId("eng-team-select-r1")).toHaveValue("team0");
+  expect(f.calls.map((c) => c.body)).toEqual([{ store: "default", project_id: "p", provider: "local", timeoutSeconds: 600 }, { studio_store: "default", project_id: "p", team_id: "team0" }]);
 });

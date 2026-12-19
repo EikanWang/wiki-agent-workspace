@@ -4,14 +4,16 @@ run, against the fake `opencode` CLI (tests/fakes): no credential and no provide
 from __future__ import annotations
 
 import dataclasses
+import datetime as dt
 import json
 import os
 from pathlib import Path
 
+import pytest
 from sqlalchemy import func, select
 
-from backend.app.models import AgentSession, WfRun
-from backend.app.workflows.native import profile
+from backend.app.models import AgentSession, WfRun, WfTransition
+from backend.app.workflows.native import hostmodel, profile
 
 W = "/api/v1/workflows"
 L = "/api/v1/library"
@@ -152,6 +154,51 @@ async def test_a_live_native_run_calls_the_pinned_live_profile_and_is_labelled_l
     assert len(folders) == 2 and all(not any(f.iterdir()) for f in folders)
     listed = (await api.get(f"{W}/runs/list?workflow={profile.WORKFLOW}")).json()["runs"]
     assert [x["label"] for x in listed if x["id"] == run["id"]] == ["live"]
+
+
+class Clock:
+    """A live run's clock: a test says how long each CLI turn takes on it."""
+
+    def __init__(self):
+        self.t = 1_900_000_000.0
+
+    def now(self):
+        return dt.datetime.fromtimestamp(self.t, dt.timezone.utc)
+
+    def advance(self, seconds):  # a retry's delay passes on this clock, never on the wall clock
+        self.t += seconds
+
+
+@pytest.mark.parametrize("turn, steps", [(200, [("node", 1)]), (331, [("retry", 1), ("node", 2)])],
+                         ids=["within", "over"])
+async def test_a_live_step_may_take_as_long_as_its_calls(running_app, settings, monkeypatch, turn, steps):
+    """A step of a live Agent may take as long as its calls may (here a refused answer and the answer, each within
+    the profile's 300 s and a 30 s margin: 660 s), not the run policy's 60 s. A slower step is retried."""
+    settings.workflows = {"live_models": True}
+    clock, real = Clock(), hostmodel.HostAgentModel._turn
+
+    async def slow(self, *args, **kwargs):
+        got = await real(self, *args, **kwargs)
+        clock.t += turn
+        return got
+
+    monkeypatch.setattr(hostmodel, "SystemClock", lambda: clock)
+    monkeypatch.setattr(hostmodel.HostAgentModel, "_turn", slow)
+    h = await running_app()
+    api = h.api
+    await _live_profile_project(api)
+    want = profile.expected("A")
+    _queue("Let me think about it.", "```json\n" + json.dumps({"outcome": "done", "data": want["terminalOutput"]}) + "\n```")
+    run = (await api.post(f"{W}/{profile.WORKFLOW}/runs?wait=true",
+                          json={"mode": "live", "inputs": profile.inputs_for("profile-initial")})).json()
+    assert run["status"] == "completed", run
+    with h.ctx.db.read() as s:
+        got = [(t.kind, t.attempt, t.note) for t in s.scalars(select(WfTransition).where(
+            WfTransition.run_id == run["id"], WfTransition.node == "analyze").order_by(WfTransition.seq))]
+    assert [g[:2] for g in got] == steps
+    if steps[0][0] == "retry":  # the answer kept from the slow attempt is used again, not asked for again
+        assert got[0][2] == "transient: the attempt took 662 s (limit 660 s)"
+    assert len(_turns()) == 2
 
 
 async def test_a_live_run_is_refused_for_world_releases_and_when_live_calls_are_off(running_app, settings):

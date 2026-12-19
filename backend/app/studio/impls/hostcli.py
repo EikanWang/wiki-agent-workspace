@@ -131,11 +131,19 @@ class HostCliProvider:
     reports = ()
     models = ("host-cli",)
 
+    @staticmethod
+    def call_seconds(settings: dict[str, Any]) -> int:
+        """How long one call with these settings may take: the Model's time limit and the margin `answer` waits
+        beyond it. A run on a machine whose limit is longer gets that from its own attempt limit (`runs.start_reserved`)."""
+        from ...workflows.native.hostmodel import CALL_MARGIN, CALL_TIMEOUT
+
+        return int(settings.get("timeoutSeconds") or CALL_TIMEOUT) + CALL_MARGIN
+
     def answer(self, meta: dict[str, Any], data: dict[str, Any], settings: dict[str, Any],
                request: dict[str, Any] | None = None) -> tuple[str, dict[str, Any]]:
         from ...workflows.adapters import TransientError
         from ...workflows.engine import Fail
-        from ...workflows.native.hostmodel import ADAPTER, HostAgentModel
+        from ...workflows.native.hostmodel import ADAPTER, CALL_MARGIN, CALL_TIMEOUT, HostAgentModel
 
         probs = problems(settings)
         if probs:
@@ -145,7 +153,7 @@ class HostCliProvider:
         ctx, loop = _BRIDGE["ctx"], _BRIDGE["loop"]
         base, level = split_model(settings.get("model"))
         st = {"provider": settings["provider"], "model": base,
-              "timeoutSeconds": int(settings.get("timeoutSeconds") or 300),
+              "timeoutSeconds": int(settings.get("timeoutSeconds") or CALL_TIMEOUT),
               "maxOutputChars": int(settings.get("maxOutputChars") or 20000)}
         if level:
             st["variant"] = level
@@ -184,7 +192,7 @@ class HostCliProvider:
                                                             writable=writable), loop)
         t0, got, err = time.time(), None, None
         try:
-            got = fut.result(st["timeoutSeconds"] + 30)
+            got = fut.result(st["timeoutSeconds"] + CALL_MARGIN)
         except TimeoutError as exc:
             fut.cancel()
             err = f"the model call took longer than {st['timeoutSeconds']} s"
