@@ -7,9 +7,11 @@ import json
 from pathlib import Path
 
 import pytest
+from sqlalchemy import func, select
 
 from backend.app.studio import access, data, service
 from backend.app.errors import ApiError
+from backend.app.models import WfRun
 from studio_support import Studio
 
 FIX = Path(__file__).resolve().parents[2] / "requirements/20261215/Agent_Studio_V15_4/reference/baseline/V13/fixtures/profile"
@@ -195,6 +197,81 @@ def test_dat03_an_optional_field_is_compatible_and_a_unit_change_blocks_adoption
     v = st.validate(d)
     assert not v["valid"] and any(x["path"] == "nodes.project.in.source" and x["code"] == "incompatible_projection"
                                   for x in v["diagnostics"])
+
+
+def _launches(st):
+    with service.connection(st.path) as db:
+        meta = db.execute("SELECT count(*) FROM run_meta").fetchone()[0]
+    with st.host.db.read() as s:
+        return meta, s.scalar(select(func.count()).select_from(WfRun))
+
+
+def _refused_launch(pf, inputs):
+    """A launch refused before its reservation: no run_meta row (nothing pending) and no engine run (no dispatch)."""
+    before = _launches(pf.st)
+    with pytest.raises(ApiError) as e:
+        pf.st.launch(pf.wf_a["revision"], inputs)
+    assert _launches(pf.st) == before
+    return e.value
+
+
+def test_dat03b_a_same_name_unit_change_is_refused_at_launch_on_a_scalar_input(pf):
+    st = pf.st
+    goal_us = pf.freeze(70, port="goalUs", type_="LatencyUs")
+    lat = st.r(lambda db, a: service.latest_type(db, st.project, "LatencyUs"), st.actor)
+    st.edit(lat, lambda b: b["type"].update(unit="ms"))
+    goal_ms = pf.freeze(70, port="goalUs", type_="LatencyUs")
+    listed = {v["inputVersion"]: v for v in st.r(data.values, st.actor, st.project, "goalUs")["values"]}
+    assert listed[goal_us]["typeRevision"]["number"] == 1 and listed[goal_ms]["typeRevision"]["number"] == 2
+    assert listed[goal_us]["digest"] != listed[goal_ms]["digest"]  # the same number under another definition
+    profile = pf.freeze(pf.value("input-initial.json"))
+    err = _refused_launch(pf, {"profile": profile, "goalUs": goal_ms})
+    d = err.details["diagnostics"][0]
+    assert err.code == "incompatible_unit" and d["path"] == "inputs.goalUs" and d["port"] == "goalUs"
+    assert (d["inputUnit"], d["workflowUnit"]) == ("ms", "µs") and "ms" in d["message"] and "µs" in d["message"]
+    assert "goalUs" in d["message"]
+    # the original input still runs with the original workflow
+    rid, payload = pf.run(pf.wf_a["revision"], profile, goal_us)
+    assert st.run(rid)["status"] == "completed" and payload == [fixture("expected-A.json")["agentInput"]]
+
+
+def test_dat03c_a_unit_change_of_a_nested_record_field_is_refused_and_a_compatible_change_launches(pf):
+    st, exp_a = pf.st, fixture("expected-A.json")
+    goal = pf.freeze(70, port="goalUs", type_="LatencyUs")
+    original = pf.freeze(pf.value("input-initial.json"))
+    # an optional field added: compatible, and a value that satisfies revision 1 launches the workflow pinning it
+    kp2 = st.edit(pf.kp1["revision"], lambda b: b["type"]["fields"].append(F("host", S("string"), False)))
+    fits = pf.freeze(pf.value("input-initial.json"))
+    rid, payload = pf.run(pf.wf_a["revision"], fits, goal)
+    assert st.run(rid)["status"] == "completed" and payload == [exp_a["agentInput"]]
+    # a value using the new field does not satisfy revision 1: refused before anything is reserved
+    extra = pf.freeze(dict(pf.value("input-initial.json"), host="gpu-7"))
+    err = _refused_launch(pf, {"profile": extra, "goalUs": goal})
+    assert err.details["diagnostics"][0]["path"].startswith("inputs.profile")
+    # the unit of the nested latency field changes, the type name stays KernelProfile
+    st.edit(kp2["revision"], lambda b: b["type"]["fields"][0]["type"].update(unit="ms"))
+    in_ms = pf.freeze(pf.value("input-initial.json"))
+    err = _refused_launch(pf, {"profile": in_ms, "goalUs": goal})
+    d = err.details["diagnostics"][0]
+    assert err.code == "incompatible_unit" and (d["port"], d["field"]) == ("profile", "latencyUs")
+    assert (d["inputUnit"], d["workflowUnit"]) == ("ms", "µs")
+    # the original input still runs with its original workflow
+    rid, payload = pf.run(pf.wf_a["revision"], original, goal)
+    assert st.run(rid)["status"] == "completed" and payload == [exp_a["agentInput"]]
+
+
+def test_dat03d_an_input_stored_before_type_pins_were_recorded_is_still_checked_by_its_type_revision(pf):
+    st = pf.st
+    lat = st.r(lambda db, a: service.latest_type(db, st.project, "LatencyUs"), st.actor)
+    st.edit(lat, lambda b: b["type"].update(unit="ms"))
+    goal_ms = pf.freeze(70, port="goalUs", type_="LatencyUs")
+    with service.connection(st.path) as db:
+        row = db.execute("SELECT * FROM input_version WHERE ver_id=?", (goal_ms,)).fetchone()
+        prov = json.loads(row["provenance"])
+        assert set(prov["typePins"]) == {"LatencyUs"}
+        legacy = dict(row, provenance=json.dumps({"typeRevision": prov["typeRevision"]}))
+        probs = data.input_problems(db, pf.wf_a["revision"], "goalUs", legacy)
+    assert [p["code"] for p in probs] == ["incompatible_unit"]
 
 
 def test_dat04_a_map_a_document_and_a_trace_survive_reopen_reach_no_analyst_and_preview_executes_nothing(pf):

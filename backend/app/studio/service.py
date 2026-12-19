@@ -1435,14 +1435,18 @@ def freeze_input(db, actor: str, body: dict[str, Any]) -> dict[str, Any]:
         mixed = message_items.is_mixed(db, t)  # (the catalog MixedMessage only, never a project type)
         provenance: dict[str, Any] = dict(body.get("provenance") or {})
         provenance.pop("typeRevision", None)  # (recorded below for a project type only: never the caller's)
+        provenance.pop("typePins", None)
         if isinstance(t, str) and t not in types:
             rid = latest_type(db, project, t)
             if rid is None:
                 raise rejected(f"{t} is not a type of this project or the catalog", "unknown_type", location="type")
             provenance["typeRevision"] = rid
             ps, _ = pins(db, project, "type", json.loads(release._rev(db, rid)["body"]))
+            used = {}
             for site, dep in [*ps, (f"type:{t}", rid)]:
                 types[site[5:]] = json.loads(release._rev(db, dep)["body"])["type"]
+                used[site[5:]] = dep
+            provenance["typePins"] = used  # every type revision the value was checked under (units included)
         if not isinstance(t, str) or t not in types:
             raise rejected("type names a type of this project or the catalog", "unknown_type", location="type")
         # a MixedMessage's items: documents kept inline, pictures by digest (their bytes stored below)
@@ -1462,7 +1466,10 @@ def freeze_input(db, actor: str, body: dict[str, Any]) -> dict[str, Any]:
             raise missing("base version not found")
         message_items.store(db, blobs)
         vid = "iv_" + new_id()[:16]
-        dg = digest_of({"type": t, "value": value})
+        # a project type's revisions: the same number under another definition is another input (a version
+        # stored before carries the digest it had)
+        dg = digest_of({"type": t, "value": value, **({"typePins": provenance["typePins"]}
+                                                         if "typePins" in provenance else {})})
         db.execute("INSERT INTO input_version(ver_id,project_id,port,type,value,digest,origin,base_ver,provenance,"
                    "created_by,created_seq) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                    (vid, project, port, t, raw, dg, origin, base, canonical(provenance), actor, tick(db)))

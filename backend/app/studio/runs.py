@@ -27,6 +27,7 @@ from ..workflows.native import service as nsvc
 from ..workflows.native.grammar import all_nodes, inputs_of, optional_inputs
 from ..workflows.native.types import check as check_value
 from . import access, catalogview, checks, compose, release, service
+from . import data as data_mod
 from . import usage as usage_mod
 from .host import Host
 from .impls import expr
@@ -114,6 +115,9 @@ def launch(host: Host, actor: str, body: dict[str, Any], machine: dict[str, Any]
                 if iv["type"] != d["data"][did]["type"]:
                     raise rejected(f"{name} takes {d['data'][did]['type']}, the input version is {iv['type']}",
                                    "incompatible_type", location=f"inputs.{name}")
+                probs = data_mod.input_problems(db, rev_id, name, iv)
+                if probs:
+                    raise rejected(probs[0]["message"], probs[0]["code"], probs, location=f"inputs.{name}")
                 values[name] = vid
             if retries is not None:
                 values[RETRIES] = retries

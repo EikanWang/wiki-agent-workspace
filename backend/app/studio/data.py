@@ -374,6 +374,65 @@ def _diff(db, name: str, a: str, b: str) -> list[dict[str, Any]]:
     return changes({"ref": name}, {"ref": name}, ta, tb)
 
 
+def revision_types(db, rev_id: str) -> dict[str, Any]:
+    """The types a frozen component revision reads: the catalog's, every type revision it pins and their own pins."""
+    types = release.known_types(db)
+    pinned = {site[5:]: rid for site, rid in release._pins(db, rev_id) if site.startswith("type:")}
+    for rid in pinned.values():
+        for site, dep in release._pins(db, rid):
+            if site.startswith("type:"):
+                types[site[5:]] = loads(release._rev(db, dep)["body"])["type"]
+    for name, rid in pinned.items():
+        types[name] = loads(release._rev(db, rid)["body"])["type"]
+    return types
+
+
+def input_types(db, iv: Any) -> dict[str, Any] | None:
+    """The types an input version was frozen under (None: a catalog type, never revised). `typePins` names every
+    type revision its check read; a version frozen before it was recorded has its `typeRevision` and that
+    revision's own pins."""
+    prov = loads(iv["provenance"]) or {}
+    rid = prov.get("typeRevision")
+    if not isinstance(rid, str) or release._rev(db, rid) is None:
+        return None
+    if isinstance(prov.get("typePins"), dict):
+        types = release.known_types(db)
+        for name, dep in prov["typePins"].items():
+            row = release._rev(db, dep) if isinstance(dep, str) else None
+            if row is not None:
+                types[name] = loads(row["body"])["type"]
+        return types
+    types = _type_maps(db, rid)
+    types[iv["type"]] = loads(release._rev(db, rid)["body"])["type"]
+    return types
+
+
+def input_problems(db, rev_id: str, port: str, iv: Any) -> list[dict[str, Any]]:
+    """Why a frozen input version cannot be bound to the run input `port` of the workflow revision `rev_id` whose
+    type has the same name: a unit that differs between the revision the value was frozen under and the one the
+    workflow pins (units never convert), or a value that does not satisfy the pinned contract. Empty: it fits."""
+    from ..workflows.native.types import check as check_value
+
+    given = input_types(db, iv)
+    if given is None:
+        return []
+    name, pinned = iv["type"], revision_types(db, rev_id)
+    if name not in pinned:
+        return []
+    ch = changes({"ref": name}, {"ref": name}, given, pinned)
+    units = [c for c in ch if c["change"] == "unit"]
+    if units:
+        return [diag(f"inputs.{port}", "incompatible_unit",
+                     f"the run input {port} is a {name} in {c.get('from') or 'no unit'} at {c['path']}, the workflow "
+                     f"reads it in {c.get('to') or 'no unit'}: units never convert",
+                     "freeze the value again under the type revision the workflow pins, or adopt the new revision")
+                | {"port": port, "field": c["path"], "inputUnit": c.get("from"), "workflowUnit": c.get("to")}
+                for c in units]
+    if not ch:
+        return []
+    return [dict(p, path=f"inputs.{p.get('path') or port}", severity="error", port=port) for p in check_value(loads(iv["value"]), {"ref": name}, pinned, port)]
+
+
 def _ports_of(kind: str, body: dict[str, Any], name: str) -> tuple[list[dict[str, str]], list[str]]:
     """The ports that read data of the type `name` ({node, port, data}) and the run input ports of that type."""
     ports, inputs = [], []
