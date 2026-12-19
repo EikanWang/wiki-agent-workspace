@@ -105,6 +105,27 @@ export function newIdempotencyKey(): string {
   return Math.random().toString(36).slice(2) + Date.now().toString(36);
 }
 
+let ownSwitch = false;
+
+/** POST that switches the server's window to another named workspace (opens one, or creates one); the page reloads
+ * afterwards. The `named_workspace_changed` event this switch publishes is then known as this page's own. */
+export async function switchNamedWorkspace<T>(path: string, body?: unknown): Promise<T> {
+  ownSwitch = true;
+  try {
+    return await post<T>(path, body);
+  } catch (e) {
+    ownSwitch = false;
+    throw e;
+  }
+}
+
+/** Whether a `named_workspace_changed` event comes from this page's own switch (true for one event per switch). */
+export function ownNamedWorkspaceSwitch(): boolean {
+  const own = ownSwitch;
+  ownSwitch = false;
+  return own;
+}
+
 // ---------------------------------------------------------------- types
 
 export interface Capabilities {
@@ -567,6 +588,14 @@ export interface Preview {
 
 // ---------------------------------------------------------------- SSE
 
+// An EventSource delivers only the event types it listens to: these lists hold every type the server sends on a job's
+// stream and on the global one (tests/backend/test_event_contract.py compares them with the server's code).
+const JOB_TYPES = ["queued", "waiting", "running", "started", "delta", "tool_activity", "turn_model", "notice", "permission_request", "agent_system",
+  "lock_violation", "completed", "failed", "cancelled"];
+const GLOBAL_TYPES = ["github_cache", "file_changed", "tree_changed", "job_event", "terminal_state", "preview_update", "watcher_ready", "watcher_error",
+  "workspaces_changed", "named_workspace_changed", "named_workspaces_changed", "review_finished", "commit", "dev_changed", "dev_task", "machine_changed",
+  "machine_job", "recipes_changed", "bench_run", "bench_defs_changed", "improve.changed", "engineering.changed", "studio.run", "lock_violation", "message"];
+
 export function subscribeJob(jobId: string, after: number, onEvent: (ev: JobEvent) => void, onEnd: (err?: string) => void): () => void {
   const es = new EventSource(`${BASE}/jobs/${jobId}/events?after=${after}`);
   let closed = false;
@@ -583,9 +612,7 @@ export function subscribeJob(jobId: string, after: number, onEvent: (ev: JobEven
       /* ignore */
     }
   };
-  for (const t of ["queued", "waiting", "running", "started", "delta", "tool_activity", "notice", "permission_request", "agent_system", "completed", "failed", "cancelled"]) {
-    es.addEventListener(t, handler as EventListener);
-  }
+  for (const t of JOB_TYPES) es.addEventListener(t, handler as EventListener);
   es.onerror = () => {
     if (!closed) {
       // EventSource reconnects automatically; the server replays from `after`, we dedupe by seq upstream.
@@ -600,8 +627,6 @@ export function subscribeJob(jobId: string, after: number, onEvent: (ev: JobEven
 // One shared EventSource for every subscriber (browsers allow only a few connections per host over HTTP/1.1).
 const globalListeners = new Set<(ev: Record<string, any>) => void>();
 let globalSource: EventSource | null = null;
-const GLOBAL_TYPES = ["github_cache", "file_changed", "tree_changed", "job_event", "terminal_state", "preview_update", "watcher_ready", "workspaces_changed",
-  "review_finished", "commit", "dev_changed", "dev_task", "machine_changed", "machine_job", "recipes_changed", "bench_run", "bench_defs_changed", "improve.changed", "message"];
 
 export function subscribeGlobal(onEvent: (ev: Record<string, any>) => void): () => void {
   globalListeners.add(onEvent);

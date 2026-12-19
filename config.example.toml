@@ -35,6 +35,7 @@ server_secret = ""
 [auth.github]
 # "Sign in with GitHub" (optional): a GitHub OAuth app's client id/secret and the accounts allowed to sign in.
 # Off while any of the three is empty. The secret may come from WAW_GITHUB_CLIENT_SECRET instead.
+# Every account allowed in gets the owner's full access, a shell on the server included.
 client_id = ""
 client_secret = ""
 allowed_users = []           # e.g. ["EikanWang"]
@@ -43,6 +44,7 @@ callback_url = ""            # empty: the address the browser used + /api/v1/aut
 [auth.google]
 # "Continue with Google" (optional): a Google OAuth client (Web application) and the verified emails allowed in.
 # Off while any of the three is empty. The secret may come from WAW_GOOGLE_CLIENT_SECRET instead.
+# Every account allowed in gets the owner's full access, a shell on the server included.
 client_id = ""
 client_secret = ""
 allowed_emails = []          # e.g. ["me@example.com"]

@@ -208,12 +208,15 @@ separately (`~/.config/wiki-agent-workspace/config.toml`). Backup, restore and m
 - Single access token → HttpOnly, SameSite=Strict cookie (Secure when HTTPS). Mutating requests need `X-CSRF-Token`
   (HMAC-SHA-256 of the cookie with the server secret, returned by `/bootstrap`) and a matching `Origin`. WebSockets
   require the cookie, the CSRF token as subprotocol `waw-csrf.<token>` and an allowed origin.
+- One user: every login (the token, each GitHub or Google account allowed in) has the full rights of the server's
+  Linux account, terminals included. The per-login features (pull requests for the owner's GitHub sign-in, Control
+  Center chats, AI Radar's People) only filter what the app shows; allow only accounts you would give a shell.
 - Rendered Markdown is sanitized with DOMPurify (no raw HTML, scripts, event handlers or `javascript:` URLs); the API
   rejects `..` traversal everywhere and refuses to *write* through a symlink that leaves the workspace. Reading
   through such symlinks is allowed (wikis commonly link to source corpora) and the tree marks those entries;
   `Idempotency-Key` prevents duplicate threads/jobs.
 - Tokens are never logged or placed in URLs; `/api/v1/health` exposes process health only; `/api/v1/export` downloads
-  a backup (SQLite + snapshots) for the authenticated user.
+  a backup (SQLite + snapshots, Agent Studio stores and skills; no secrets) for the authenticated user.
 - The terminal is the user's own shell with the user's own rights — no artificial sandbox, no per-command prompts.
   **Close terminal** (after an ordinary confirmation) is the only action that kills processes.
 - PR Development's editor (code-server) has the same rights as the terminal. It listens only on a 0600 Unix socket
@@ -233,6 +236,10 @@ scripts/test.sh --e2e      # + Playwright browser suite (~235 scenarios, in para
 .venv/bin/python -m pytest tests/backend -q
 cd frontend && npx playwright install chromium && npm run test:e2e
 ```
+
+GitHub Actions (`.github/workflows/ci.yml`) runs the lint, the type check, the UI build and the backend tests on every
+push to `main` and every pull request, and the browser suite nightly; `test-isolation.yml` checks the changed tests
+of a pull request.
 
 Mapping to the acceptance tests in DESIGN §17: A1–A3 `test_auth.py`, `test_documents.py`, `test_threads.py`
 (restart, missing provider); B4–B8 `test_threads.py`, `test_anchors.py`, `test_documents.py`, browser spec B4/B5/B6/B8;

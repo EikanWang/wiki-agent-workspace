@@ -18,6 +18,7 @@ import {
   getWorkspace,
   setWorkspace,
   newIdempotencyKey,
+  ownNamedWorkspaceSwitch,
   post,
   put,
   setCsrf,
@@ -1055,9 +1056,9 @@ export default function App() {
         }
       }
       if (ev.type === "watcher_ready") setWatcherReady(true);
-      if (ev.type === "named_workspace_changed" && ev.id && ev.id !== namedRef.current) {
-        // another browser switched the server's window to another workspace: follow it
-        notify("Another browser switched to a different workspace; reloading…");
+      if (ev.type === "named_workspace_changed" && ev.id && ev.id !== namedRef.current && !ownNamedWorkspaceSwitch()) {
+        // another tab or browser switched the server's window to another workspace: follow it
+        notify("Another tab or browser switched to a different workspace; reloading…");
         localStorage.setItem("waw.namedWorkspace", ev.id);
         window.setTimeout(() => window.location.reload(), 1200);
       }
@@ -1075,6 +1076,7 @@ export default function App() {
         void refreshThreads(doc.document_id);
       }
       if (ev.type === "terminal_state") void refreshTerminals();
+      if (ev.type === "lock_violation") notify(ev.message ?? `${ev.path} is locked but was modified during an agent turn.`);
       if (ev.type === "job_event" && ev.status === "completed" && doc) {
         setTreeKey((k) => k + 1);
       }

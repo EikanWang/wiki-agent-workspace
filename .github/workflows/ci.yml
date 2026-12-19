@@ -1,0 +1,87 @@
+name: CI
+# Every push to main and every pull request: lint, type check, UI build and the backend tests (about 20 minutes on
+# 4 CPUs). The browser tests run one after another on one runner (an hour or more), so they run nightly (and on
+# demand: Actions → CI → Run workflow).
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '30 2 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install (as scripts/setup.sh does)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tmux
+          python -m venv .venv
+          .venv/bin/pip install -r requirements.lock ruff==0.17.5
+          .venv/bin/pip install -e . --no-deps
+          cd frontend
+          npm ci
+      - name: Lint
+        run: .venv/bin/ruff check --select F,E9 backend tests
+      - name: Type check
+        working-directory: frontend
+        run: npx tsc --noEmit -p tsconfig.json --noUnusedLocals --noUnusedParameters
+      - name: Build the UI
+        working-directory: frontend
+        run: npm run build
+      - name: Backend tests
+        run: scripts/test.sh
+
+  e2e:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tmux
+          python -m venv .venv
+          .venv/bin/pip install -r requirements.lock
+          .venv/bin/pip install -e . --no-deps
+          ln -s ../../frontend/node_modules tests/frontend/node_modules
+          cd frontend
+          npm ci
+          npm run build
+          npx playwright install --with-deps chromium
+      - name: Browser tests
+        run: scripts/test.sh --e2e-only
+      - name: Keep the reports of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-results
+          path: |
+            test-results/
+            frontend/test-results/
+          retention-days: 14

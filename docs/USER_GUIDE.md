@@ -43,6 +43,13 @@ listed are let in (Google: verified email addresses). A login lasts 30 days; **S
 GitHub name or email) ends it. Pushes and pull requests always use the server's own
 Git/GitHub credentials, whoever is signed in.
 
+**Every login is the owner.** The app runs as your Linux account on the server, and every login (the access token
+and each GitHub or Google account you allow) can do all that account can: open terminals (a shell as that account),
+read and change its files in Local files, run the agents, and use the server's Git and GitHub credentials. Allow
+only accounts you would give a shell on the server. What the app keeps to one login (pull requests and **Reviews**
+to the owner's GitHub sign-in, a Control Center chat to the login that started it, AI Radar's **People** to the
+owner) is a filter of what the app shows, not a protection: another login reaches the same data from a terminal.
+
 ## Window layout
 
 Arrange the file tree, document outline, reader and discussion panel to fit your screen.
@@ -143,7 +150,7 @@ The **▣ name ▾** menu in the top bar lists them:
   in other workspaces those can be removed like any other folder.
 - A folder's discussions, sessions, history and Recent entries belong to the folder, so they are the same in every
   workspace that shows it.
-- The current workspace is the server's: switching in one browser switches your other open browsers too (they
+- The current workspace is the server's: switching in one tab switches your other open tabs and browsers too (they
   reload with a notice).
 
 ### Chats: talk with a project directly
@@ -211,8 +218,9 @@ take longer and uses GitHub API quota. Queue metadata alone does not prove a PR 
 Insights summaries/report metadata and recent agent job status remain bounded saved/local evidence for the selected
 project. The integration does not run jobs, edit plans, or perform application write actions. Fetch times, missing sources,
 and truncation are included in the evidence; an empty or unavailable source is not proof that work is complete.
-Reviews still require the server owner's GitHub login. Saved Control Center chat history belongs to its creating
-login; Wiki histories retain their existing visibility. Control Center sessions cannot be reused by Wiki chats.
+Reviews still require the server owner's GitHub login. Saved Control Center chat history is shown only to the login
+that created it; Wiki histories retain their existing visibility. Both only filter what the app shows: every login
+has a terminal on the server (see [Signing in](#signing-in)). Control Center sessions cannot be reused by Wiki chats.
 
 Distill, Update, and Review changes remain available in Wiki chats only. Control Center is a read-only application
 integration, **not an operating-system sandbox**: the selected agent CLI still runs with its configured host
@@ -4179,7 +4187,9 @@ Mark files or folders as read-only in the app to prevent accidental edits.
 `🔒` next to a file/folder in the tree, or **Lock** in the top bar (also for a whole folder root). A lock makes the
 path read-only *for the app and app-driven agents*: preview Apply, relink, history deletion and commits are refused;
 the agent is told the path is locked (Codex runs read-only, Antigravity in plan mode); if a change happens anyway during a turn it is reported
-as a *lock violation* for you to review. Your terminal is never restricted.
+as a *lock violation* for you to review: a notice in every open window of the app names the file, and the answer's
+progress shows it too. The change is never reverted for you; review it in **Diff** and revert it with Git if unwanted.
+Your terminal is never restricted.
 
 ## Diff review
 
@@ -4427,7 +4437,8 @@ interests. A **•** on the icon means a new digest.
   never sent to the digest model — unless you tick **Include in the daily digests** for a person (off by default; their
   new items then go to the model and into the digests, which every login sees). They are kept in
   `<state dir>/radar-people/` (outside the radar's data folder and any wiki folder) and are left out of the backup
-  export, together with the discussions of their posts and the summaries.
+  export, together with the discussions of their posts and the summaries. Private means hidden in the app: another
+  login can still read these files from a terminal (see [Signing in](#signing-in)).
 
 ## To-do list
 

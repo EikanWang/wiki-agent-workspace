@@ -14,6 +14,9 @@ backend/app/
                    jobs, follow commands still running on machines, reconcile tmux and benchmarks, detect providers,
                    start watchers, the Insights / Radar schedulers and the search index; /auth, /health, /bootstrap,
                    /events (global SSE), /export; security headers (CSP, framing); SPA serving
+  backup.py        the /export archive: consistent read-only copies of workspace.sqlite3 (write lock held for that copy
+                   only; radar.people.scrub_export) and each Agent Studio store, snapshots/ and the skill folders read
+                   file by file, built in a temporary file under <state_dir> that is unlinked before it is streamed
   cli.py           `setup` / `serve` / `print-config` / `doctor` entry points (python -m backend.app.cli …)
   doctor.py        `doctor`: checks an installation feature by feature (ok / warn / fail + the fix); changes nothing
   config.py        TOML + env loading, Settings/ProviderConfig dataclasses ([[workspaces]] list), secret generation,
@@ -693,7 +696,8 @@ frontend/src/
   App.tsx          state container: auth, active folder, document, threads, sessions, terminals, jobs, prefs, Recent,
                    the activity views
   api.ts           fetch wrapper (CSRF + X-Workspace headers, error shape), types,
-                   SSE subscriptions
+                   SSE subscriptions (an EventSource gets only the types it listens to: GLOBAL_TYPES / JOB_TYPES,
+                   kept equal to what the server sends by tests/backend/test_event_contract.py)
   markdown.ts      markdown-it + DOMPurify, GitHub slugs, link rewriting (#frag, page.md#frag, images → /raw)
   textmodel.ts     DOM text model, selection → anchor, offsets ↔ DOM Range, client-side resolution
   answerFormat.ts  the form of answers (markdown | html): the account's default (useAccountAnswerFormat, the
@@ -910,6 +914,11 @@ copied on release or with Ctrl+Shift+C. OSC 52 queries are ignored, so programs 
   cookie, `waw-csrf.<token>` subprotocol and Origin. Gateway mode only trusts `trusted_proxies`. PR documents and
   discussions, and the Reviews source of Control Center chats, are refused to any login but the hub owner's
   GitHub sign-in.
+- Logins: there is one principal, the server's Linux account. Every login (the access token, each allowed GitHub or
+  Google account) has its full rights through terminals, Local files and the agents, so the per-login checks
+  (`_guard_pull_requests` / `require_owner` for pull requests and Reviews, `guard_chat_request` for Control Center
+  chats and People discussions, `is_hub_owner` for AI Radar's People) filter what the app shows to a login; they are
+  not a boundary between logins. The docs tell owners to allow only accounts they would give a shell.
 - Paths: `DocumentService.resolve()` normalizes, rejects `..`, and refuses symlinks escaping the root; writes go
   through `write_atomic` (temp file + rename, mode preserved). Local files deliberately reach any path the server
   user can (the same rights as its terminal).
@@ -994,6 +1003,11 @@ that matches nothing, or a shard that repeats others' tests, fails the run. In a
 
 Lint/type checks used in review: `.venv/bin/ruff check --select F,E9 backend tests` and
 `cd frontend && npx tsc --noEmit -p tsconfig.json --noUnusedLocals --noUnusedParameters`.
+
+`.github/workflows/ci.yml` runs both, `npm run build` and `scripts/test.sh` on every push to `main` and every pull
+request, installed as `scripts/setup.sh` does (`requirements.lock`, then the package without dependencies). The
+browser suite (`scripts/test.sh --e2e-only`) runs there nightly and on demand (*Run workflow*); a failed run keeps
+its reports as the `e2e-results` artifact.
 
 ### Checking test independence
 

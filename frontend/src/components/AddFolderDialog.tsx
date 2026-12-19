@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ApiError, WorkspaceInfo, get, post } from "../api";
+import { ApiError, WorkspaceInfo, get, post, switchNamedWorkspace } from "../api";
 import { FileIcon } from "./FileIcon";
 import { Breadcrumbs, DirListing, Places } from "./FolderPicker";
 
@@ -85,7 +85,7 @@ export default function AddFolderDialog({ start, onAdded, onClose, mode = "add",
           // open it: as a folder of this window, or as the first folder of a new workspace
           try {
             if (mode === "new-workspace") {
-              await post("/named-workspaces", { name: wsName.trim() || (cloneName.trim() || urlName), root: s.path, copy_current: copyCurrent });
+              await switchNamedWorkspace("/named-workspaces", { name: wsName.trim() || (cloneName.trim() || urlName), root: s.path, copy_current: copyCurrent });
               onWorkspaceCreated?.();
             } else {
               onAdded(await post<WorkspaceInfo>("/workspaces", { root: s.path, name: name.trim() || null }));
@@ -107,7 +107,7 @@ export default function AddFolderDialog({ start, onAdded, onClose, mode = "add",
     setError(null);
     try {
       if (mode === "new-workspace") {
-        await post("/named-workspaces", { name: wsName.trim(), root: listing.path, copy_current: copyCurrent });
+        await switchNamedWorkspace("/named-workspaces", { name: wsName.trim(), root: listing.path, copy_current: copyCurrent });
         onWorkspaceCreated?.();
         return;
       }

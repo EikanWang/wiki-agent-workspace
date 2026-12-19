@@ -25,7 +25,9 @@ def _minimal_docx(paragraphs: list[str]) -> bytes:
     return buf.getvalue()
 
 
-async def test_lock_file_and_folder_blocks_app_writes_but_not_reading(api: Api, workspace: Path):
+async def test_lock_file_and_folder_blocks_app_writes_but_not_reading(running_app, workspace: Path):
+    h = await running_app()
+    api, events = h.api, h.ctx.events.subscribe("global")
     doc = await api.open_doc()
     did = doc["document_id"]
     assert doc["lock"] is None
@@ -41,7 +43,10 @@ async def test_lock_file_and_folder_blocks_app_writes_but_not_reading(api: Api, 
     ev = await api.wait_job(r.json()["job_id"])
     assert any(e["type"] == "notice" and "locked" in e["payload"]["message"] for e in ev)
     # the fake agent ignored the instruction and edited anyway -> loud violation, never silently reverted
-    assert any(e["type"] == "lock_violation" for e in ev)
+    warning = next(e["payload"]["message"] for e in ev if e["type"] == "lock_violation")
+    assert warning.startswith("docs/guide.md is locked but was modified")
+    published = [events.get_nowait() for _ in range(events.qsize())]  # (every open page shows it)
+    assert {"type": "lock_violation", "path": "docs/guide.md", "job_id": r.json()["job_id"], "message": warning} in published
     assert "HACKED" in (workspace / "docs" / "guide.md").read_text()
     job = (await api.get(f"/api/v1/jobs/{r.json()['job_id']}")).json()
     assert job["status"] == "completed"

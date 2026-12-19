@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { confirmAction } from "./Confirm";
-import { ApiError, NamedWorkspaceList, del, get, patch, post } from "../api";
+import { ApiError, NamedWorkspaceList, del, get, patch, switchNamedWorkspace } from "../api";
 
 /**
  * Top-bar menu of named workspaces (VS Code windows): switch, create, rename, delete. Switching reloads the page:
@@ -42,7 +42,7 @@ export default function WorkspaceMenu({ initial, onNew, beforeSwitch, onNotify }
   const switchTo = (id: string) =>
     run(async () => {
       if (!beforeSwitch()) return;
-      await post(`/named-workspaces/${id}/open`);
+      await switchNamedWorkspace(`/named-workspaces/${id}/open`);
       localStorage.setItem("waw.namedWorkspace", id);
       window.location.reload();
     });

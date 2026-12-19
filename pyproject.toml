@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "wiki-agent-workspace"
 version = "0.1.0"
-description = "Self-hosted Markdown reader with anchored agent discussions and a tmux-backed remote terminal."
+description = "Self-hosted, single-user web app for your Markdown wikis, code and command-line agents: wiki discussions, PR review and development, terminals and Agent Studio."
 requires-python = ">=3.11"
 dependencies = [
   "fastapi>=0.115",
@@ -22,6 +22,9 @@ dependencies = [
   "python-pptx>=1.0",
   "pypdf>=5.0",
   "Pillow>=10.0",
+  "lxml>=5.0",
+  "PyYAML>=6.0",
+  "websockets>=13.0",
 ]
 
 [project.optional-dependencies]
@@ -35,8 +38,14 @@ dev = [
 [project.scripts]
 wiki-agent-workspace = "backend.app.cli:main"
 
-[tool.setuptools]
-packages = ["backend", "backend.app", "backend.app.agents", "backend.app.terminal", "backend.migrations", "backend.migrations.versions"]
+# every package of backend/, and its data-only folders (migrations, Agent Studio's catalog, the built-in skills,
+# workflow templates, schemas and traces) as namespace packages; tests/backend/test_packaging.py keeps it complete
+[tool.setuptools.packages.find]
+include = ["backend*"]
+exclude = ["*.__pycache__"]
+
+[tool.setuptools.package-data]
+"*" = ["*.json", "*.sql", "*.md", "*.js", "*.css", "*.html", "*.mako"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests/backend"]

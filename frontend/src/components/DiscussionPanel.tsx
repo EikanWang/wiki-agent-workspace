@@ -81,6 +81,7 @@ export function useJobStream(jobId: string | null, onFinished: (job: LiveJob) =>
             next.activity.push(`${p.tool ?? "tool"}${p.status ? ` · ${p.status}` : ""}${p.title ? ` · ${String(p.title).slice(0, 80)}` : ""}`);
             break;
           case "notice":
+          case "lock_violation":
             next.activity.push(p.message ?? "");
             break;
           case "agent_system":

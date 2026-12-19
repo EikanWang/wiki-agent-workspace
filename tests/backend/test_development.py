@@ -201,7 +201,8 @@ async def test_new_branch_workspace_editor_proxy_and_agent(running_app, dev_sett
     st = (await api.get(f"/api/v1/dev/workspaces/{d['id']}/status")).json()
     assert st["replaced"] == 0 and st["unpushed"] == 0
     # someone else pushed to the branch since: the force push is refused, their commit kept
-    theirs = git(bare, "commit-tree", "feature/x^{tree}", "-p", "feature/x", "-m", "Their fix")
+    theirs = git(bare, "-c", "user.name=Other", "-c", "user.email=other@example.com",
+                 "commit-tree", "feature/x^{tree}", "-p", "feature/x", "-m", "Their fix")
     git(bare, "update-ref", "refs/heads/feature/x", theirs)
     git(wt_, "commit", "-q", "--amend", "-m", "Add a test (again)")
     p = await api.post(f"/api/v1/dev/workspaces/{d['id']}/push", json={"force": True})

@@ -143,40 +143,17 @@ async def global_events(request: Request, ctx: AppContext = Depends(require_auth
 
 @core.get("/export")
 def export_state(ctx: AppContext = Depends(require_auth)):
-    """Backup: a tar.gz of the SQLite database and app-managed snapshots (no tokens). AI Radar's people (the owner's
-    private monitoring) and their private discussions are left out."""
-    import io
-    import tarfile
+    """Backup: a tar.gz of the SQLite database, app-managed snapshots, the Agent Studio stores and the skills (no
+    tokens or secrets; see backup.py). AI Radar's people (the owner's private monitoring) and their private
+    discussions are left out."""
+    import os
 
-    from .radar import people
+    from . import backup
 
-    buf = io.BytesIO()
-    private = people.private_chat_files(ctx)
-    with ctx.db.write():  # hold the write lock for a consistent copy
-        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-            db_copy = ctx.settings.state_dir / "backup.sqlite3"
-            import sqlite3
-
-            src = sqlite3.connect(str(ctx.settings.db_path))
-            dst = sqlite3.connect(str(db_copy))
-            src.backup(dst)
-            people.scrub_export(dst)
-            dst.execute("VACUUM")  # (the removed rows leave no trace in free pages)
-            dst.close()
-            src.close()
-            tar.add(db_copy, arcname="workspace.sqlite3")
-            db_copy.unlink(missing_ok=True)
-            if ctx.settings.snapshots_dir.exists():
-                snaps = ctx.settings.snapshots_dir
-
-                def keep(info: tarfile.TarInfo) -> tarfile.TarInfo | None:
-                    rel = info.name[len("snapshots"):].lstrip("/")
-                    return None if rel and (snaps / rel).resolve() in private else info
-
-                tar.add(snaps, arcname="snapshots", filter=keep)
-    buf.seek(0)
-    return StreamingResponse(buf, media_type="application/gzip",
-                             headers={"Content-Disposition": 'attachment; filename="wiki-agent-workspace-backup.tar.gz"'})
+    f = backup.archive(ctx)
+    return StreamingResponse(backup.chunks(f), media_type="application/gzip",
+                             headers={"Content-Disposition": f'attachment; filename="{backup.NAME}"',
+                                      "Content-Length": str(os.fstat(f.fileno()).st_size)})
 
 
 # ---------------------------------------------------------------------- app factory

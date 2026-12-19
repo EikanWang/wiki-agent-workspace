@@ -22,6 +22,12 @@ up, see CONFIGURATION.md <code>[auth.google]</code> / <code>[auth.github]</code>
 listed are let in (Google: verified email addresses). A login lasts 30 days; <strong>Sign out</strong> (top right; it shows your
 GitHub name or email) ends it. Pushes and pull requests always use the server's own
 Git/GitHub credentials, whoever is signed in.</p>
+<p id="topic-20"><strong>Every login is the owner.</strong> The app runs as your Linux account on the server, and every login (the access token
+and each GitHub or Google account you allow) can do all that account can: open terminals (a shell as that account),
+read and change its files in Local files, run the agents, and use the server's Git and GitHub credentials. Allow
+only accounts you would give a shell on the server. What the app keeps to one login (pull requests and <strong>Reviews</strong>
+to the owner's GitHub sign-in, a Control Center chat to the login that started it, AI Radar's <strong>People</strong> to the
+owner) is a filter of what the app shows, not a protection: another login reaches the same data from a terminal.</p>
 <nav><span></span><span><a href="window-layout.html">Window layout</a> →</span></nav>
 </main>
 </html>

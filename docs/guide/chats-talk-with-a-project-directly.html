@@ -68,8 +68,9 @@ take longer and uses GitHub API quota. Queue metadata alone does not prove a PR 
 <p>Insights summaries/report metadata and recent agent job status remain bounded saved/local evidence for the selected
 project. The integration does not run jobs, edit plans, or perform application write actions. Fetch times, missing sources,
 and truncation are included in the evidence; an empty or unavailable source is not proof that work is complete.
-Reviews still require the server owner's GitHub login. Saved Control Center chat history belongs to its creating
-login; Wiki histories retain their existing visibility. Control Center sessions cannot be reused by Wiki chats.</p>
+Reviews still require the server owner's GitHub login. Saved Control Center chat history is shown only to the login
+that created it; Wiki histories retain their existing visibility. Both only filter what the app shows: every login
+has a terminal on the server (see <a href="signing-in.html#signing-in">Signing in</a>). Control Center sessions cannot be reused by Wiki chats.</p>
 <p>Distill, Update, and Review changes remain available in Wiki chats only. Control Center is a read-only application
 integration, <strong>not an operating-system sandbox</strong>: the selected agent CLI still runs with its configured host
 permissions. No scheduler, milestone tracking, or confirmed write actions are enabled by this initial scope.</p>

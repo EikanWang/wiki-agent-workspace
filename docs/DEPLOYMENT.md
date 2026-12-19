@@ -238,7 +238,8 @@ is logged in as, signed in to the app with GitHub (the queue can include private
 1. `gh auth login` on the server (as your user) — `scripts/doctor.sh` shows "signed in as <you>".
 2. In the app: account menu (top right) → **Set up “Continue with GitHub”…** → GitHub shows *Create GitHub App*
    with everything filled in → **Create**. Nothing to copy, no restart; the login page now offers **Continue with
-   GitHub** (only that account is allowed; more in `[auth.github] allowed_users`).
+   GitHub** (only that account is allowed; more in `[auth.github] allowed_users`, but each one gets your full
+   access, a shell on the server included: see CONFIGURATION.md `[auth]`).
 3. Sign out and **Continue with GitHub**: the **Reviews** icon appears in the activity bar.
 
 **PR Development** uses the same `gh` login to fetch pull requests, push and create PRs, and your Git identity

@@ -126,6 +126,11 @@ the browser via OSC 52), `window-size latest`, status bar off, UTF-8 locale when
 
 Both may instead come from `WAW_ACCESS_TOKEN` / `WAW_SERVER_SECRET`.
 
+Every login (the access token, and each account allowed below) has all the rights of the server's Linux account:
+terminals, Local files, the agents, its Git and GitHub credentials. The app's per-login features (pull requests and
+Reviews for the owner's GitHub sign-in, Control Center chats, AI Radar's People) only filter what it shows. Allow
+only accounts you would give a shell on the server ([USER_GUIDE.md](USER_GUIDE.md#signing-in), *Signing in*).
+
 ### `[auth.github]` — Continue with GitHub (optional)
 
 Adds a **Continue with GitHub** button to the login page (the access token keeps working). Enabled when all three
@@ -135,7 +140,7 @@ of `client_id`, `client_secret` and `allowed_users` are set.
 | --- | --- | --- |
 | `client_id` | — | Client ID of your GitHub OAuth app. |
 | `client_secret` | — | Its client secret (or `WAW_GITHUB_CLIENT_SECRET`, which wins). |
-| `allowed_users` | `[]` | GitHub logins allowed to sign in (case-insensitive), e.g. `["EikanWang"]`. Any other account is refused — having a GitHub account is never enough. Empty = GitHub sign-in off. |
+| `allowed_users` | `[]` | GitHub logins allowed to sign in (case-insensitive), e.g. `["EikanWang"]`. Any other account is refused — having a GitHub account is never enough. Each one listed gets the owner's full access, a shell on the server included (see `[auth]`). Empty = GitHub sign-in off. |
 | `callback_url` | the address the browser used + `/api/v1/auth/github/callback` | Set it when the server is reached under several addresses (it must equal the OAuth app's *Authorization callback URL*). |
 
 **Easiest: one click from the login page.** If the server user's `gh` CLI is logged in, its account is taken as
@@ -174,7 +179,7 @@ Adds a **Continue with Google** button (OpenID Connect). Enabled when `client_id
 | --- | --- | --- |
 | `client_id` | — | OAuth client ID (type *Web application*) from Google Cloud. |
 | `client_secret` | — | Its client secret (or `WAW_GOOGLE_CLIENT_SECRET`, which wins). |
-| `allowed_emails` | `[]` | Email addresses allowed to sign in (case-insensitive). Empty = Google sign-in off. |
+| `allowed_emails` | `[]` | Email addresses allowed to sign in (case-insensitive). Each one listed gets the owner's full access, a shell on the server included (see `[auth]`). Empty = Google sign-in off. |
 | `callback_url` | the address the browser used + `/api/v1/auth/google/callback` | Must equal an *Authorized redirect URI* of the client. |
 
 Setup, once: [Google Cloud console](https://console.cloud.google.com/) → *APIs & Services* → *OAuth consent screen*

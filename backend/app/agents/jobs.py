@@ -591,9 +591,11 @@ class JobManager:
                     else:
                         texts[pid] += ev.payload.get("text", "")
                     self._emit(job_id, "delta", {"part_id": pid, "text": ev.payload.get("text", ""), "replace": bool(ev.payload.get("replace"))})
-                elif ev.type in ("tool_activity", "turn_model"):
-                    worked = worked or ev.type == "tool_activity"
-                    self._emit(job_id, ev.type, ev.payload)
+                elif ev.type == "tool_activity":
+                    worked = True
+                    self._emit(job_id, "tool_activity", ev.payload)
+                elif ev.type == "turn_model":
+                    self._emit(job_id, "turn_model", ev.payload)
                 elif ev.type == "notice":
                     self._emit(job_id, "notice", ev.payload)
                 elif ev.type == "permission_request":
@@ -637,9 +639,10 @@ class JobManager:
                 post_sha = pre_sha
             if post_sha != pre_sha:
                 # Never revert silently (DESIGN §14); make the violation loud and traceable.
+                warning = f"{doc_path} is locked but was modified during this agent turn. Review the diff and revert with Git if unwanted."
                 self._emit(job_id, "lock_violation", {"path": doc_path, "before_sha256": pre_sha, "after_sha256": post_sha,
-                                                      "message": f"{doc_path} is locked but was modified during this agent turn. Review the diff and revert with Git if unwanted."})
-                self.bus.publish("global", {"type": "lock_violation", "path": doc_path, "job_id": job_id})
+                                                      "message": warning})
+                self.bus.publish("global", {"type": "lock_violation", "path": doc_path, "job_id": job_id, "message": warning})
         if final.type == "completed":
             self._finish(job_id, "completed", None, None, text)
             self._emit(job_id, "completed", {"status": "completed", "text": text, "thread_id": thread_id, "kind": kind})

@@ -28,12 +28,15 @@ workspace root … no longer exists; relocating …     # only after you moved t
 | Discussions, sessions, jobs, reading state, review marks, terminal tabs, logins | `<state_dir>/workspace.sqlite3` (+ `-wal`, `-shm` while running) | schema: [SCHEMA.md](SCHEMA.md) |
 | Exact bytes of every document version referenced by discussions/previews | `<state_dir>/snapshots/<document_id>/<sha256>.md`, `<state_dir>/snapshots/previews/<preview_id>.md` | |
 | Other app-made copies | `<state_dir>/snapshots/`: `attachments/` (files attached to questions), `chats/<folder id>/`, `github/<owner>/<repo>/` (PR copies opened in the reader, CI logs), `dev/`, `radar/` (AI Radar items) | in the backup |
+| Agent Studio stores | `<state_dir>/agent-studio/<store>.sqlite3` (+ `-wal`, `-shm` while running), beside `<store>.sqlite3.packages/` (the Skill revisions the store materialised), `<store>.sqlite3.principals.json` (its principals' tokens, mode 0600) and `<store>.sqlite3.secrets/` (the local secrets you wrote there) | the databases are in the backup; the packages (rebuilt when needed), tokens and secrets are not |
+| Skills | `<state_dir>/agent-systems/skills/` (the app's own skills, made in Teams), `<state_dir>/skill-library/` (published Skill revisions and their model checks), `<state_dir>/skill-packages/` (Skill drafts) | in the backup |
+| Work folders of agents | `<state_dir>/agent-systems/runs/<run>/` (the shared folder of a Teams run), `<state_dir>/task-forces/<store>/<mission>/` (an Agent Studio mission's work folders) | the agents' working files; not in the backup |
 | Text extracted from Word / PowerPoint / Visio / PDF for search | `<state_dir>/search/` (`index.sqlite3`, `text/`) | cache; refilled in the background |
 | PR Review cache | `<state_dir>/github-cache/` (or the folder set in ⚙ → Cache) | private repository data: mode 0700 / 0600; capped (2048 MB by default) |
 | GitHub quota shared between server processes | `<state_dir>/github-rate.json`, `github-rate.lock` | safe to delete while stopped |
 | Repo Insights and AI Radar data | `<state_dir>/insights/`, `<state_dir>/radar/` (or their `data_dir` setting), `<state_dir>/radar-people/` (People: private, mode 0700); keys in `<state_dir>/insights-secrets.json` (mode 0600) | summaries, reports, fetched items, app-owned clones; not in the backup |
 | PR Development on this server | `<state_dir>/dev/`: `worktrees/` (or `[development] worktrees_dir`), `src/` (clones), `logs/`, `run/`, `code-server/` (editor profile), `vsix/` | worktrees hold uncommitted work; not in the backup |
-| Temporary work folders | `<state_dir>/previews/` (preview copies of a folder), `<state_dir>/priority-work/`, `<state_dir>/backup.sqlite3` (during an export) | |
+| Temporary work folders | `<state_dir>/previews/` (preview copies of a folder), `<state_dir>/priority-work/`, `<state_dir>/workflow-sandbox/` (the scratch folders of workflow and Agent Studio agent calls), `<state_dir>/export-…/` (during an export) | |
 | Background server without systemd | `<state_dir>/server.log`, `<state_dir>/<WAW_SERVICE_NAME>.pid` | |
 | Layout-view renders (PDFs of Office files) and LibreOffice profiles | `<state_dir>/renders/`, `<state_dir>/lo-profiles/` | cache, capped by `[office] cache_mb`; safe to delete at any time; not in backups. Contains rendered copies of your documents: same confidentiality as the wiki |
 | App-owned tmux socket name / config | `<state_dir>/tmux-socket`, `<state_dir>/tmux.conf` | socket lives in `/tmp/tmux-<uid>/<name>` |
@@ -63,8 +66,15 @@ curl -s -c jar -H 'origin: http://127.0.0.1:8765' -H 'content-type: application/
      http://127.0.0.1:8765/api/v1/auth/login >/dev/null
 curl -s -b jar http://127.0.0.1:8765/api/v1/export -o waw-backup-$(date +%F).tar.gz
 ```
-The archive contains `workspace.sqlite3` (a consistent `sqlite3 .backup` copy) and `snapshots/` only: no config,
-no secrets files, caches, Repo Insights / AI Radar data, worktrees or `ssh/known_hosts`. AI Radar's **People** (the
+The archive contains `workspace.sqlite3` (a consistent `sqlite3 .backup` copy), `snapshots/`, the same kind of copy
+of each Agent Studio store (`agent-studio/<store>.sqlite3`) and the skills (`agent-systems/skills/`,
+`skill-library/`, `skill-packages/`). Each database is consistent in itself; they are copied one after the other. The
+archive has no config, no secrets files (Agent Studio's principal tokens and `.secrets/` included), no caches (a
+store's `.packages/` are made again when needed), no Repo Insights / AI Radar data, no work folders (worktrees, Teams
+runs' shared folders, `task-forces/`, `workflow-sandbox/`) and no `ssh/known_hosts`. The app goes on working while it
+is made: only the copy of `workspace.sqlite3` holds up the app's writes, for as long as copying that file takes. It
+is made in a temporary folder of the state directory (`export-…`, removed when the download starts), so that disk
+needs about the archive's size free. AI Radar's **People** (the
 owner's private monitoring) are stripped from the database copy — the people, their fetch state and marks, and the
 private discussions of their posts (documents, threads, messages, jobs and their snapshot files) — so a backup never
 carries them; copy `<state_dir>/radar-people/` yourself if you want them.
@@ -80,10 +90,12 @@ Also back up the config file (token + server secret) if you want logins to survi
 ```bash
 scripts/service.sh stop                               # or Ctrl-C
 mkdir -p ~/.local/share/wiki-agent-workspace
-tar xzf waw-backup-2026-11-05.tar.gz -C ~/.local/share/wiki-agent-workspace   # yields workspace.sqlite3 + snapshots/
+tar xzf waw-backup-2026-11-05.tar.gz -C ~/.local/share/wiki-agent-workspace   # workspace.sqlite3, snapshots/, agent-studio/, the skill folders
 scripts/service.sh start                              # or scripts/start.sh
 ```
-Migrations run automatically if the backup came from an older version.
+Migrations run automatically if the backup came from an older version. Agent Studio's principal tokens are not in the
+backup: `.venv/bin/python -m backend.app.studio --server auto --store <name> init` gives a restored store new ones
+(and keeps its data).
 
 ## Moving or cloning an installation
 
