@@ -1,7 +1,8 @@
 """Engineering issues through Studio Task Forces: one issue, an independent engineer, then an independent QA.
 
-The integration drives a project Task Force of the Studio store `[studio] store` (requirements:
-docs/ENGINEERING_TEAMS.md, `problems`). One issue attempt is one mission of a `hybrid` team with two stages:
+The integration drives a project Task Force of a Studio store: the repository's `studio_store` workspace, by default
+the configured `[studio] store` (requirements: docs/ENGINEERING_TEAMS.md, `problems`). One issue attempt is one
+mission of a `hybrid` team with two stages:
 
 - `implement`: an engineer works in a Git worktree of the repository on `waw-force/<mission>/implement`, started
   from the frozen tip of `repo.base` (or the previous attempt's commit when it contains that tip) after the owner's
@@ -66,9 +67,10 @@ def _ctx(app: Any) -> Any:
     return app.state.ctx
 
 
-def _host(ctx: Any):
+def _host(ctx: Any, store: str | None = None):
+    """The Studio store `store` (none or empty: the configured one)."""
     from .studio.routes import _host as host_of
-    return host_of(ctx, ctx.settings.studio_store)
+    return host_of(ctx, store or ctx.settings.studio_store)
 
 
 def _clip(text: Any, limit: int) -> str:
@@ -147,7 +149,7 @@ def _provider(db, lib, force) -> str:
     return ', '.join(sorted(providers))
 
 
-def _teams(db) -> list[dict[str, Any]]:
+def _teams(db, store: str) -> list[dict[str, Any]]:
     out = []
     for p in service.list_projects(db, OWNER):
         if not {"read", "run", "approve"} <= set(p["capabilities"]):
@@ -156,32 +158,44 @@ def _teams(db) -> list[dict[str, Any]]:
         for f in lib["forces"]:
             if not problems(f):
                 provider = _provider(db, lib, f)
-                out.append({"project_id": p["project"], "team_id": f["id"], "name": f["name"],
+                out.append({"store": store, "project_id": p["project"], "team_id": f["id"], "name": f["name"],
                             "project_name": p['name'], "provider": provider, "rehearsal": not provider,
                             "description": _describe(f) if provider else
                             'Simulated rehearsal: workers give scripted replies and make no code changes.'})
     return out
 
 
-async def projects(app: Any) -> dict[str, Any]:
+async def projects(app: Any, store: str | None = None) -> dict[str, Any]:
+    """The projects of the Studio store `store` (none: the configured one) the owner may add a team to."""
     from .studio.impls import hostcli
 
     ctx = _ctx(app)
-    h = await asyncio.to_thread(_host, ctx)
+    h = await asyncio.to_thread(_host, ctx, store)
     rows = await asyncio.to_thread(h.session.read, service.list_projects, OWNER)
     live = hostcli.live_on(ctx)
     return {"projects": [{"project_id": p["project"], "name": p["name"]} for p in rows if "edit" in p["capabilities"]],
             "live_enabled": live, "providers": hostcli.enabled(ctx) if live else []}
 
 
+def _all_teams(ctx: Any) -> list[dict[str, Any]]:
+    from .studio import store as studio_store
+    from .studio.routes import list_stores
+
+    out = []
+    for st in list_stores(ctx)["stores"]:
+        if not st.get("ready"):
+            continue
+        try:
+            out += _host(ctx, st["name"]).session.read(_teams, st["name"])
+        except (ApiError, studio_store.Invalid):
+            continue  # removed or no longer usable meanwhile: its teams are not available
+    return out
+
+
 async def teams(app: Any) -> list[dict[str, Any]]:
-    """The Task Forces of the Studio store that can run engineering issues, with their project."""
-    ctx = _ctx(app)
-    try:
-        h = await asyncio.to_thread(_host, ctx)
-        return await asyncio.to_thread(h.session.read, _teams)
-    except ApiError:
-        return []
+    """The Task Forces of every ready Studio store (workspace) that can run engineering issues, with their store
+    and project."""
+    return await asyncio.to_thread(_all_teams, _ctx(app))
 
 
 # ====================================================================== git
@@ -420,8 +434,9 @@ def _lookup(db, key: str) -> str | None:
     return json.loads(row[0]).get("id") if row else None
 
 
-async def lookup_attempt(app: Any, repo_id: str, item_id: str, attempt: int) -> dict:
-    """Read the receipt and mission together, even when launch input is lost or no longer valid."""
+async def lookup_attempt(app: Any, repo_id: str, item_id: str, attempt: int, *, store: str | None = None) -> dict:
+    """Read the receipt and mission together, even when launch input is lost or no longer valid. `store` is the
+    Studio store the attempt was launched in (none: the configured one)."""
     key = _key({'id': repo_id}, {'id': item_id, 'attempt': attempt})
 
     def read(db):
@@ -435,7 +450,7 @@ async def lookup_attempt(app: Any, repo_id: str, item_id: str, attempt: int) -> 
         return {'receipt': True, 'mission_id': mid, 'project_id': eng['project']}
 
     def locked():
-        session = _host(_ctx(app)).session
+        session = _host(_ctx(app), store).session
         if not session.lock.acquire(timeout=LOOKUP_TIMEOUT):
             raise TimeoutError
         try:
@@ -579,10 +594,11 @@ def _create(db, ctx: Any, repo: dict[str, Any], item: dict[str, Any]) -> str:
 
 
 async def launch(app: Any, repo: dict[str, Any], item: dict[str, Any]) -> str:
-    """Launch (or find again) the mission of this issue attempt; returns its id. Preparation runs in background."""
+    """Launch (or find again) the mission of this issue attempt in the store `repo.studio_store` (none: the
+    configured one); returns its id. Preparation runs in background."""
     _check_input(repo, item)
     ctx = _ctx(app)
-    h = await asyncio.to_thread(_host, ctx)
+    h = await asyncio.to_thread(_host, ctx, repo.get("studio_store"))
     mid = await asyncio.to_thread(h.session.write, _create, ctx, repo, item)
     _job(ctx, h, str(repo["project_id"]), mid, "prep", "")
     return mid
@@ -1120,10 +1136,11 @@ def _decide_only(db, project: str, mid: str, update: dict[str, Any]) -> None:
 
 async def inspect_mission(app: Any, repo: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
     """The state of this issue attempt's mission: {status: running|failed|verified, detail, commit, branch,
-    base_sha, evidence}. Each call also moves the mission on (handoff checks, QA preparation, retries)."""
+    base_sha, evidence}. Each call also moves the mission on (handoff checks, QA preparation, retries). The mission
+    is in the store `repo.studio_store` (none: the configured one)."""
     ctx = _ctx(app)
     # A temporarily unavailable store says nothing about the outcome of an existing mission.
-    h = await asyncio.to_thread(_host, ctx)
+    h = await asyncio.to_thread(_host, ctx, repo.get("studio_store"))
     res, jobs, wake = await asyncio.to_thread(_step, ctx, h, repo, item)
     if jobs or wake:
         mid = await asyncio.to_thread(h.session.read, _lookup, _key(repo, item))
@@ -1164,7 +1181,8 @@ STAGES = [
 ]
 
 
-def _provision(db, project: str, live: dict[str, Any] | None, name: str, request_id: str) -> dict[str, Any]:
+def _provision(db, store: str, project: str, live: dict[str, Any] | None, name: str,
+               request_id: str) -> dict[str, Any]:
     from .studio import force_starter as fs
 
     service.require_cap(db, OWNER, project, "edit")
@@ -1204,7 +1222,7 @@ def _provision(db, project: str, live: dict[str, Any] | None, name: str, request
     scope = f'{PROVISION_SCOPE}:{project}'
     for _ in range(2):
         ref = service.receipt(db, OWNER, scope, request_id, {'liveModel': live, 'name': name}, make)
-        for team in _teams(db):
+        for team in _teams(db, store):
             if team['project_id'] == project and team['team_id'] == ref['team_id']:
                 return team
         if not ref.get('replayed'):
@@ -1217,18 +1235,20 @@ def _provision(db, project: str, live: dict[str, Any] | None, name: str, request
 
 
 async def provision(app: Any, project_id: str, live_model: dict[str, Any] | None = None,
-                    name: str = "Engineering issues", request_id: str | None = None) -> dict[str, Any]:
-    """Add a ready-made engineering team to a Studio project. `live_model` {provider, model[, variant,
-    timeoutSeconds]} (`variant`: the model's reasoning level) makes its engineer and QA real agent CLIs (refused
-    unless this host runs that provider live); without it they are the project's deterministic local model (a
-    rehearsal). Replaying `request_id` returns the same team."""
+                    name: str = "Engineering issues", request_id: str | None = None, *,
+                    store: str | None = None) -> dict[str, Any]:
+    """Add a ready-made engineering team to a project of the Studio store `store` (none: the configured one).
+    `live_model` {provider, model[, variant, timeoutSeconds]} (`variant`: the model's reasoning level) makes its
+    engineer and QA real agent CLIs (refused unless this host runs that provider live); without it they are the
+    project's deterministic local model (a rehearsal). Replaying `request_id` returns the same team."""
     ctx = _ctx(app)
+    store = store or ctx.settings.studio_store
     live = None
     if live_model is not None:
         live = {"timeoutSeconds": 3500, **live_model}
     rid = request_id or ("eng-provision-" + hashlib.sha256(json.dumps([live, name], sort_keys=True).encode())
                          .hexdigest()[:32])
-    h = await asyncio.to_thread(_host, ctx)
-    out = await asyncio.to_thread(h.session.write, _provision, project_id, live, name, rid)
+    h = await asyncio.to_thread(_host, ctx, store)
+    out = await asyncio.to_thread(h.session.write, _provision, store, project_id, live, name, rid)
     out.pop("replayed", None)
     return out

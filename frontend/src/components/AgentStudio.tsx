@@ -43,7 +43,8 @@ export function useStudioNav(): [StudioNav, (n: StudioNav) => void] {
 // The picker belongs to Studio, independent of the WAW sidebar and of the active editor.
 interface SharedProps { version: number; onChanged: () => void; leaveRef: WorkflowLeave }
 type Section = "projects" | "teams" | "workflows" | "packages" | "components";
-type ForceLink = { project: string; force?: string };
+// An Engineering team: its project (none: the project list) in `store` (none: the configured workspace).
+type ForceLink = { project: string; force?: string; store?: string };
 export type StudioLink = ForceLink | { team: string; run: string } | { pkg: string } | { store: string; item: string; run: string };
 // `workspace` is the persisted name of the section (studio.location), kept for saved state.
 type Location = { workspace: Section; id?: string | null };
@@ -220,7 +221,7 @@ export default function AgentStudioView({ nav, onNav, machines, link, hidden = f
   // the open project's Designer: a run of one of its workflows goes through its guard (its tabs and unsaved edits)
   const shownProject: ProjectGuard = useRef(null);
   useEffect(() => {
-    if (!link || !("store" in link)) return;
+    if (!link || !("item" in link)) return;
     const start = ++navigation.current;
     const live = () => navigation.current === start;
     setSection("projects");
@@ -249,20 +250,30 @@ export default function AgentStudioView({ nav, onNav, machines, link, hidden = f
     if (navigation.current === start) navigate(next);
   };
   const openProject = (id: string | null) => void leave({ store, project: id, item: null });
-  // Engineering teams always belong to the configured default store. Guard the mounted project before replacing it.
+  // An Engineering team is in the workspace it names, else in the configured default store; a workspace removed
+  // meanwhile leaves the default one's project list. Guard the mounted project before replacing it.
   useEffect(() => {
-    const target = stores?.default;
-    if (!link || !("project" in link) || !target) return;
+    if (!link || !("project" in link) || !stores?.default) return;
     const start = ++navigation.current;
     const live = () => navigation.current === start;
     setSection("projects");
     void (async () => {
-      const next = link.project || null;
+      let gone: string | null = null;
+      if (link.store && !stores.stores.some((s) => s.name === link.store)) {
+        // the list may predate the workspace (created meanwhile in another tab)
+        const fresh = await sget<{ default: string; stores: StoreStatus[] }>("/stores").catch(() => null);
+        if (!live()) return;
+        if (fresh) setStores(fresh);
+        if (!fresh?.stores.some((s) => s.name === link.store)) gone = link.store;
+      }
+      const target = (!gone && link.store) || stores.default;
+      const next = gone ? null : link.project || null;
       if ((next !== project || target !== store) && !(await confirmLeave(undefined, live))) return;
       if (!live()) return;
       navigate({ store: target, project: next, item: null });
       setForces(!!next);
-      setForceLink(link);
+      if (gone) setMsg({ text: `Workspace ${workspaceLabel(gone)} no longer exists`, error: true });
+      else setForceLink(link);
     })();
     return () => { navigation.current++; };
   }, [link, stores?.default]);

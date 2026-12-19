@@ -743,6 +743,63 @@ async def test_teams_lists_only_fitting_forces(env):
         await ef.launch(app.app, {**repo, "team_id": starter["id"]}, item())
 
 
+async def test_team_and_mission_of_another_workspace(env, monkeypatch):
+    """A team of another Studio workspace (store) runs its missions there; the configured one has none of them."""
+    app, repo, team = env
+    Workers(monkeypatch, good_engineer, good_qa)
+    r = await app.api.post("/api/v1/studio/stores/other/init", json={"requestId": service.new_id()})
+    assert r.status_code in (200, 201), r.text
+    r = await app.api.post("/api/v1/studio/stores/other/projects",
+                           json={"requestId": service.new_id(), "name": "Elsewhere"})
+    assert r.status_code in (200, 201), r.text
+    project = r.json()["project"]
+    ids = [p["project_id"] for p in (await ef.projects(app.app, "other"))["projects"]]
+    assert project in ids and repo["project_id"] not in ids
+    assert project not in [p["project_id"] for p in (await ef.projects(app.app))["projects"]]
+    other = await ef.provision(app.app, project, store="other")
+    assert (team["store"], other["store"]) == ("default", "other")
+    listed = await ef.teams(app.app)
+    assert team in listed and other in listed
+    repo = {**repo, "studio_store": "other", "project_id": project, "team_id": other["team_id"]}
+    it = item()
+    mid = await ef.launch(app.app, repo, it)
+    res = await until_done(app, repo, it)
+    assert res["status"] == "verified" and res["branch"] == f"waw-force/{mid}/implement", res
+    assert await ef.lookup_attempt(app.app, repo["id"], it["id"], 1, store="other") == {
+        "receipt": True, "mission_id": mid, "project_id": project}
+    assert await ef.lookup_attempt(app.app, repo["id"], it["id"], 1) == {"receipt": False, "mission_id": ""}
+    assert (await ef.inspect_mission(app.app, {**repo, "studio_store": ""}, it))["status"] == "failed"
+
+
+async def test_engineering_routes_of_another_workspace(env):
+    """Engineering lists every Studio workspace, and the projects of and new teams in the one a request names."""
+    from test_engineering import as_owner
+
+    app, _, team = env
+    as_owner(app)
+    r = await app.api.post("/api/v1/studio/stores/other/init", json={"requestId": service.new_id()})
+    assert r.status_code in (200, 201), r.text
+    r = await app.api.post("/api/v1/studio/stores/other/projects",
+                           json={"requestId": service.new_id(), "name": "Elsewhere"})
+    assert r.status_code in (200, 201), r.text
+    project = r.json()["project"]
+    base = "/api/v1/engineering"
+    listed = (await app.api.get(base + "/projects", params={"store": "other"})).json()["projects"]
+    assert listed == [{"project_id": project, "name": "Elsewhere"}]
+    assert project not in [p["project_id"] for p in (await app.api.get(base + "/projects")).json()["projects"]]
+    r = await app.api.get(base + "/projects", params={"store": "nowhere"})
+    assert (r.status_code, r.json()["error"]["code"]) == (404, "store_missing")
+    for bad in ("Other", "../other", "-other"):
+        assert (await app.api.get(base + "/projects", params={"store": bad})).status_code == 400, bad
+        assert (await app.api.post(base + "/teams", json={"store": bad, "project_id": project})).status_code == 400, bad
+    made = (await app.api.post(base + "/teams", json={"store": "other", "project_id": project, "name": "Far"})).json()
+    assert (made["store"], made["project_id"], made["name"]) == ("other", project, "Far")
+    body = (await app.api.get(base)).json()
+    assert body["default_store"] == "default" and body.get("errors") is None
+    assert {"name": "other", "ready": True} in body["stores"] and {"name": "default", "ready": True} in body["stores"]
+    assert team in body["teams"] and made in body["teams"]
+
+
 async def test_launch_survives_a_restart_before_preparation(env, running_app, monkeypatch):
     app, repo, _ = env
     Workers(monkeypatch, good_engineer, good_qa)

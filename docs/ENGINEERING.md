@@ -18,7 +18,7 @@ Force), [ENGINEERING_GITHUB.md](ENGINEERING_GITHUB.md) (issues, publication, che
 | Overview | Which repository or failed assignment needs attention? |
 | Repositories | Which GitHub repository, local checkout, base branch and environment should the team use? |
 | Backlog | Which issues or locally described tasks should run, in what order, and which must stay apart? |
-| Teams | Which saved Task Force should do the work? Open Studio to change roles, models or workflows. |
+| Teams | Which saved Task Force, from which Studio workspace and project, should do the work? Open Studio to change roles, models or workflows. |
 | Missions | What happened on each attempt? Inspect the run, revision, test results and blockers. |
 | Pull Requests | Is the verified change ready to publish, revise or merge? |
 | Automation | Which actions may proceed unattended, and when must the queue stop? |

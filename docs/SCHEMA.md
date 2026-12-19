@@ -280,6 +280,7 @@ A repository whose GitHub backlog and your own tasks Agent Force teams work thro
 | `slug` | VARCHAR(200), unique | `owner/name` on GitHub. |
 | `path` | TEXT | Its Git checkout on this server (absolute). |
 | `base` | VARCHAR(200) | The branch pull requests target (default `main`). |
+| `studio_store` | TEXT | The Agent Studio workspace (store name) of that project and team. Empty: the configured store (`[studio] store`), as for repositories added before workspaces could be chosen. |
 | `project_id`, `team_id` | TEXT | The Agent Force project and team that run its items (empty: none chosen; nothing is launched). |
 | `setup` | TEXT | Setup instructions given to the team with every run. |
 | `mode` | VARCHAR(12) | What the scheduler does on its own: `manual`, `assisted` (default), `development`, `maintenance`, `automatic`. |
@@ -330,7 +331,7 @@ its runs to a merged pull request.
 | `attempt` | INTEGER | Runs launched so far, revisions included (never reset). |
 | `run_key` | VARCHAR(80) | The current attempt's identity `<id>:<attempt>`, stored before the launch and sent with it (idempotency key; a lost launch is re-sent with it). |
 | `mission_id` | TEXT | The current attempt's Agent Force mission (empty while launching). |
-| `missions` | TEXT (JSON) | Attempt history: `{attempt, run_key, project_id, mission_id, kind (run / revision), status, started_at, finished_at, detail, authority, events, candidate?, reselect?}`. Authority is `owner` or the authorizing capability, events are selected feedback hashes, candidate is an unverified SHA. `reselect` requests feedback selection on retry after confirmed non-delivery. |
+| `missions` | TEXT (JSON) | Attempt history: `{attempt, run_key, store?, project_id, mission_id, kind (run / revision), status, started_at, finished_at, detail, authority, events, candidate?, reselect?}`. `store` is the Studio workspace the attempt was launched in (absent on older entries: the configured store). Authority is `owner` or the authorizing capability, events are selected feedback hashes, candidate is an unverified SHA. `reselect` requests feedback selection on retry after confirmed non-delivery. |
 | `commit`, `base_sha`, `evidence` | TEXT | Last verified result. A failed candidate never replaces it. |
 | `branch` | TEXT | Work branch, retained across revisions after publication. |
 | `pr_number` | INTEGER, nullable | Its pull request. |

@@ -31,7 +31,9 @@ runs this uncertainty appears in `detail.reasons` without implying work is still
 ## `await usage(app, project_id, mission_ids, *, store=None)`
 
 This function reads one snapshot of the Studio store. By default it reads the configured store
-(`[studio] store`). It returns:
+(`[studio] store`). The queue calls it once per store and project of an issue's missions, each in the store its
+attempt was launched in (older history entries without a store: the configured one), and adds the results up. It
+returns:
 
 | Key | Meaning |
 | --- | --- |

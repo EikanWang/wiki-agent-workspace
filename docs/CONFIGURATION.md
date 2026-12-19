@@ -398,7 +398,7 @@ one the activity opens first. Read when the server starts.
 
 | key | default | meaning |
 |---|---|---|
-| `store` | `default` | the store opened by default (and by the `python -m backend.app.studio` commands without `--store`). A name is 1–48 lower-case letters, digits, `-` or `_`, starting with a letter or digit. `STUDIO_DB` (a file path) overrides the store file of the command-line tool only |
+| `store` | `default` | the store opened by default (and by the `python -m backend.app.studio` commands without `--store`), and the store of an Engineering repository whose team names none ([ENGINEERING_TEAMS.md](ENGINEERING_TEAMS.md)). A name is 1–48 lower-case letters, digits, `-` or `_`, starting with a letter or digit. `STUDIO_DB` (a file path) overrides the store file of the command-line tool only |
 
 ## `[skill_packages]` — limits of the Skill package editor
 

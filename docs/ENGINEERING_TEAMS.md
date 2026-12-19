@@ -7,8 +7,10 @@ look like and how a mission behaves.
 
 ## What a team needs
 
-A team is a saved Task Force of a project in the Studio store `[studio] store` (see
-[CONFIGURATION.md](CONFIGURATION.md)). The local owner needs `read`, `run` and `approve` on the project. Only
+A team is a saved Task Force of a project in a Studio store (a workspace in the UI): the repository's
+`studio_store`, or the configured `[studio] store` while that is empty (see [CONFIGURATION.md](CONFIGURATION.md)).
+`teams(app)` lists the teams of every ready store; a store that cannot be read is skipped. The same project and team
+IDs in two stores are two different teams. The local owner needs `read`, `run` and `approve` on the project. Only
 forces that meet every rule below are listed as engineering teams (`engineering_force.problems(force)` names what
 is missing):
 
@@ -24,7 +26,8 @@ is missing):
 | neither pool nor stage names a repository target | each issue sets its repository (below) |
 | `maxAttempts` is at least 2 | rework and retries need attempts |
 
-The quickest way to get one is `engineering_force.provision(app, project_id)`. It adds a ready-made team
+The quickest way to get one is `engineering_force.provision(app, project_id)`, with `store=` for a project of
+another store than the configured one. It adds a ready-made team
 "Engineering issues" (pools *Engineers* and *QA*, one slot each, `maxAttempts` 4) with its own templates, roles and
 workflows. Without `live_model` its workers are the project's deterministic local model, which is useful only as a
 rehearsal. With `live_model={"provider": ..., "model": ...}` the engineer and QA are real agent CLIs of this host
@@ -38,7 +41,7 @@ for repositories that used the old ID. Studio remembers issued team IDs independ
 receipts. You can edit an existing team. Once deleted, its ID cannot be reused in a catalog save
 (`retired_team`). Review existing selections on upgrade if an older Studio already reused a deleted ID.
 
-`teams()` and `provision()` return `project_id`, `project_name`, `team_id`, `name`, `description`,
+`teams()` and `provision()` return `store`, `project_id`, `project_name`, `team_id`, `name`, `description`,
 `rehearsal` and `provider`. A rehearsal has `rehearsal: true`, an empty provider and a description that
 identifies the simulation. Studio resolves every worker slot's override before its pool default. If any slot
 uses a pinned live model, the team is live and `provider` lists all distinct live providers in sorted order,
@@ -59,8 +62,10 @@ retries it with that error in the engineer's next brief.
 
 ## What a mission does
 
-`launch(app, repo, item)` creates one mission per issue attempt. Its request id is derived from `repo.id`,
-`item.id` and `item.attempt`, so a repeated call, a second caller or a call after a restart finds the same mission.
+`launch(app, repo, item)` creates one mission per issue attempt in the store `repo.studio_store` (empty or absent:
+the configured one). Its request id is derived from `repo.id`, `item.id` and `item.attempt`, so a repeated call, a
+second caller or a call after a restart finds the same mission in that store. The queue freezes the store with the
+attempt and never sends it to another one; `inspect_mission` and `lookup_attempt(..., store=)` read the same store.
 The receipt covers the complete frozen `repo` and `item` objects. Changing any field under that key causes
 a conflict. An older receipt that cannot prove the input also conflicts; inspect the original mission by identity.
 Attempt lookup waits up to three seconds for a Studio write. A busy store (`503 engineering_launch_busy`)

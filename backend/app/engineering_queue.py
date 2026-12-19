@@ -36,6 +36,7 @@ from .errors import ApiError
 from .models import EngineeringItem as Item
 from .models import EngineeringRepo as Repo
 from .models import KvSetting
+from .studio.store import STORE_NAME
 
 log = logging.getLogger("waw.engineering")
 
@@ -240,10 +241,10 @@ async def _call(coro, timeout: float = CALL_TIMEOUT) -> Any:
 # ---------------------------------------------------------------------- public shapes
 
 def repo_dict(r: Repo) -> dict[str, Any]:
-    return {"id": r.id, "slug": r.slug, "path": r.path, "base": r.base, "project_id": r.project_id, "team_id": r.team_id,
-            "setup": r.setup, "mode": r.mode, "paused": bool(r.paused), "concurrency": r.concurrency,
-            "max_attempts": r.max_attempts, "token_limit": r.token_limit, "labels": _list(r.labels),
-            "auto_sync": bool(r.auto_sync), "error": r.error,
+    return {"id": r.id, "slug": r.slug, "path": r.path, "base": r.base, "studio_store": r.studio_store,
+            "project_id": r.project_id, "team_id": r.team_id, "setup": r.setup, "mode": r.mode, "paused": bool(r.paused),
+            "concurrency": r.concurrency, "max_attempts": r.max_attempts, "token_limit": r.token_limit,
+            "labels": _list(r.labels), "auto_sync": bool(r.auto_sync), "error": r.error,
             "synced_at": _iso(r.synced_at)}
 
 
@@ -583,11 +584,14 @@ def overview(ctx: Any) -> dict[str, Any]:
 
 
 async def teams(app: Any) -> tuple[list[dict[str, Any]], list[str]]:
+    """The teams of every Studio store (`store`: the configured one when the adapter names none) and the errors."""
     try:
         rows = await _call(adapter("force").teams(app), TEAMS_TIMEOUT)
     except Exception as exc:  # noqa: BLE001 - reported to the owner, the rest of the page still works
         return [], [f"Agent Force teams: {_err(exc)}"]
-    out = [{"project_id": _str(t.get("project_id")), "team_id": _str(t.get("team_id")), "name": _str(t.get("name")),
+    default = app.state.ctx.settings.studio_store
+    out = [{"store": _str(t.get("store")) or default, "project_id": _str(t.get("project_id")),
+            "team_id": _str(t.get("team_id")), "name": _str(t.get("name")),
             "description": _str(t.get("description")), "project_name": _str(t.get("project_name")),
             "provider": _str(t.get("provider")), "rehearsal": bool(t.get("rehearsal"))}
            for t in rows or [] if isinstance(t, dict)]
@@ -611,8 +615,8 @@ def create_repo(ctx: Any, slug: Any, path: Any, base: Any) -> dict[str, Any]:
     return out
 
 
-SETTINGS = ("path", "base", "project_id", "team_id", "setup", "mode", "paused", "concurrency", "max_attempts",
-            "token_limit", "labels", "auto_sync")
+SETTINGS = ("path", "base", "studio_store", "project_id", "team_id", "setup", "mode", "paused", "concurrency",
+            "max_attempts", "token_limit", "labels", "auto_sync")
 
 
 def update_repo(ctx: Any, rid: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -625,6 +629,10 @@ def update_repo(ctx: Any, rid: str, body: dict[str, Any]) -> dict[str, Any]:
             ch[k] = _path_in(v)
         elif k == "base":
             ch[k] = _base_in(v)
+        elif k == "studio_store":
+            if not isinstance(v, str) or (v and not STORE_NAME.fullmatch(v)):
+                raise ApiError(400, "VALIDATION_ERROR", "studio_store: an Agent Studio workspace name", location=k)
+            ch[k] = v
         elif k in ("project_id", "team_id", "setup"):
             if not isinstance(v, str) or len(v) > (20_000 if k == "setup" else 200):
                 raise ApiError(400, "VALIDATION_ERROR", f"{k}: a string", location=k)
@@ -1121,27 +1129,48 @@ def _undelivered(it: Item, *, refund=False) -> None:
         _mission_entry(it, events=[], reselect=reselect)
 
 
+def _entry(ms: list, it: Item) -> dict | None:
+    """The history entry of the item's current attempt."""
+    return next((m for m in reversed(ms) if isinstance(m, dict) and (m.get('attempt') == it.attempt or (
+        'attempt' not in m and it.run_key and m.get('run_key') == it.run_key))), None)
+
+
 def _mission_entry(it: Item, **ch: Any) -> None:
     ms = _list(it.missions)
-    for m in reversed(ms):
-        if isinstance(m, dict) and (m.get('attempt') == it.attempt or
-                                   ('attempt' not in m and it.run_key and m.get('run_key') == it.run_key)):
-            m.update(ch)
-            break
+    if (m := _entry(ms, it)) is not None:
+        m.update(ch)
     it.missions = _dump(ms)
 
 
-def _missions(it: Item) -> dict[str, list[str]]:
+def _studio(ctx: Any, store: Any) -> str:
+    """A Studio store as recorded ('' or none: the configured store, as before a repository could choose one)."""
+    return store if isinstance(store, str) and store else ctx.settings.studio_store
+
+
+def _attempt_store(ctx: Any, it: Item) -> str:
+    """The Studio store of the item's current attempt: its frozen launch input's, else its history entry's."""
+    frozen = _list(it.launch_input)
+    if frozen and isinstance(frozen[0], dict) and frozen[0].get('studio_store'):
+        return _studio(ctx, frozen[0]['studio_store'])
+    return _studio(ctx, (_entry(_list(it.missions), it) or {}).get('store'))
+
+
+def _missions(it: Item) -> dict[tuple[str, str], list[str]]:
+    """The item's missions by (Studio store as recorded, project)."""
     groups = {}
     for m in _list(it.missions):
         if m.get("mission_id"):
-            groups.setdefault(m.get("project_id") or '', []).append(m["mission_id"])
+            groups.setdefault((m.get('store') or '', m.get("project_id") or ''), []).append(m["mission_id"])
     return groups
 
 
-async def _usage(app: Any, groups: dict[str, list[str]]) -> dict:
-    rows = [await engineering_usage.usage(app, project, ids) for project, ids in groups.items() if project]
-    if '' in groups:
+async def _usage(app: Any, groups: dict[tuple[str, str], list[str]]) -> dict:
+    merged: dict[tuple[str, str], list[str]] = {}
+    for (store, project), ids in groups.items():  # older entries name no store: the configured one
+        merged.setdefault((_studio(app.state.ctx, store), project), []).extend(ids)
+    rows = [await engineering_usage.usage(app, project, ids, store=store)
+            for (store, project), ids in merged.items() if project]
+    if any(not project for _, project in merged):
         rows.append({'tokens': None, 'cost_usd': None, 'complete': False,
                      'detail': {'tokensComplete': False, 'reasons': ['Mission project unknown']}})
 
@@ -1209,7 +1238,7 @@ async def _first_execution(app: Any, iid: str, replay: tuple[dict, dict] | None 
             r = _repo(s, it.repo_id)
             work = _work(it)
             snapshot = repo_dict(r)
-            project, limit, ids = r.project_id, r.token_limit, _missions(it)
+            store, project, limit, ids = _studio(ctx, r.studio_store), r.project_id, r.token_limit, _missions(it)
             history = _list(it.missions)
             last = history[-1] if history else {}
             origin = last['authority'] if replay else it.queued_by or 'owner'
@@ -1232,12 +1261,13 @@ async def _first_execution(app: Any, iid: str, replay: tuple[dict, dict] | None 
             selection = snapshot if automatic else {**snapshot, 'labels': []}
             reason = await _eligibility(selection, item)
         if limit and not reason:
-            measured = await _usage(app, ids or {project: []})
+            measured = await _usage(app, ids or {(store, project): []})
             if budget := engineering_usage.budget_block(measured, limit, 0):
                 reason = 'budget', budget
         if not reason:
             available, errors = await teams(app)
-            if not any(t["project_id"] == project and t["team_id"] == snapshot["team_id"] for t in available):
+            if not any((t["store"], t["project_id"], t["team_id"]) == (store, project, snapshot["team_id"])
+                       for t in available):
                 reason = 'team_unavailable', '; '.join(errors) or 'Choose an available team in this project'
         if not reason and not replay:
             try:
@@ -1277,6 +1307,7 @@ async def _first_execution(app: Any, iid: str, replay: tuple[dict, dict] | None 
                         it.status = 'review'
             config = replay[0] if replay else snapshot
             if (any(getattr(r, k) != config.get(k) for k in ('base', 'path', 'team_id', 'project_id'))
+                    or _studio(ctx, r.studio_store) != _studio(ctx, config.get('studio_store'))
                     or (limit, ids) != (r.token_limit, _missions(it)) or item['url'] != it.url
                     or (replay and replay[1].get('url', '') != it.url)):
                 reason = ('settings_changed',)
@@ -1305,7 +1336,7 @@ async def _first_execution(app: Any, iid: str, replay: tuple[dict, dict] | None 
                 it.revised_head = revised_head
                 it.missions, it.launch_input = _dump(history), frozen
             else:
-                repo, item = _claim(it, r, snapshot, base, origin, feedback_revision)
+                repo, item = _claim(it, r, snapshot, base, origin, feedback_revision, store)
         claimed = True
         notify(ctx, repo["id"], iid)
         await _send_launch(app, repo, item, replay=bool(replay))
@@ -1321,7 +1352,10 @@ async def _first_execution(app: Any, iid: str, replay: tuple[dict, dict] | None 
             notify(ctx, item_id=iid)
 
 
-def _claim(it: Item, r: Repo, snapshot: dict, base: str, origin: str, feedback_revision: bool) -> tuple[dict, dict]:
+def _claim(it: Item, r: Repo, snapshot: dict, base: str, origin: str, feedback_revision: bool,
+           store: str) -> tuple[dict, dict]:
+    """Start the next attempt in the Studio store `store` (the repository's, resolved): its history entry and
+    frozen launch input name it, so the attempt stays there when the repository moves to another workspace."""
     _retire(it)
     if feedback_revision:
         it.revised_head = it.head_sha
@@ -1334,11 +1368,12 @@ def _claim(it: Item, r: Repo, snapshot: dict, base: str, origin: str, feedback_r
     it.run_key = f'{it.id}:{it.attempt}'
     it.status, it.mission_id = 'running', ''
     _progress(it, f'Launching (attempt {it.attempt} of {r.max_attempts})')
-    entry = dict(project_id=r.project_id, attempt=it.attempt, run_key=it.run_key, mission_id='',
+    entry = dict(store=store, project_id=r.project_id, attempt=it.attempt, run_key=it.run_key, mission_id='',
                  authority=origin, events=handled, kind='revision' if feedback and (it.branch or it.pr_number) else 'run',
                  status='launching', started_at=_iso(_now()), finished_at='')
     it.missions = _dump([*_list(it.missions), entry])
     repo, item = repo_dict(r), item_dict(it)
+    repo['studio_store'] = store
     if 'base_ref' in snapshot:
         repo['base_ref'] = snapshot['base_ref']
     repo['base_sha'] = repo['start_sha'] = base
@@ -1429,14 +1464,14 @@ async def relaunch_item(app: Any, iid: str, *, manual: bool = False, release: bo
                 return False
             raw = it.launch_input
             key = it.run_key
-            rid, attempt = it.repo_id, it.attempt
+            rid, attempt, store = it.repo_id, it.attempt, _attempt_store(ctx, it)
             history = _list(it.missions)
             origin = history[-1].get('authority') if history and history[-1].get('attempt') == attempt else None
         if attempt <= 0:
             _note(ctx, iid, 'attempt_unknown')
             return False
         try:
-            found = await _call(adapter('force').lookup_attempt(app, rid, iid, attempt), READ_TIMEOUT)
+            found = await _call(adapter('force').lookup_attempt(app, rid, iid, attempt, store=store), READ_TIMEOUT)
             mid, receipt = found['mission_id'], found['receipt']
         except Exception as exc:
             message = _note(ctx, iid, 'studio_unavailable', _err(exc))
@@ -1454,13 +1489,14 @@ async def relaunch_item(app: Any, iid: str, *, manual: bool = False, release: bo
                 it.run_key = key or f'{iid}:{attempt}'
                 it.mission_id = mid
                 _progress(it, 'Running')
-                _mission_entry(it, mission_id=mid, project_id=found['project_id'], status='running', detail='')
+                _mission_entry(it, mission_id=mid, store=store, project_id=found['project_id'], status='running', detail='')
                 try:
                     frozen = json.loads(raw)[0]
                     if frozen['project_id'] != found['project_id']:
                         raise ValueError
                 except (ValueError, KeyError, IndexError, TypeError):
-                    it.launch_input = _dump([{**repo_dict(r), 'project_id': found['project_id']}, item_dict(it)])
+                    it.launch_input = _dump([{**repo_dict(r), 'studio_store': store, 'project_id': found['project_id']},
+                                             item_dict(it)])
                 return True
             if release:
                 _mission_entry(it, status='released', finished_at=_iso(_now()), detail=it.detail)
@@ -1509,7 +1545,9 @@ async def _inspect_item(app: Any, iid: str) -> dict[str, Any] | None:
         it = s.get(Item, iid)
         if it is None or it.status != "running" or not it.mission_id:
             return None
-        repo = json.loads(it.launch_input)[0] if it.launch_input else repo_dict(_repo(s, it.repo_id))
+        # Without its launch input, the mission is still in the store of its attempt, whatever the repository uses now.
+        repo = json.loads(it.launch_input)[0] if it.launch_input else {
+            **repo_dict(_repo(s, it.repo_id)), 'studio_store': _attempt_store(ctx, it)}
         item = item_dict(it)
     res = await _call(adapter("force").inspect_mission(app, repo, item))
     res = res if isinstance(res, dict) else {}

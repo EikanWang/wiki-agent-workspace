@@ -38,6 +38,7 @@ class Fake:
         self.eligible: dict[int, object] = {}  # issue number → False or an exception (default: eligible)
         self.eligibility: list[int] = []
         self.readied: list[dict] = []
+        self.lookups: list[str | None] = []  # the Studio store of each lookup_attempt
 
     def modules(self):
         force = types.ModuleType("backend.app.engineering_force")
@@ -74,7 +75,8 @@ class Fake:
                         'remote_head': item['published_sha'], 'complete': False}
             return {'remote_head': None, 'absent': True}
 
-        async def lookup(app, rid, iid, attempt):
+        async def lookup(app, rid, iid, attempt, *, store=None):
+            self.lookups.append(store)
             mid = f'm-{iid}:{attempt}'
             return {'receipt': mid in self.missions, 'mission_id': mid if mid in self.missions else '', 'project_id': 'p1'}
 
@@ -216,8 +218,12 @@ async def test_owner_only_and_overview(running_app, tmp_path, fake):
     as_owner(h)
     fake.teams[0].update(project_name='Fixes', provider='', rehearsal=True)
     fake.teams.append(dict(fake.teams[0], team_id='live', provider='codex', rehearsal=False))
+    fake.teams.append(dict(fake.teams[1], store='other'))
     body = (await h.api.get("/api/v1/engineering")).json()
-    assert body == {"repos": [], "items": [], "teams": fake.teams, 'recovery_failed': False}
+    # a team the adapter gives no workspace is of the configured one
+    teams = [dict(fake.teams[0], store='default'), dict(fake.teams[1], store='default'), fake.teams[2]]
+    assert body == {"repos": [], "items": [], "teams": teams, 'recovery_failed': False, 'default_store': 'default',
+                    'stores': [{'name': 'default', 'ready': False}]}
 
 
 async def test_missing_adapters_are_reported(running_app, tmp_path, monkeypatch):
@@ -263,20 +269,20 @@ async def test_create_team_passes_the_live_model_and_its_reasoning_level(running
     h = await start(running_app, tmp_path)
     made = []
 
-    async def provision(app, project, live, name):
-        made.append((project, live, name))
+    async def provision(app, project, live, name, *, store=None):
+        made.append((store, project, live, name))
         return {"project_id": project, "team_id": f"t{len(made) + 1}", "name": name, "description": ""}
 
     monkeypatch.setattr(sys.modules["backend.app.engineering_force"], "provision", provision, raising=False)
     url = "/api/v1/engineering/teams"
-    for body in ({"project_id": "p1", "provider": "opencode", "model": "fake/alpha", "variant": " high "},
+    for body in ({"store": "other", "project_id": "p1", "provider": "opencode", "model": "fake/alpha", "variant": " high "},
                  {"project_id": "p1", "provider": "opencode", "variant": ""},  # the default level
                  {"project_id": "p1", "name": "Practice", "variant": "high"}):  # a rehearsal: no model, no level
         r = await h.api.post(url, json=body)
         assert r.status_code == 200, r.text
-    assert made == [("p1", {"provider": "opencode", "model": "fake/alpha", "variant": "high"}, "Engineering issues"),
-                    ("p1", {"provider": "opencode", "model": ""}, "Engineering issues"),
-                    ("p1", None, "Practice")]
+    assert made == [("other", "p1", {"provider": "opencode", "model": "fake/alpha", "variant": "high"}, "Engineering issues"),
+                    (None, "p1", {"provider": "opencode", "model": ""}, "Engineering issues"),
+                    (None, "p1", None, "Practice")]
     r = await h.api.post(url, json={"project_id": "p1", "provider": "opencode", "variant": 3})
     assert r.status_code == 400 and r.json()["error"]["location"] == "variant" and len(made) == 3
 
@@ -819,7 +825,7 @@ async def test_token_gate_and_usage(running_app, tmp_path, fake, monkeypatch, to
     await task(h, repo, 'Other')
     calls = []
 
-    async def measured(app, project, ids):
+    async def measured(app, project, ids, *, store=None):
         calls.append((project, ids))
         return {'tokens': tokens if ids else 0, 'cost_usd': None, 'complete': False,
                 'detail': {'tokensComplete': not ids or tokens is not None, 'reasons': ['opaque' if tokens is None else 'cost']}}
@@ -1185,7 +1191,7 @@ async def test_release_launch_requires_absence(running_app, tmp_path, fake, monk
     await act(h, it, 'release-launch', status=409)
     await task(h, repo, 'Next')
 
-    async def lookup(*args):
+    async def lookup(*args, store=None):
         if unavailable:
             raise TimeoutError
         return dict(receipt=True, mission_id='')
@@ -1313,8 +1319,8 @@ async def test_launch_exit_matrix(running_app, tmp_path, fake, monkeypatch, answ
     set_item(h, it['id'], status='running', run_key=key, attempt=attempt, missions=json.dumps([entry]))
     calls = []
 
-    async def lookup(*args):
-        calls.append(args[1:])
+    async def lookup(*args, store=None):
+        calls.append((*args[1:], store))
         if answer == 'unavailable':
             raise TimeoutError
         return dict(receipt=answer not in ('absent', 'unknown-authority', 'missing-key'),
@@ -1338,7 +1344,7 @@ async def test_launch_exit_matrix(running_app, tmp_path, fake, monkeypatch, answ
             assert row['mission_id'] == 'found' and row['missions'][0]['status'] == 'running'
         return
     row = await act(h, it, 'release-launch')
-    assert calls[-1] == (repo['id'], it['id'], 1)
+    assert calls[-1] == (repo['id'], it['id'], 1, 'default')  # an entry without its store: the configured one
     assert row['held_from'] == 'failed' and row['missions'][0]['status'] == 'released' and row['attempt'] == 1
     assert (await act(h, it, 'retry'))['status'] == 'queued'
 
@@ -2325,7 +2331,7 @@ async def test_legacy_verification_and_usage_fail_closed(running_app, tmp_path, 
         assert (await by_title(h, 'Review'))['held_from'] == 'queued'
     assert not fake.merged and not fake.published and not fake.readied
     set_item(h, it['id'], missions=json.dumps([{'mission_id': 'legacy'}]))
-    monkeypatch.setattr(q.engineering_usage, 'usage', lambda *a: pytest.fail('must not guess a project'))
+    monkeypatch.setattr(q.engineering_usage, 'usage', lambda *a, **k: pytest.fail('must not guess a project'))
     usage = (await h.api.get(f"/api/v1/engineering/repos/{repo['id']}/usage")).json()['items'][it['id']]
     assert not usage['tokens_complete'] and usage['tokens'] is None
     await act(h, it, 'queue')
@@ -2541,17 +2547,103 @@ async def test_team_and_project_usage(running_app, tmp_path, fake, monkeypatch):
     await h.api.post(url, json={'project_id': 'p2', 'token_limit': 50})
     calls = []
 
-    async def measured(app, project, ids):
-        calls.append((project, ids))
+    async def measured(app, project, ids, *, store=None):
+        calls.append((store, project, ids))
         return {'tokens': 10, 'cost_usd': None, 'complete': False, 'detail': {'tokensComplete': True, 'reasons': []}}
 
     monkeypatch.setattr(q.engineering_usage, 'usage', measured)
     await h.api.get(url + '/usage')
     await act(h, it, 'retry')
     await tick(h)
-    assert calls == [('p1', [row['mission_id']])] * 2
+    assert calls == [('default', 'p1', [row['mission_id']])] * 2
     assert (await by_title(h, 'Team'))['attempt'] == 1
     fake.teams[0]['project_id'] = 'p2'
     await act(h, it, 'queue')
     await tick(h)
     assert (await by_title(h, 'Team'))['missions'][-1]['project_id'] == 'p2'
+
+
+async def test_team_of_another_workspace(running_app, tmp_path, fake, monkeypatch):
+    """A repository's team can be in any Agent Studio workspace; each attempt stays in the workspace it started in."""
+    h = await start(running_app, tmp_path)
+    fake.teams = [dict(fake.teams[0], team_id='mine'), dict(fake.teams[0], store='other')]
+    repo = await add_repo(h, tmp_path)
+    assert repo['studio_store'] == ''  # the configured workspace
+    url = f"/api/v1/engineering/repos/{repo['id']}"
+    for bad in (None, 3, 'Other', '-x', 'a' * 49, '../x', 'a b'):
+        assert (await h.api.post(url, json={'studio_store': bad})).status_code == 400, bad
+    it = await task(h, repo, 'Elsewhere')
+    await tick(h)
+    held = await by_title(h, 'Elsewhere')  # p1/t1 is a team of "other", not of the configured workspace
+    assert held['status'] == 'held' and 'Choose an available team' in held['detail'] and not fake.launches
+    assert (await h.api.post(url, json={'studio_store': 'other'})).json()['studio_store'] == 'other'
+    launched = []
+    fake.on_launch = lambda app, repo, item: launched.append(repo['studio_store'])
+    await act(h, it, 'queue')
+    await tick(h)
+    first = await by_title(h, 'Elsewhere')
+    assert first['status'] == 'running' and launched == ['other'] and first['missions'][-1]['store'] == 'other'
+    assert json.loads(db_item(h, it['id']).launch_input)[0]['studio_store'] == 'other'
+    inspected = []
+    inspect = q.adapter('force').inspect_mission
+
+    async def recorded(app, repo, item):
+        inspected.append(repo.get('studio_store'))
+        return await inspect(app, repo, item)
+
+    monkeypatch.setattr(q.adapter('force'), 'inspect_mission', recorded)
+    # the repository moves to the configured workspace: the running attempt stays in "other"
+    await h.api.post(url, json={'studio_store': '', 'team_id': 'mine'})
+    await act(h, it, 'refresh')
+    set_item(h, it['id'], launch_input='')  # without its launch input: the workspace of its history entry
+    await act(h, it, 'refresh')
+    assert inspected == ['other', 'other']
+    fake.finish(first, status='failed')
+    await act(h, it, 'refresh')
+    await act(h, it, 'retry')
+    await tick(h)
+    second = await by_title(h, 'Elsewhere')
+    assert second['attempt'] == 2 and launched == ['other', 'default'] and second['missions'][-1]['store'] == 'default'
+    calls = []
+
+    async def measured(app, project, ids, *, store=None):
+        calls.append((store, project, ids))
+        return {'tokens': 10, 'cost_usd': None, 'complete': False, 'detail': {'tokensComplete': True, 'reasons': []}}
+
+    monkeypatch.setattr(q.engineering_usage, 'usage', measured)
+    # an attempt from before repositories chose a workspace names none: measured with the configured one's
+    set_item(h, it['id'], missions=json.dumps([{'mission_id': 'old', 'project_id': 'p1'}, *second['missions']]))
+    usage = (await h.api.get(url + '/usage')).json()['items'][it['id']]
+    assert calls == [('default', 'p1', ['old', second['mission_id']]), ('other', 'p1', [first['mission_id']])]
+    assert usage['tokens'] == 20
+
+
+@pytest.mark.parametrize('case', ['workspace', 'legacy', 'moved'])
+async def test_lost_launch_is_resent_to_its_workspace(running_app, tmp_path, fake, case):
+    """A launch the server lost is looked up, and sent again unchanged, in the workspace it was claimed in. Launch
+    input from before repositories chose a workspace names none: the configured one."""
+    h = await start(running_app, tmp_path)
+    fake.teams.append(dict(fake.teams[0], store='other'))
+    repo = await add_repo(h, tmp_path, studio_store='' if case == 'legacy' else 'other')
+    it = await task(h, repo, 'Lost')
+    iid = it['id']
+    entry = {'authority': 'owner', 'attempt': 1, 'run_key': f'{iid}:1', 'mission_id': '', 'status': 'launching'}
+    frozen = {**repo, 'base_sha': 'b45e'}
+    if case == 'legacy':
+        del frozen['studio_store']
+    else:
+        frozen['studio_store'] = entry['store'] = 'other'
+    set_item(h, iid, status='running', attempt=1, run_key=f'{iid}:1', mission_id='', missions=json.dumps([entry]))
+    set_item(h, iid, launch_input=json.dumps([frozen, await by_title(h, 'Lost')]))
+    if case == 'moved':
+        await h.api.post(f"/api/v1/engineering/repos/{repo['id']}", json={'studio_store': ''})
+    sent = []
+    fake.on_launch = lambda app, repo, item: sent.append(repo)
+    await tick(h)
+    row = await by_title(h, 'Lost')
+    assert fake.lookups == ['default' if case == 'legacy' else 'other']
+    if case == 'moved':
+        # the claim was for "other": not sent elsewhere
+        assert row['status'] == 'held' and 'settings changed' in row['detail'] and not sent
+        return
+    assert sent == [frozen] and row['status'] == 'running' and row['mission_id'] == f'm-{iid}:1'

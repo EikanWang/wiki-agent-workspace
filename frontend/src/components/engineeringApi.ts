@@ -10,6 +10,8 @@ export type Action = "queue" | "hold" | "retry" | "publish" | "ready" | "refresh
 
 export interface Repo {
   synced_at: string; token_limit: number;
+  /** The Agent Studio workspace (store) of its project and team ("": the configured one, see `storeOf`). */
+  studio_store: string;
   id: string; slug: string; path: string; base: string; project_id: string; team_id: string; setup: string;
   mode: Mode; paused: boolean; concurrency: number; max_attempts: number; labels: string[]; auto_sync: boolean; error: string;
 }
@@ -25,15 +27,20 @@ export interface Item {
   merge_queued?: boolean; pr_base?: string; run_key?: string;
   source: "github" | "manual"; held_from: Status | ""; intent: "publish" | "ready" | "merge" | "";
   published_sha: string; created_at: string; updated_at: string;
-  missions: { attempt: number; run_key: string; project_id?: string; mission_id: string; kind: "run" | "revision"; status: string;
+  missions: { attempt: number; run_key: string; store?: string; project_id?: string; mission_id: string; kind: "run" | "revision"; status: string;
     authority?: "owner" | "queue" | "retry" | "revise"; candidate?: string; reselect?: boolean; started_at: string; finished_at: string; detail?: string }[];
   id: string; repo_id: string; title: string; body: string; number: number | null; url: string; labels: string[];
   priority: Priority; depends_on: string[]; conflicts: string[]; status: Status; detail: string; mission_id: string;
   attempt: number; commit: string; branch: string; base_sha: string; evidence: string; pr_number: number | null;
   pr_url: string; pr_state: string; ci: string; feedback: string; head_sha: string; approved: boolean;
 }
-export interface Team { project_id: string; team_id: string; name: string; description: string; rehearsal?: boolean; provider?: string; project_name?: string }
-export interface State { recovery_failed: boolean; repos: Repo[]; items: Item[]; teams: Team[]; errors?: string[] }
+/** A Task Force of a project of the Studio workspace (store) `store` that can work on engineering items. */
+export interface Team { store: string; project_id: string; team_id: string; name: string; description: string; rehearsal?: boolean; provider?: string; project_name?: string }
+/** `default_store`: the configured Studio workspace; `stores`: every workspace on this server. */
+export interface State {
+  recovery_failed: boolean; repos: Repo[]; items: Item[]; teams: Team[]; default_store: string;
+  stores: { name: string; ready: boolean }[]; errors?: string[];
+}
 export type RepoSettings = Partial<Omit<Repo, "id" | "slug" | "error" | "synced_at">>;
 export interface Usage { tokens: number | null; tokens_complete: boolean; cost_usd: number | null; complete: boolean; reasons: string[] }
 export interface Projects { projects: { project_id: string; name: string }[]; live_enabled: boolean; providers: string[] }
@@ -127,8 +134,25 @@ export function draftTask(text: string): { title: string; body: string } {
   return { title, body: title === t ? "" : t };
 }
 
-export const teamKey = (p: string, t: string) => (p && t ? `${p}::${t}` : "");
-export const teamOf = (repo: Repo, teams: Team[]) => teams.find((t) => t.project_id === repo.project_id && t.team_id === repo.team_id) ?? null;
+/** The Studio workspace of a repository's team: its own, else (a repository from before it could be chosen) the
+    configured one. */
+export const storeOf = (repo: Repo, state: Pick<State, "default_store">) => repo.studio_store || state.default_store;
+export const teamKey = (store: string, p: string, t: string) => (p && t ? `${store}::${p}::${t}` : "");
+export const teamOf = (repo: Repo, state: Pick<State, "default_store" | "teams">) => {
+  const store = storeOf(repo, state);
+  return state.teams.find((t) => t.store === store && t.project_id === repo.project_id && t.team_id === repo.team_id) ?? null;
+};
+/** The workspaces a repository can take a team from: the configured one first, then by name every other ready one
+    and those of teams and repositories. */
+export function workspacesOf(state: State): string[] {
+  const names = new Set([...state.stores.filter((s) => s.ready).map((s) => s.name), ...state.teams.map((t) => t.store),
+    ...state.repos.map((r) => storeOf(r, state))]);
+  names.delete(state.default_store);
+  return [state.default_store, ...[...names].sort()];
+}
+/** Whether teams and repositories are in more than one workspace (then names say which). */
+export const severalWorkspaces = (state: Pick<State, "default_store" | "teams" | "repos">) =>
+  new Set([...state.teams.map((t) => t.store), ...state.repos.filter((r) => r.team_id).map((r) => storeOf(r, state))]).size > 1;
 
 export const SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/;
 export const BASE_RE = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*@\{)[A-Za-z0-9._/-]{1,200}(?<!\/)(?<!\.lock)$/;
@@ -147,8 +171,9 @@ export function dispatch(id: string, batch: Item[]) {
     { ids: batch.map(i => i.id), observation });
 }
 export const usage = (id: string) => api<{ items: Record<string, Usage> }>("GET", `/engineering/repos/${encodeURIComponent(id)}/usage`);
-export const projects = () => api<Projects>("GET", "/engineering/projects");
-export const createTeam = (body: { project_id: string; name?: string; provider?: string; model?: string; variant?: string }) => api<Team>("POST", "/engineering/teams", body);
+export const projects = (store: string) => api<Projects>("GET", `/engineering/projects?store=${encodeURIComponent(store)}`);
+export const createTeam = (body: { store: string; project_id: string; name?: string; provider?: string; model?: string; variant?: string }) =>
+  api<Team>("POST", "/engineering/teams", body);
 export const act = (id: string, action: Action, body: Record<string, unknown> = {}) =>
   api<Item>("POST", `/engineering/items/${encodeURIComponent(id)}/${action}`, action === "release-launch" ? undefined : body);
 

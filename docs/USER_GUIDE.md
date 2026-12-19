@@ -892,10 +892,10 @@ Open **Engineering** as the local owner. Start with a trusted checkout and a sin
 
 **Before you start.** Engineering opens only when you are [signed in with GitHub](#signing-in) as the
 server's owner; an access token alone is refused. The server's `gh` CLI must be logged in, and the
-checkout needs a Git remote for the repository you connect. Teams live in Agent Studio's default
-workspace: open [Agent Studio](#agent-studio-design-run-and-debug-typed-agent-workflows) once and create
-a project there. A team that calls a model also needs **Live model calls** switched on under
-**Runs & history → Launch** in Studio. Engineering checks that QA left the checkout unchanged the way Git
+checkout needs a Git remote for the repository you connect. Teams live in Agent Studio projects, in
+any of its workspaces: open [Agent Studio](#agent-studio-design-run-and-debug-typed-agent-workflows) once
+and create a project in the workspace you want to use. A team that calls a model also needs
+**Live model calls** switched on under **Runs & history → Launch** in Studio. Engineering checks that QA left the checkout unchanged the way Git
 sees it, so a clean filter configured in the checkout can hide a change: use a checkout whose Git
 configuration you trust. If you copy the server's state directory to run a second installation on the same
 checkout, see [ENGINEERING_GITHUB.md](ENGINEERING_GITHUB.md) first.
@@ -920,11 +920,13 @@ is a hint for you to investigate; applying a suggestion never closes the issue. 
 yourself: expand an item in **Backlog**, choose its priority, add the items that **Must land first** and
 its **Conflict keys**, then **Save triage**.
 
-**Choose a team.** In **Teams**, pick a saved Task Force for each repository and **Use this team**. Only
-Task Forces that implement and then verify with separate engineer and QA pools are listed
-([requirements](ENGINEERING_TEAMS.md)); **Open in Studio** changes roles, models or workflows. If you
-have none, **Create a ready-made team**: select the **Studio project**, an optional **Team name**
-and the **Team type**, then **Create and use team**. A **Rehearsal (simulated)** team produces canned
+**Choose a team.** In **Teams**, pick a saved Task Force for each repository: its **Studio workspace**
+(offered when Studio has more than one), **Project** and **Team**, then **Use this team**. A team chosen
+before workspaces could be picked stays in the configured workspace (**Personal** unless set otherwise).
+Only Task Forces that implement and then verify with separate engineer and QA pools are listed
+([requirements](ENGINEERING_TEAMS.md)); **Open in Studio** changes roles, models or workflows. If the
+workspace has none, **Create a ready-made team** in it: select the **Studio project**, an optional
+**Team name** and the **Team type**, then **Create and use team**. A **Rehearsal (simulated)** team produces canned
 replies and changes no code, so its runs cannot reach a verified commit or a pull request. Use it to see
 how work is queued and dispatched. A **Live** team needs a **Provider**; it calls that provider and may
 incur charges. Its **Model** menu lists the provider's models. Keep **Provider default**, pick one, or
@@ -932,10 +934,11 @@ choose **Other…** and type a **Model ID**. If the list can't be loaded, the de
 still offered. When the provider lists reasoning levels, the **Reasoning level** menu offers those of the
 chosen model (or of the provider default): keep **Default**, which names the provider's default level when
 it reports one, or pick a level for both the engineer and QA. Choosing another provider, or a model without
-the picked level, sets it back to **Default**. Each team is listed with its project and either its provider
-or **Rehearsal (simulated)**.
-Changing a repository's team, checkout, base branch or setup affects queued and future missions; running
-missions keep what they started with.
+the picked level, sets it back to **Default**. Each team is listed with its project (and its workspace, when
+there are several) and either its provider or **Rehearsal (simulated)**. Changing a repository's team or
+workspace, checkout, base branch or setup affects queued and future missions; running missions keep what
+they started with, including their workspace, and a mission's **Open in Studio** opens the workspace it
+runs in.
 
 **Run work.** In **Backlog**, **Queue** one item, or tick several and use **Queue N**, **Hold N** or
 **Priority**. After a bulk action Engineering says how many items were queued, released from a hold and

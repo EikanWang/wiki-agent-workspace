@@ -13,10 +13,10 @@
 <a href="../ENGINEERING.md">Engineering design</a> describes the full lifecycle and automation policies.</p>
 <p id="topic-6"><strong>Before you start.</strong> Engineering opens only when you are <a href="signing-in.html#signing-in">signed in with GitHub</a> as the
 server's owner; an access token alone is refused. The server's <code>gh</code> CLI must be logged in, and the
-checkout needs a Git remote for the repository you connect. Teams live in Agent Studio's default
-workspace: open <a href="agent-studio-design-run-and-debug-typed-agent-workflows.html#agent-studio-design-run-and-debug-typed-agent-workflows">Agent Studio</a> once and create
-a project there. A team that calls a model also needs <strong>Live model calls</strong> switched on under
-<strong>Runs &amp; history → Launch</strong> in Studio. Engineering checks that QA left the checkout unchanged the way Git
+checkout needs a Git remote for the repository you connect. Teams live in Agent Studio projects, in
+any of its workspaces: open <a href="agent-studio-design-run-and-debug-typed-agent-workflows.html#agent-studio-design-run-and-debug-typed-agent-workflows">Agent Studio</a> once
+and create a project in the workspace you want to use. A team that calls a model also needs
+<strong>Live model calls</strong> switched on under <strong>Runs &amp; history → Launch</strong> in Studio. Engineering checks that QA left the checkout unchanged the way Git
 sees it, so a clean filter configured in the checkout can hide a change: use a checkout whose Git
 configuration you trust. If you copy the server's state directory to run a second installation on the same
 checkout, see <a href="../ENGINEERING_GITHUB.md">ENGINEERING_GITHUB.md</a> first.</p>
@@ -39,11 +39,13 @@ changes the same conflict key if either can go first but they must not run toget
 is a hint for you to investigate; applying a suggestion never closes the issue. You can also set these
 yourself: expand an item in <strong>Backlog</strong>, choose its priority, add the items that <strong>Must land first</strong> and
 its <strong>Conflict keys</strong>, then <strong>Save triage</strong>.</p>
-<p id="topic-20"><strong>Choose a team.</strong> In <strong>Teams</strong>, pick a saved Task Force for each repository and <strong>Use this team</strong>. Only
-Task Forces that implement and then verify with separate engineer and QA pools are listed
-(<a href="../ENGINEERING_TEAMS.md">requirements</a>); <strong>Open in Studio</strong> changes roles, models or workflows. If you
-have none, <strong>Create a ready-made team</strong>: select the <strong>Studio project</strong>, an optional <strong>Team name</strong>
-and the <strong>Team type</strong>, then <strong>Create and use team</strong>. A <strong>Rehearsal (simulated)</strong> team produces canned
+<p id="topic-20"><strong>Choose a team.</strong> In <strong>Teams</strong>, pick a saved Task Force for each repository: its <strong>Studio workspace</strong>
+(offered when Studio has more than one), <strong>Project</strong> and <strong>Team</strong>, then <strong>Use this team</strong>. A team chosen
+before workspaces could be picked stays in the configured workspace (<strong>Personal</strong> unless set otherwise).
+Only Task Forces that implement and then verify with separate engineer and QA pools are listed
+(<a href="../ENGINEERING_TEAMS.md">requirements</a>); <strong>Open in Studio</strong> changes roles, models or workflows. If the
+workspace has none, <strong>Create a ready-made team</strong> in it: select the <strong>Studio project</strong>, an optional
+<strong>Team name</strong> and the <strong>Team type</strong>, then <strong>Create and use team</strong>. A <strong>Rehearsal (simulated)</strong> team produces canned
 replies and changes no code, so its runs cannot reach a verified commit or a pull request. Use it to see
 how work is queued and dispatched. A <strong>Live</strong> team needs a <strong>Provider</strong>; it calls that provider and may
 incur charges. Its <strong>Model</strong> menu lists the provider's models. Keep <strong>Provider default</strong>, pick one, or
@@ -51,10 +53,11 @@ choose <strong>Other…</strong> and type a <strong>Model ID</strong>. If the li
 still offered. When the provider lists reasoning levels, the <strong>Reasoning level</strong> menu offers those of the
 chosen model (or of the provider default): keep <strong>Default</strong>, which names the provider's default level when
 it reports one, or pick a level for both the engineer and QA. Choosing another provider, or a model without
-the picked level, sets it back to <strong>Default</strong>. Each team is listed with its project and either its provider
-or <strong>Rehearsal (simulated)</strong>.
-Changing a repository's team, checkout, base branch or setup affects queued and future missions; running
-missions keep what they started with.</p>
+the picked level, sets it back to <strong>Default</strong>. Each team is listed with its project (and its workspace, when
+there are several) and either its provider or <strong>Rehearsal (simulated)</strong>. Changing a repository's team or
+workspace, checkout, base branch or setup affects queued and future missions; running missions keep what
+they started with, including their workspace, and a mission's <strong>Open in Studio</strong> opens the workspace it
+runs in.</p>
 <p id="topic-23"><strong>Run work.</strong> In <strong>Backlog</strong>, <strong>Queue</strong> one item, or tick several and use <strong>Queue N</strong>, <strong>Hold N</strong> or
 <strong>Priority</strong>. After a bulk action Engineering says how many items were queued, released from a hold and
 accepted as merged, and lists each item it skipped with the reason. Queued items start by priority within

@@ -236,7 +236,9 @@ Stores are independent: separate projects, catalogs, principals, runs and eviden
 *workspace* (the store named `default` is shown as **Personal**) and keeps store, database and schema details under
 **Settings → Advanced**. Its workspace picker lists every store and is hidden while there is only one; the default
 store is `[studio] store` / `WAW_STUDIO_STORE` ([CONFIGURATION.md](CONFIGURATION.md)). Names match
-`[a-z0-9][a-z0-9_-]{0,47}`.
+`[a-z0-9][a-z0-9_-]{0,47}`. Engineering takes its teams from every ready store, and each repository names the store
+of its team ([ENGINEERING_TEAMS.md](ENGINEERING_TEAMS.md)). Its links into Studio open that store; if the store was
+removed meanwhile, Studio says so and shows the default store's projects.
 
 A store is created only on request: the UI's first use of **Projects** when the default (or selected) store has no
 file yet, **Set up** / **Update** or **New workspace** in Studio Settings, or `init`. **New workspace** checks the name against

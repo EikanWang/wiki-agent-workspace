@@ -4,6 +4,7 @@ in engineering_queue.py (docs/ENGINEERING_QUEUE.md)."""
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, Request
@@ -12,6 +13,7 @@ from . import engineering_queue as q
 from .deps import AppContext
 from .errors import ApiError
 from .github_hub import require_owner, require_owner_mutating as owner_write
+from .studio.store import STORE_NAME
 
 
 def require_owner_mutating(auth=Depends(owner_write)):
@@ -31,20 +33,39 @@ def _body(body: Any) -> dict[str, Any]:
     return body
 
 
+def _stores(ctx: AppContext) -> list[dict[str, Any]]:
+    """The Agent Studio workspaces (stores) a repository's team can come from."""
+    from .studio.routes import list_stores
+    return [{"name": s["name"], "ready": bool(s.get("ready"))} for s in list_stores(ctx)["stores"]]
+
+
 @router.get("")
 async def engineering(request: Request, auth: tuple[AppContext, str] = Depends(require_owner)):
     ctx = auth[0]
     out = q.overview(ctx)
     teams, errors = await q.teams(request.app)
     out["teams"] = teams
+    out["default_store"] = ctx.settings.studio_store
+    try:
+        out["stores"] = await asyncio.to_thread(_stores, ctx)
+    except Exception as exc:  # noqa: BLE001 - reported to the owner, the rest of the page still works
+        out["stores"] = []
+        errors = [*errors, f"Agent Studio workspaces: {q._err(exc)}"]
     if errors:
         out["errors"] = errors
     return out
 
 
+def _store(v: Any) -> str | None:
+    if not isinstance(v, str) or (v and not STORE_NAME.fullmatch(v)):
+        raise ApiError(400, "VALIDATION_ERROR", "store: an Agent Studio workspace name", location="store")
+    return v or None
+
+
 @router.get("/projects")
-async def projects(request: Request, auth: tuple[AppContext, str] = Depends(require_owner)):
-    return await q.adapter("force").projects(request.app)
+async def projects(request: Request, store: str = "", auth: tuple[AppContext, str] = Depends(require_owner)):
+    """The projects of the Studio workspace `store` (by default the configured one) a team can be added to."""
+    return await q.adapter("force").projects(request.app, _store(store))
 
 
 @router.post("/teams")
@@ -55,10 +76,12 @@ async def provision(request: Request, body: Any = Body(None), auth: tuple[AppCon
             raise ApiError(400, "VALIDATION_ERROR", f"{key}: a string", location=key)
     if not b.get("project_id", "").strip():
         raise ApiError(400, "VALIDATION_ERROR", "choose a project", location="project_id")
+    store = _store(b.get("store", ""))
     live = {"provider": b["provider"], "model": b.get("model", "")} if b.get("provider") else None
     if live and b.get("variant", "").strip():  # the model's reasoning level (none: its default)
         live["variant"] = b["variant"].strip()
-    team = await q.adapter("force").provision(request.app, b["project_id"], live, b.get("name", "").strip() or "Engineering issues")
+    team = await q.adapter("force").provision(request.app, b["project_id"], live, b.get("name", "").strip() or "Engineering issues",
+                                              store=store)
     q.notify(auth[0])
     return team
 

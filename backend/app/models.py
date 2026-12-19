@@ -1139,6 +1139,7 @@ class EngineeringRepo(Base):
     slug: Mapped[str] = mapped_column(String(200), nullable=False, unique=True)  # owner/name on GitHub
     path: Mapped[str] = mapped_column(Text, nullable=False)
     base: Mapped[str] = mapped_column(String(200), nullable=False, default="main")
+    studio_store: Mapped[str] = mapped_column(Text, nullable=False, default="")  # empty: the configured Studio store
     project_id: Mapped[str] = mapped_column(Text, nullable=False, default="")
     team_id: Mapped[str] = mapped_column(Text, nullable=False, default="")
     setup: Mapped[str] = mapped_column(Text, nullable=False, default="")

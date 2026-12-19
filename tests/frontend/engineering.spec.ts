@@ -21,7 +21,7 @@ async function login(page: Page) {
 
 type Json = Record<string, any>;
 const repo = (over: Json = {}): Json => ({
-  id: "r1", slug: "acme/widgets", path: "/srv/widgets", base: "main", project_id: "", team_id: "", setup: "", mode: "assisted",
+  id: "r1", slug: "acme/widgets", path: "/srv/widgets", base: "main", studio_store: "", project_id: "", team_id: "", setup: "", mode: "assisted",
   paused: false, concurrency: 1, max_attempts: 3, token_limit: 0, labels: [], auto_sync: false, error: "", synced_at: "", ...over,
 });
 const SHA = "abc".padEnd(40, "1"), BASE = "b".repeat(40), OTHER = "def".padEnd(40, "2");
@@ -308,10 +308,12 @@ async function fake(page: Page, state: Json): Promise<Fake> {
       return;
     }
     if (path.endsWith("/usage")) return route.fulfill({ json: { items: state.usage?.[path.split("/")[3]] ?? {} } });
-    if (path.endsWith("/projects")) return route.fulfill({ json: state.options });
+    // `workspaces`: the projects of other Studio workspaces than the configured one (`options`)
+    const optionsOf = (store: string) => state.workspaces?.[store] ?? state.options;
+    if (path.endsWith("/projects")) return route.fulfill({ json: optionsOf(new URL(req.url()).searchParams.get("store") ?? "") });
     if (path.endsWith("/teams")) {
-      const team = { project_id: body.project_id, team_id: `team${f.state.teams.length}`, name: body.name ?? "Engineering issues", description: "Engineer and independent QA",
-        rehearsal: !body.provider, provider: body.provider ?? "", project_name: state.options.projects.find((p: Json) => p.project_id === body.project_id).name };
+      const team = { store: body.store, project_id: body.project_id, team_id: `team${f.state.teams.length}`, name: body.name ?? "Engineering issues", description: "Engineer and independent QA",
+        rehearsal: !body.provider, provider: body.provider ?? "", project_name: optionsOf(body.store).projects.find((p: Json) => p.project_id === body.project_id).name };
       f.state.teams.push(team);
       return route.fulfill({ json: team });
     }
@@ -344,8 +346,9 @@ async function fake(page: Page, state: Json): Promise<Fake> {
       return route.fulfill({ json: { queued, released, merged, skipped, statuses } });
     }
     if (req.method() === "GET") {
-      const { repos, items, teams, errors } = f.state;
-      return route.fulfill({ json: { recovery_failed: f.state.recovery_failed, repos, items: items.map(view), teams, errors } });
+      const { repos, items, teams, errors, default_store = "default", stores = [{ name: default_store, ready: true }] } = f.state;
+      return route.fulfill({ json: { recovery_failed: f.state.recovery_failed, repos, items: items.map(view), default_store, stores,
+        teams: teams.map((t: Json) => ({ store: default_store, ...t })), errors } });
     }
     if (req.method() === "DELETE") {
       const id = path.split("/")[3];
@@ -1943,7 +1946,7 @@ test("Engineering settings distinguish queued inputs from running work and surfa
 
 test("Engineering explains missing stores and empty projects and links to the default workspace", async ({ page }) => {
   await studio(page);
-  const f = await fake(page, { repos: [repo()], options: { projects: [], providers: [], live_enabled: false } });
+  const f = await fake(page, { repos: [repo()], default_store: "personal", options: { projects: [], providers: [], live_enabled: false } });
   f.fail.set("GET /engineering/projects", { status: 404, code: "store_missing", message: "store not initialized" });
   await login(page);
   await open(page, "teams");
@@ -2141,12 +2144,14 @@ test("Engineering triage refuses a dependency cycle; bulk priority keeps the ord
   await expect(page.getByTestId("eng-item-b")).toContainText("apart: external");
 });
 
-async function studio(page: Page) {
+/** Agent Studio with the workspaces `names` (the first is the configured one, with the project proj1; the others have
+    the project old), each project with the Task Forces force0 and force1. */
+async function studio(page: Page, names = ["personal", "other"]) {
   await page.route("**/api/v1/studio/stores**", async (route) => {
     const path = new URL(route.request().url()).pathname;
-    const stores = ["personal", "other"].map(name => ({ name, exists: true, ready: true, default: name === "personal" }));
-    if (path.endsWith("/stores")) return route.fulfill({ json: { default: "personal", stores } });
-    if (path.endsWith("/projects")) return route.fulfill({ json: { projects: [path.includes("/personal/")
+    const stores = names.map(name => ({ name, exists: true, ready: true, default: name === names[0] }));
+    if (path.endsWith("/stores")) return route.fulfill({ json: { default: names[0], stores } });
+    if (path.endsWith("/projects")) return route.fulfill({ json: { projects: [path.includes(`/${names[0]}/`)
       ? { project: "proj1", name: "Widgets" } : { project: "old", name: "Previous" }] } });
     if (path.endsWith("/catalog")) return route.fulfill({ json: { definitions: [] } });
     if (path.endsWith("/task-forces")) {
@@ -2161,7 +2166,7 @@ async function studio(page: Page) {
 test("Engineering teams: choose a Studio team, guard unsaved changes and open the right workspace, project and force", async ({ page }) => {
   await studio(page);
   const f = await fake(page, {
-    repos: [repo()],
+    repos: [repo()], default_store: "personal", stores: [{ name: "personal", ready: true }, { name: "other", ready: true }],
     teams: [{ project_id: "proj1", team_id: "force1", name: "Bug squad", description: "Implementer and QA", provider: "local, other", rehearsal: false, project_name: "Widgets" }],
   });
   await login(page);
@@ -2177,10 +2182,12 @@ test("Engineering teams: choose a Studio team, guard unsaved changes and open th
   await page.getByTestId("eng-nav-teams").click();
   await expect(page.getByTestId("eng-team-save-r1")).toBeDisabled();
   expect(f.reads).not.toContain("/engineering/projects");
-  await page.getByTestId("eng-team-select-r1").selectOption({ label: "Bug squad · Widgets · local, other" });
+  await expect(page.getByTestId("eng-team-store-r1")).toHaveValue("personal");
+  await expect(page.getByTestId("eng-team-project-r1")).toHaveValue("proj1");
+  await page.getByTestId("eng-team-select-r1").selectOption({ label: "Bug squad · local, other" });
   await page.getByTestId("eng-team-save-r1").click();
   await expect(page.getByTestId("eng-notice")).toContainText("now works with Bug squad");
-  expect(posted(f, "/engineering/repos/r1").map((c) => c.body)).toEqual([{ project_id: "proj1", team_id: "force1" }]);
+  expect(posted(f, "/engineering/repos/r1").map((c) => c.body)).toEqual([{ studio_store: "personal", project_id: "proj1", team_id: "force1" }]);
   await page.getByTestId("eng-team-design-r1").click();
   await page.getByTestId("confirm-cancel").click();
   await expect(page.getByTestId("as-view")).toHaveAttribute("data-project", "old");
@@ -2195,6 +2202,89 @@ test("Engineering teams: choose a Studio team, guard unsaved changes and open th
   await expect(page.getByTestId("activity-agentstudio")).toHaveAttribute("aria-pressed", "true");
   await page.getByTestId("activity-engineering").click();
   await expect(page.getByTestId("eng-team-r1")).toBeVisible();
+});
+
+test("Engineering teams come from any Studio workspace: missions stay in theirs and a new team goes to the chosen one", async ({ page }) => {
+  await studio(page, ["default", "lab"]);
+  const f = await fake(page, {
+    stores: ["default", "lab", "spare"].map((name) => ({ name, ready: true })),
+    repos: [repo({ project_id: "proj1", team_id: "force1" })],
+    teams: [
+      { project_id: "proj1", team_id: "force1", name: "Bug squad", description: "", provider: "local", project_name: "Widgets" },
+      { store: "lab", project_id: "old", team_id: "force0", name: "First", description: "", rehearsal: true, project_name: "Previous" },
+      { store: "lab", project_id: "old", team_id: "force1", name: "Bug squad", description: "", provider: "other", project_name: "Previous" },
+    ],
+    items: [item({ status: "running", attempt: 1, mission_id: "m1", run_key: "i1:1",
+      missions: [{ attempt: 1, run_key: "i1:1", store: "default", project_id: "proj1", mission_id: "m1", kind: "run", status: "running" }] })],
+    workspaces: { spare: { projects: [{ project_id: "s1", name: "Spare project" }], providers: [], live_enabled: false } },
+  });
+  await login(page);
+  await open(page, "teams");
+  const panel = page.getByTestId("eng-team-r1"), save = page.getByTestId("eng-team-save-r1");
+  const store = page.getByTestId("eng-team-store-r1"), project = page.getByTestId("eng-team-project-r1"), team = page.getByTestId("eng-team-select-r1");
+  // a repository from before the choice has the team of the configured workspace
+  await expect(store.locator("option")).toHaveText(["Personal", "lab", "spare"]);
+  await expect(store).toHaveValue("default");
+  await expect(project).toHaveValue("proj1");
+  await expect(team).toHaveValue("force1");
+  await expect(save).toBeDisabled();
+  // the same team ID in another workspace is another team; the first one there is proposed
+  await store.selectOption("lab");
+  await expect(project.locator("option")).toHaveText(["Previous"]);
+  await expect(team.locator("option")).toHaveText(["First · Rehearsal (simulated)", "Bug squad · other"]);
+  await expect(team).toHaveValue("force0");
+  await expect(save).toBeEnabled();
+  // back in the saved workspace, the saved team again
+  await store.selectOption("default");
+  await expect(team).toHaveValue("force1");
+  await expect(save).toBeDisabled();
+  await store.selectOption("lab");
+  await team.selectOption("force1");
+  await save.click();
+  await expect(page.getByTestId("confirm-dialog")).toContainText("Running missions keep their team and workspace. Queued and future missions use Bug squad · lab / Previous · other.");
+  await page.getByTestId("confirm-ok").click();
+  await expect(page.getByTestId("eng-notice")).toContainText("acme/widgets now works with Bug squad · lab / Previous · other.");
+  expect(posted(f, "/engineering/repos/r1").map((c) => c.body)).toEqual([{ studio_store: "lab", project_id: "old", team_id: "force1" }]);
+  await expect(store).toHaveValue("lab");
+  await expect(save).toBeDisabled();
+  const users = page.getByTestId("eng-team-list").locator("li").filter({ hasText: "Works on acme/widgets" });
+  await expect(users).toHaveCount(1);
+  await expect(users).toContainText("Bug squad · lab / Previous · other");
+  // the running mission is still in the workspace it started in
+  await page.getByTestId("eng-nav-missions").click();
+  await page.getByTestId("eng-mission-i1").getByRole("button", { name: "Open in Studio" }).click();
+  await expect(page.getByTestId("as-view")).toHaveAttribute("data-store", "default");
+  await expect(page.getByTestId("as-view")).toHaveAttribute("data-project", "proj1");
+  await open(page, "repos");
+  await expect(page.getByTestId("eng-team-link-r1")).toHaveText("Bug squad · lab / Previous · other");
+  await page.getByTestId("eng-team-link-r1").click();
+  await expect(page.getByTestId("as-view")).toHaveAttribute("data-store", "lab");
+  await expect(page.getByTestId("as-view")).toHaveAttribute("data-project", "old");
+  await expect(page.getByTestId("tf-force-name")).toHaveValue("Bug squad");
+  // a workspace without a team: create one there
+  await open(page, "teams");
+  await store.selectOption("spare");
+  await expect(project).toBeDisabled();
+  await expect(team).toBeDisabled();
+  await expect(team.locator("option:checked")).toHaveText("No team yet");
+  await expect(save).toBeDisabled();
+  await expect(page.getByTestId("eng-team-empty-r1")).toContainText("The spare workspace has no team yet");
+  await panel.getByRole("button", { name: "Create a ready-made team" }).click();
+  await expect(panel).toContainText("Create an engineer and independent QA in the spare workspace");
+  await expect(panel.getByRole("combobox", { name: "Studio project" })).toHaveValue("s1");
+  await page.getByLabel("Team name").fill("Spare team");
+  await page.getByRole("button", { name: "Create and use team" }).click();
+  await expect(page.getByTestId("eng-notice")).toContainText("acme/widgets now uses a simulated rehearsal team.");
+  expect(posted(f, "/engineering/teams").map((c) => c.body)).toEqual([{ store: "spare", project_id: "s1", name: "Spare team" }]);
+  expect(posted(f, "/engineering/repos/r1").map((c) => c.body).slice(1)).toEqual([{ studio_store: "spare", project_id: "s1", team_id: "team3" }]);
+  await expect(store).toHaveValue("spare");
+  await expect(team.locator("option:checked")).toHaveText("Spare team · Rehearsal (simulated)");
+  await expect(page.getByTestId("eng-team-empty-r1")).toHaveCount(0);
+  // removed meanwhile in Studio: its project list is gone with it
+  await page.getByTestId("eng-team-design-r1").click();
+  await expect(page.getByTestId("as-msg")).toHaveText("Workspace spare no longer exists");
+  await expect(page.getByTestId("as-view")).toHaveAttribute("data-store", "default");
+  await expect(page.getByTestId("as-view")).not.toHaveAttribute("data-project", "s1");
 });
 
 test("Engineering missions and pull requests: evidence, publish and merge after confirmations, revision feedback", async ({ page }) => {
@@ -2481,8 +2571,11 @@ test("Engineering creates and assigns simulated and live Studio teams", async ({
   await expect(page.getByTestId("eng-team-r1")).toContainText("replies are simulated");
   await page.getByLabel("Team name").fill("Practice");
   await page.getByRole("button", { name: "Create and use team" }).click();
-  await expect(page.getByTestId("eng-team-select-r1")).toHaveValue("p::team0");
-  await expect(page.getByTestId("eng-team-select-r1").locator("option:checked")).toHaveText("Practice · Widgets · Rehearsal (simulated)");
+  await expect(page.getByTestId("eng-team-project-r1")).toHaveValue("p");
+  await expect(page.getByTestId("eng-team-select-r1")).toHaveValue("team0");
+  await expect(page.getByTestId("eng-team-select-r1").locator("option:checked")).toHaveText("Practice · Rehearsal (simulated)");
+  // one Studio workspace: nothing to choose there
+  await expect(page.getByTestId("eng-team-store-r1")).toHaveCount(0);
   await page.getByTestId("eng-nav-repos").click();
   await expect(page.getByTestId("eng-team-link-r1")).toHaveText("Practice · Widgets · Rehearsal (simulated)");
   await page.getByTestId("eng-nav-backlog").click();
@@ -2493,7 +2586,7 @@ test("Engineering creates and assigns simulated and live Studio teams", async ({
     await page.getByTestId("confirm-cancel").click();
   }
   await page.getByTestId("eng-nav-teams").click();
-  expect(f.calls.map((c) => c.body)).toEqual([{ project_id: "p", name: "Practice" }, { project_id: "p", team_id: "team0" }]);
+  expect(f.calls.map((c) => c.body)).toEqual([{ store: "default", project_id: "p", name: "Practice" }, { studio_store: "default", project_id: "p", team_id: "team0" }]);
   await modelList(page, "local", { models: [{ id: "small", label: "Small" }] });
   await modelList(page, "other", { models: [{ id: "fast", label: "Fast" }] });
   await create.click();
@@ -2505,9 +2598,9 @@ test("Engineering creates and assigns simulated and live Studio teams", async ({
   await page.getByRole("button", { name: "Create and use team" }).click();
   await expect(page.getByTestId("confirm-dialog")).toContainText("send issue text and code to other");
   await page.getByTestId("confirm-ok").click();
-  await expect(page.getByTestId("eng-team-select-r1")).toHaveValue("p::team1");
-  await expect(page.getByTestId("eng-team-select-r1").locator("option:checked")).toHaveText("Engineering issues · Widgets · other");
-  expect(f.calls.slice(2).map((c) => c.body)).toEqual([{ project_id: "p", provider: "other", model: "fast" }, { project_id: "p", team_id: "team1" }]);
+  await expect(page.getByTestId("eng-team-select-r1")).toHaveValue("team1");
+  await expect(page.getByTestId("eng-team-select-r1").locator("option:checked")).toHaveText("Engineering issues · other");
+  expect(f.calls.slice(2).map((c) => c.body)).toEqual([{ store: "default", project_id: "p", provider: "other", model: "fast" }, { studio_store: "default", project_id: "p", team_id: "team1" }]);
 });
 
 test("Engineering live teams take a model from the provider's list, its default or a typed ID", async ({ page }) => {
@@ -2545,8 +2638,8 @@ test("Engineering live teams take a model from the provider's list, its default 
   await panel.getByRole("textbox", { name: "Model ID" }).fill("custom/model-1");
   await page.getByRole("button", { name: "Create and use team" }).click();
   await page.getByTestId("confirm-ok").click();
-  await expect(page.getByTestId("eng-team-select-r1")).toHaveValue("p::team0");
-  expect(f.calls.map((c) => c.body)).toEqual([{ project_id: "p", provider: "other", model: "custom/model-1" }, { project_id: "p", team_id: "team0" }]);
+  await expect(page.getByTestId("eng-team-select-r1")).toHaveValue("team0");
+  expect(f.calls.map((c) => c.body)).toEqual([{ store: "default", project_id: "p", provider: "other", model: "custom/model-1" }, { studio_store: "default", project_id: "p", team_id: "team0" }]);
 });
 
 test("Engineering live teams take a reasoning level the chosen model offers", async ({ page }) => {
@@ -2588,6 +2681,6 @@ test("Engineering live teams take a reasoning level the chosen model offers", as
   await level.selectOption("deep");
   await page.getByRole("button", { name: "Create and use team" }).click();
   await page.getByTestId("confirm-ok").click();
-  await expect(page.getByTestId("eng-team-select-r1")).toHaveValue("p::team0");
-  expect(f.calls.map((c) => c.body)).toEqual([{ project_id: "p", provider: "local", model: "local/b", variant: "deep" }, { project_id: "p", team_id: "team0" }]);
+  await expect(page.getByTestId("eng-team-select-r1")).toHaveValue("team0");
+  expect(f.calls.map((c) => c.body)).toEqual([{ store: "default", project_id: "p", provider: "local", model: "local/b", variant: "deep" }, { studio_store: "default", project_id: "p", team_id: "team0" }]);
 });

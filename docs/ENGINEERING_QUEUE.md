@@ -7,7 +7,7 @@ imported only when used:
 
 | Adapter | Functions (all `async`) |
 | --- | --- |
-| `backend/app/engineering_force.py` | `teams(app) -> [{project_id, project_name, team_id, name, description, provider, rehearsal}]`; `launch(app, repo, item) -> mission id`; `inspect_mission(app, repo, item) -> {status: running / failed / verified, detail, commit, branch, base_sha, evidence}` |
+| `backend/app/engineering_force.py` | `teams(app) -> [{store, project_id, project_name, team_id, name, description, provider, rehearsal}]` (every ready Studio store); `launch(app, repo, item) -> mission id`; `inspect_mission(app, repo, item) -> {status: running / failed / verified, detail, commit, branch, base_sha, evidence}`, both in the store `repo.studio_store` (empty or absent: the configured one) |
 | `backend/app/engineering_github.py` | `sync_issues(repo) -> [{number, title, body, labels, url}]` (every open issue); `eligible(repo, item) -> bool`; `publish(repo, item) -> {pr_number, pr_url, pr_base, published_sha}`; `check_pr`, `ready` and `merge` return [PR observations](ENGINEERING_GITHUB.md) |
 
 `repo` and `item` are the full public dictionaries below. A missing adapter is reported, never fatal: `GET` lists
@@ -24,11 +24,11 @@ Inspect the startup log, correct the failure and restart. No interrupted operati
 
 | Route | Does |
 | --- | --- |
-| `GET ""` | `{repos, items, teams, errors?, recovery_failed: boolean}` |
-| `GET /projects` | `{projects: [{project_id, name}], live_enabled, providers}` for editable Studio projects and live agent CLIs. |
-| `POST /teams` `{project_id, name?, provider?, model?, variant?}` | `{project_id, project_name, team_id, name, description, provider, rehearsal}`. Without a provider, a rehearsal team with simulated replies (`model` and `variant` are ignored). `variant` is the live model's reasoning level (empty: its default); an invalid level is refused (422). |
+| `GET ""` | `{repos, items, teams, default_store, stores: [{name, ready}], errors?, recovery_failed: boolean}`. `default_store` is the configured Studio store (`[studio] store`), `stores` every Studio store (workspace). |
+| `GET /projects?store=` | `{projects: [{project_id, name}], live_enabled, providers}` for editable projects of the Studio store `store` (empty: the configured one) and live agent CLIs. |
+| `POST /teams` `{store?, project_id, name?, provider?, model?, variant?}` | `{store, project_id, project_name, team_id, name, description, provider, rehearsal}`, in the Studio store `store` (empty: the configured one). Without a provider, a rehearsal team with simulated replies (`model` and `variant` are ignored). `variant` is the live model's reasoning level (empty: its default); an invalid level is refused (422). |
 | `POST /repos` `{slug, path, base}` | Adds a repository (`owner/name`; an absolute Git checkout; a branch name). 409 if the slug is added already. |
-| `POST /repos/{id}` | Partial settings: `path`, `base`, `project_id`, `team_id`, `setup`, `mode`, `paused`, `concurrency` (1–16), `max_attempts` (1–20), `token_limit` (nonnegative integer), `labels`, `auto_sync`. Unknown keys: 400. |
+| `POST /repos/{id}` | Partial settings: `path`, `base`, `studio_store` (a Studio store name; empty: the configured one), `project_id`, `team_id`, `setup`, `mode`, `paused`, `concurrency` (1–16), `max_attempts` (1–20), `token_limit` (nonnegative integer), `labels`, `auto_sync`. Unknown keys: 400. |
 | `POST /repos/{id}/triage` `{ids}` | `{suggestions}` for up to 40 selected items in this repository. Applies no edits. |
 | `GET /repos/{id}/usage` | `{items: {item_id: {tokens, tokens_complete, cost_usd, complete, reasons}}}` for items with missions. Unknown counts and costs are null. |
 | `DELETE /repos/{id}` | Removes it and its items (409 while a run or GitHub action is under way). |
@@ -38,8 +38,8 @@ Inspect the startup log, correct the failure and restart. No interrupted operati
 | `POST /repos/{id}/dispatch` `{ids?, observation?: {id: token}}` | Apply Queue to listed items or the backlog. Returns `{queued, released, merged, skipped: [{id, code, message}], statuses: {id: status}}`. The first three arrays contain IDs transitioned to queued, verified/review, and merged respectively. Unchanged items use their `reason_code` and `detail` as code and message; refusals use the API error. `statuses` maps each selected ID to its resulting status (null if deleted concurrently). |
 | `POST /items/{id}/{action}` | `queue`, `hold`, `retry`, `abandon`, `release-launch`, `publish`, `ready`, `refresh`, `merge`, `revise` `{feedback}`, `edit` `{priority?, depends_on?, conflicts?}`. Returns the item. |
 
-**Repo**: `id, slug, path, base, project_id, team_id, setup, mode, paused, concurrency, max_attempts, token_limit, labels,
-auto_sync, error, synced_at`.
+**Repo**: `id, slug, path, base, studio_store, project_id, team_id, setup, mode, paused, concurrency, max_attempts,
+token_limit, labels, auto_sync, error, synced_at`.
 **Item**: `id, repo_id, source, title, body, number, url, labels, priority, depends_on, conflicts, status, held_from,
 detail, mission_id, missions, attempt, run_key, commit, branch, base_sha, evidence, pr_number, pr_url, pr_state, ci,
 feedback, revision_instructions, feedback_omitted, feedback_oversized, attempts_left, reason_code, issue_closed, head_sha, published_sha, approved, pr_base, merge_queued, intent, launching, publication_pending, marker, candidates, observation, observation_data, actions, abandoned_prs, created_at, updated_at`.
@@ -74,13 +74,18 @@ from the summary (integer, normally zero). Use `reason_code` for decisions; `det
 `publication_pending` marks a possible first publication without a PR number. `abandoned_prs` lists
 `{attempt, pr_number, pr_url, pr_state, head_sha, pr_base, detail, marked?}` in abandonment order.
 `pr_base` is the branch reported by GitHub (empty before a read); `merge_queued` is true while a merge awaits
-confirmation. Each mission includes its originating `project_id`; usage and token limits sum across projects.
+confirmation. Each mission includes its originating `store` and `project_id` (an older entry without `store` is in
+the configured store); usage and token limits sum across stores and projects.
 
-A team requires a project (400). Dispatch confirms the pair is available before spending an attempt. Fresh queued
-work takes the checkout, base and setup at launch. Changes to base or checkout return 409 `REPO_BUSY` while work
-is running or unlanded, including queued revisions. Setup changes affect subsequent attempts. Dispatch fetches
-the scoped remote base and freezes its SHA in the launch snapshot. Failure holds the item without an attempt.
-Revisions also check the PR before launch, start from its published head, and must include the fresh base.
+A team requires a project (400). Dispatch confirms the team is available in that store and project before spending
+an attempt. Fresh queued work takes the Studio store, team, checkout, base and setup at launch. An attempt stays in
+the store it was claimed in: its history entry and frozen launch input name it, so recovery, inspection and usage
+read that store after the repository chose another. A lost launch is never re-sent to another store: when the
+repository's store changed meanwhile, the item is held with `settings_changed`. Changes to base or checkout
+return 409 `REPO_BUSY` while work is running or unlanded, including queued revisions. Setup changes affect
+subsequent attempts. Dispatch fetches the scoped remote base and freezes its SHA in the launch snapshot. Failure
+holds the item without an attempt. Revisions also check the PR before launch, start from its published head, and
+must include the fresh base.
 
 ## Item life cycle
 

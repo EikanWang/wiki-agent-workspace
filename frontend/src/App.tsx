@@ -881,9 +881,9 @@ export default function App() {
   const studioRail = sidebarView === "agentstudio";
   // views that fill the area beside the activity bar: no side list
   const fullRail = studioRail || sidebarView === "engineering";
-  // Engineering's "Open in Studio": the team's project with its Task Forces
-  const openStudioProject = useCallback((project: string, force?: string) => {
-    setStudioLink({ project, force });
+  // Engineering's "Open in Studio": the team's project with its Task Forces, in the team's workspace
+  const openStudioProject = useCallback((project: string, force?: string, store?: string) => {
+    setStudioLink({ project, force, store });
     updatePrefs({ sidebarView: "agentstudio" });
     setView("agentstudio");
     setMobilePane("doc");

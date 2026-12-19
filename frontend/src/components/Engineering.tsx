@@ -13,8 +13,9 @@ import {
   BASE_RE, type Candidate, createTeam, dispatch, disputedIdentity, missingLaunch, projects, type Projects, releases, removeRepo, replaceCheckout, unlanded, usage, type Usage,
   ACTION_LABEL, type Action, act, active, addTask, blockers, byPriority, can, ciTone, clip, connect, done, draftTask, type Item, itemRef,
   load, MODE_RANK, MODES, type Mode, modeLabel, PRIORITIES, type Priority, type Repo, type RepoSettings, saveRepo, schedulePatch, shortSha, SLUG_RE, STATUSES,
-  STATUS_LABEL, type State, type Status, stale, stats, syncRepo, type Team, teamKey, teamOf,
+  STATUS_LABEL, type State, type Status, severalWorkspaces, stale, stats, storeOf, syncRepo, type Team, teamKey, teamOf, workspacesOf,
 } from "./engineeringApi";
+import { workspaceLabel } from "./agentStudioApi";
 import { attemptLimit, nextStep } from "./engineeringNotices";
 import "./Engineering.css";
 
@@ -82,7 +83,9 @@ function useEngineering(shown: boolean) {
     try {
       const s = await load();
       if (n !== seq.current) return;
-      const snapshot = { recovery_failed: s.recovery_failed, repos: s.repos ?? [], items: s.items ?? [], teams: s.teams ?? [], errors: s.errors ?? [] };
+      const store = s.default_store || "default";
+      const snapshot = { recovery_failed: s.recovery_failed, repos: s.repos ?? [], items: s.items ?? [], default_store: store, stores: s.stores ?? [],
+        teams: (s.teams ?? []).map((t) => ({ ...t, store: t.store || store })), errors: s.errors ?? [] };
       install(snapshot);
       awaiting.current.clear();
       setUncertain(new Set());
@@ -124,7 +127,8 @@ interface Ctx {
   withItems: WithItems;
   reload: () => void;
   go: (s: Section) => void;
-  onOpenStudio: (projectId: string, teamId?: string) => void;
+  /** Agent Studio on a project (none: the project list) of `store` (none: the configured workspace). */
+  onOpenStudio: (projectId: string, teamId?: string, store?: string) => void;
 }
 
 export default function EngineeringView({ shown, onOpenStudio }: { shown: boolean; onOpenStudio: Ctx["onOpenStudio"] }) {
@@ -239,7 +243,7 @@ export default function EngineeringView({ shown, onOpenStudio }: { shown: boolea
   }, [state, filter, busyKeys, uncertain, run, bulk, reload, confirmItems, withItems, setSection, onOpenStudio]);
 
   const current = SECTIONS.some((s) => s.id === section) ? section : "overview";
-  const attention = state ? attentionOf(state.repos, state.items, state.teams).length : 0;
+  const attention = state ? attentionOf(state.repos, state.items, state).length : 0;
   const headingId = useId();
 
   return (
@@ -336,8 +340,11 @@ function IssueLink({ item }: { item: Item }) {
   return githubUrl(item.url) ? <a href={item.url} target="_blank" rel="noreferrer">#{item.number}</a> : <span>#{item.number}</span>;
 }
 
-function teamLabel(t: Team) {
-  return [t.name, t.project_name || t.project_id, t.rehearsal ? "Rehearsal (simulated)" : t.provider].filter(Boolean).join(" · ");
+/** Team · project (with its workspace when teams are in several) · provider. */
+function teamLabel(t: Team, state: State) {
+  const project = t.project_name || t.project_id;
+  return [t.name, severalWorkspaces(state) ? `${workspaceLabel(t.store)} / ${project}` : project,
+    t.rehearsal ? "Rehearsal (simulated)" : t.provider].filter(Boolean).join(" · ");
 }
 const rehearsalWarning = "Rehearsal (simulated): the team changes no code, so this run cannot produce a verified commit or a PR.";
 
@@ -347,7 +354,7 @@ function actionLabel(item: Item, action: Action) {
 }
 
 /** The confirmation an action needs before it runs (null: none). */
-function confirmFor(action: Action, item: Item, repo: Repo | undefined, teams: Team[]): Parameters<typeof confirmAction>[0] | null {
+function confirmFor(action: Action, item: Item, repo: Repo | undefined, state: State): Parameters<typeof confirmAction>[0] | null {
   const where = repo ? repo.slug : "the repository";
   const limit = attemptLimit(item);
   if (action === "queue" && releases(item)) return {
@@ -397,7 +404,7 @@ function confirmFor(action: Action, item: Item, repo: Repo | undefined, teams: T
     case "retry":
       return {
         title: action === "queue" ? `Queue ${itemRef(item)}?` : `Retry ${itemRef(item)}?`,
-        message: (repo && teamOf(repo, teams)?.rehearsal ? rehearsalWarning : `The team of ${where} will work on it in its own worktree of ${repo?.path || "the checkout"}. Its text is sent to the team's model provider.`)
+        message: (repo && teamOf(repo, state)?.rehearsal ? rehearsalWarning : `The team of ${where} will work on it in its own worktree of ${repo?.path || "the checkout"}. Its text is sent to the team's model provider.`)
           + (action === "queue" && item.source === "github" ? " Queue overrides automatic selection and label filters only. Closed, locked or transferred issues cannot start." : "")
           + (item.reason_code === "branch_taken" ? " This starts a fresh attempt on a new branch." : "")
           + (action === "retry" ? ` Attempts remaining: ${item.attempts_left}.` : ""),
@@ -462,7 +469,7 @@ function ItemActions({ ctx, item, actions }: { ctx: Ctx; item: Item; actions: Ac
   if (!shown.length && !Object.keys(data).length) return null;
   const run = async (a: Action) => {
     const { observation } = item;
-    const c = confirmFor(a, item, ctx.repoOf(item.repo_id), ctx.state.teams);
+    const c = confirmFor(a, item, ctx.repoOf(item.repo_id), ctx.state);
     if (c && (a === "queue" || a === "abandon")) c.message += observationEvidence(item);
     if (c && !(await ctx.confirmItems([item], c))) return;
     const selection = a === "refresh" && item.publication_pending && number ? { pr_number: +number }
@@ -516,11 +523,11 @@ function diagnostic(item: Item) {
 }
 
 function TeamLink({ ctx, repo }: { ctx: Ctx; repo: Repo }) {
-  const team = teamOf(repo, ctx.state.teams);
+  const team = teamOf(repo, ctx.state);
   if (!repo.team_id) return <span className="warn">no team</span>;
   return (
-    <button className="link-btn" onClick={() => ctx.onOpenStudio(repo.project_id, repo.team_id)} title="Open the team in Agent Studio" data-testid={`eng-team-link-${repo.id}`}>
-      {team ? teamLabel(team) : `${repo.team_id} (missing)`}
+    <button className="link-btn" onClick={() => ctx.onOpenStudio(repo.project_id, repo.team_id, storeOf(repo, ctx.state))} title="Open the team in Agent Studio" data-testid={`eng-team-link-${repo.id}`}>
+      {team ? teamLabel(team, ctx.state) : `${repo.team_id} (missing)`}
     </button>
   );
 }
@@ -528,12 +535,12 @@ function TeamLink({ ctx, repo }: { ctx: Ctx; repo: Repo }) {
 // ------------------------------------------------------------------------------------------------------ overview
 
 interface Attention { key: string; text: string; tone: "bad" | "wait"; section: Section; item?: Item }
-function attentionOf(repos: Repo[], items: Item[], teams: Team[]): Attention[] {
+function attentionOf(repos: Repo[], items: Item[], state: State): Attention[] {
   const out: Attention[] = [];
   for (const r of repos) {
     if (r.error) out.push({ key: `re:${r.id}`, text: `${r.slug}: ${r.error}`, tone: "bad", section: "repos" });
     if (!r.team_id) out.push({ key: `rt:${r.id}`, text: `${r.slug} has no team: choose one before queueing work.`, tone: "wait", section: "teams" });
-    else if (!teamOf(r, teams)) out.push({ key: `rm:${r.id}`, text: `${r.slug}: its team is no longer in Agent Studio.`, tone: "bad", section: "teams" });
+    else if (!teamOf(r, state)) out.push({ key: `rm:${r.id}`, text: `${r.slug}: its team is no longer in Agent Studio.`, tone: "bad", section: "teams" });
   }
   for (const i of items) {
     if (!i.actions.length) continue;
@@ -571,7 +578,7 @@ function Overview({ ctx }: { ctx: Ctx }) {
     { label: "In review", value: n((i) => i.status === "review"), section: "prs" },
     { label: "Merged", value: n((i) => i.status === "merged"), section: "analytics" },
   ];
-  const att = attentionOf(repos, items, ctx.state.teams);
+  const att = attentionOf(repos, items, ctx.state);
   return (
     <>
       <div className="eng-cards" data-testid="eng-overview-cards">
@@ -823,7 +830,7 @@ function Backlog({ ctx }: { ctx: Ctx }) {
   const holdable = picked.filter((i) => can(i, "hold"));
   const bulkQueue = async () => {
     const blocked = queueable.filter((i) => blockers(i, ctx.state.items).length).length;
-    const rehearsals = ctx.repos.filter((r) => teamOf(r, ctx.state.teams)?.rehearsal && queueable.some((i) => i.repo_id === r.id && !releases(i)));
+    const rehearsals = ctx.repos.filter((r) => teamOf(r, ctx.state)?.rehearsal && queueable.some((i) => i.repo_id === r.id && !releases(i)));
     const noTeam = [...new Set(queueable.map((i) => ctx.repoOf(i.repo_id)).filter((r) => r && !r.team_id).map((r) => r!.slug))];
     const ok = await ctx.confirmItems(picked, {
       title: `Queue ${queueable.length} item${queueable.length === 1 ? "" : "s"}?`,
@@ -1098,29 +1105,40 @@ function NewTask({ ctx, onDone }: { ctx: Ctx; onDone: () => void }) {
 
 // ------------------------------------------------------------------------------------------------------ teams
 
+/** A team among those of its project: its name and how it works. */
+const teamOption = (t: Team) => [t.name, t.rehearsal ? "Rehearsal (simulated)" : t.provider].filter(Boolean).join(" · ");
+
+/** A Studio workspace among the others: whether it is the configured one, and whether it can be used now. */
+function workspaceOption(name: string, state: State) {
+  const status = state.stores.find((s) => s.name === name);
+  return workspaceLabel(name) + (name === state.default_store && name !== "default" ? " (default)" : "")
+    + (state.stores.length && !status?.ready ? " (unavailable)" : "");
+}
+
 function Teams({ ctx }: { ctx: Ctx }) {
-  const { teams } = ctx.state;
+  const order = workspacesOf(ctx.state);
+  const teams = [...ctx.state.teams].sort((a, b) => order.indexOf(a.store) - order.indexOf(b.store));
   return (
     <>
       <Part title="Team of each repository" test="eng-teams">
-        <p className="muted small">A team is a saved Task Force of an Agent Studio project. Open Studio to change its roles, models or workflow.</p>
+        <p className="muted small">A team is a saved Task Force of an Agent Studio project. Each repository can use a team from any Studio workspace. Open Studio to change its roles, models or workflow.</p>
         {!ctx.repos.length ? <Empty title="No repository connected" /> : (
           <div className="eng-stack">{ctx.repos.map((r) => <TeamPicker key={r.id} ctx={ctx} repo={r} />)}</div>
         )}
       </Part>
-      <Part title="Available teams">
+      <Part title="Available teams" test="eng-team-list">
         {teams.length ? (
           <ul className="eng-list">
             {teams.map((t) => {
-              const users = ctx.state.repos.filter((r) => r.project_id === t.project_id && r.team_id === t.team_id);
+              const users = ctx.state.repos.filter((r) => storeOf(r, ctx.state) === t.store && r.project_id === t.project_id && r.team_id === t.team_id);
               return (
-                <li key={teamKey(t.project_id, t.team_id)} className="eng-row">
+                <li key={teamKey(t.store, t.project_id, t.team_id)} className="eng-row">
                   <div className="eng-grow">
-                    <strong>{teamLabel(t)}</strong>
+                    <strong>{teamLabel(t, ctx.state)}</strong>
                     {t.description && <div className="small muted">{t.description}</div>}
                     {users.length > 0 && <div className="small">Works on {users.map((u) => u.slug).join(", ")}</div>}
                   </div>
-                  <button className="btn small" onClick={() => ctx.onOpenStudio(t.project_id, t.team_id)}>Open in Studio</button>
+                  <button className="btn small" onClick={() => ctx.onOpenStudio(t.project_id, t.team_id, t.store)}>Open in Studio</button>
                 </li>
               );
             })}
@@ -1136,42 +1154,79 @@ function Teams({ ctx }: { ctx: Ctx }) {
   );
 }
 
+/** A repository's team being chosen: a Studio workspace, one of its projects with a team, then a team of that
+    project ("": no team). `null`: the first one there. */
+type TeamChoice = { store: string; project: string | null; team: string | null };
+
 function TeamPicker({ ctx, repo }: { ctx: Ctx; repo: Repo }) {
+  const { state } = ctx;
   const [creating, setCreating] = useState(false);
-  const current = teamKey(repo.project_id, repo.team_id);
-  const [choice, setChoice] = useState(current);
-  useEffect(() => setChoice(current), [current]);
-  const team = teamOf(repo, ctx.state.teams);
-  const selectId = useId();
+  const store = storeOf(repo, state);
+  const team = teamOf(repo, state);
+  const [pick, setPick] = useState<TeamChoice>({ store, project: repo.project_id || null, team: repo.team_id });
+  useEffect(() => setPick({ store, project: repo.project_id || null, team: repo.team_id }), [store, repo.project_id, repo.team_id]);
+  const id = useId();
+  const workspaces = workspacesOf(state);
+  const here = state.teams.filter((t) => t.store === pick.store);
+  const own = pick.store === store;
+  const projectList = [...new Map(here.map((t) => [t.project_id, t.project_name || t.project_id])).entries()];
+  // The saved team, gone from Studio, stays in its workspace and project until another is chosen.
+  const missing = own && repo.project_id && repo.team_id && !team ? repo.project_id : null;
+  if (missing && !projectList.some(([p]) => p === missing)) projectList.push([missing, `${missing} (no team available)`]);
+  const project = projectList.find(([p]) => p === pick.project)?.[0] ?? projectList[0]?.[0] ?? "";
+  const options = here.filter((t) => t.project_id === project);
+  const values = [...(missing === project ? [repo.team_id] : []), ...options.map((t) => t.team_id)];
+  // "No team" ("") is chosen in the saved workspace; elsewhere it only says there is no team to choose.
+  const first = options[0]?.team_id ?? "";
+  const choice = pick.team === null ? first : values.includes(pick.team) ? pick.team : own ? "" : first;
+  const chosen = options.find((t) => t.team_id === choice) ?? null;
+  const changed = choice ? !own || project !== repo.project_id || choice !== repo.team_id : own && !!repo.team_id;
+  // Back in the saved workspace or project, the saved team is chosen again; elsewhere the first team there.
+  const pickStore = (s: string) => setPick(s === store ? { store, project: repo.project_id || null, team: repo.team_id } : { store: s, project: null, team: null });
+  const pickProject = (p: string) => setPick({ store: pick.store, project: p, team: own && p === repo.project_id ? repo.team_id : null });
   const save = async () => {
-    const t = ctx.state.teams.find((x) => teamKey(x.project_id, x.team_id) === choice);
-    const running = ctx.state.items.filter((i) => i.repo_id === repo.id && active(i.status)).length;
+    const label = chosen ? teamLabel(chosen, state) : "no team";
+    const running = state.items.filter((i) => i.repo_id === repo.id && active(i.status)).length;
     if (running && !(await confirmAction({
       title: `Change the team of ${repo.slug}?`, confirmLabel: "Change team", danger: false,
-      message: `Running missions keep their team. Queued and future missions use ${t ? teamLabel(t) : "no team"}.`,
+      message: `Running missions keep their team and workspace. Queued and future missions use ${label}.`,
     }))) return;
-    await ctx.run(`repo:${repo.id}`, () => saveRepo(repo.id, { project_id: t?.project_id ?? "", team_id: t?.team_id ?? "" }),
-      t ? `${repo.slug} now works with ${teamLabel(t)}.` : `${repo.slug} has no team now.`);
+    await ctx.run(`repo:${repo.id}`, () => saveRepo(repo.id, chosen
+      ? { studio_store: chosen.store, project_id: chosen.project_id, team_id: chosen.team_id } : { project_id: "", team_id: "" }),
+    chosen ? `${repo.slug} now works with ${label}.` : `${repo.slug} has no team now.`);
   };
   return (
-    <div className="eng-panel" data-testid={`eng-team-${repo.id}`}>
-      <div className="eng-row">
-        <label className="eng-field eng-grow" htmlFor={selectId}>
-          <span>{repo.slug}</span>
-          <select id={selectId} value={choice} onChange={(e) => setChoice(e.target.value)} data-testid={`eng-team-select-${repo.id}`}>
-            <option value="">No team</option>
-            {current && !team && <option value={current}>{repo.team_id} (no longer in Studio)</option>}
-            {ctx.state.teams.map((t) => <option key={teamKey(t.project_id, t.team_id)} value={teamKey(t.project_id, t.team_id)}>{teamLabel(t)}</option>)}
+    <div className="eng-panel" role="group" aria-labelledby={`${id}-repo`} data-testid={`eng-team-${repo.id}`}>
+      <strong id={`${id}-repo`}>{repo.slug}</strong>
+      <div className="eng-grid3">
+        {workspaces.length > 1 && <label className="eng-field"><span>Studio workspace</span>
+          <select value={pick.store} onChange={(e) => pickStore(e.target.value)} data-testid={`eng-team-store-${repo.id}`}>
+            {workspaces.map((s) => <option key={s} value={s}>{workspaceOption(s, state)}</option>)}
           </select>
-          {current && !team && <span className="eng-error">This team is no longer in Agent Studio: choose another before queueing.</span>}
+        </label>}
+        <label className="eng-field"><span>Project</span>
+          <select value={project} disabled={!projectList.length} onChange={(e) => pickProject(e.target.value)} data-testid={`eng-team-project-${repo.id}`}>
+            {projectList.length ? projectList.map(([p, name]) => <option key={p} value={p}>{name}</option>) : <option value="">No project with a team</option>}
+          </select>
         </label>
-        <div className="eng-actions">
-          <button className="btn small primary" disabled={choice === current || ctx.busy(`repo:${repo.id}`)} onClick={() => void save()} data-testid={`eng-team-save-${repo.id}`}>Use this team</button>
-          <button className="btn small" aria-expanded={creating} disabled={ctx.state.recovery_failed} onClick={() => setCreating(!creating)}>Create a ready-made team</button>
-          {repo.project_id && <button className="btn small" onClick={() => ctx.onOpenStudio(repo.project_id, repo.team_id)} data-testid={`eng-team-design-${repo.id}`}>Open in designer</button>}
-        </div>
+        <label className="eng-field"><span>Team</span>
+          <select value={choice} disabled={!own && !options.length} onChange={(e) => setPick({ ...pick, project, team: e.target.value })} data-testid={`eng-team-select-${repo.id}`}>
+            {(own || !options.length) && <option value="">{own ? "No team" : "No team yet"}</option>}
+            {missing === project && <option value={repo.team_id}>{repo.team_id} (no longer in Studio)</option>}
+            {options.map((t) => <option key={t.team_id} value={t.team_id}>{teamOption(t)}</option>)}
+          </select>
+        </label>
       </div>
-      {creating && <CreateTeam ctx={ctx} repo={repo} close={() => setCreating(false)} />}
+      {repo.project_id && repo.team_id && !team && <span className="eng-error">This team is no longer in Agent Studio: choose another before queueing.</span>}
+      {workspaces.length > 1 && !here.length && <p className="small muted" data-testid={`eng-team-empty-${repo.id}`}>
+        The {workspaceLabel(pick.store)} workspace has no team yet: create a ready-made team, or design one
+        in <button className="link-btn" onClick={() => ctx.onOpenStudio("", undefined, pick.store)}>Agent Studio</button>.</p>}
+      <div className="eng-actions">
+        <button className="btn small primary" disabled={!changed || ctx.busy(`repo:${repo.id}`)} onClick={() => void save()} data-testid={`eng-team-save-${repo.id}`}>Use this team</button>
+        <button className="btn small" aria-expanded={creating} disabled={state.recovery_failed} onClick={() => setCreating(!creating)}>Create a ready-made team</button>
+        {repo.project_id && <button className="btn small" onClick={() => ctx.onOpenStudio(repo.project_id, repo.team_id, store)} data-testid={`eng-team-design-${repo.id}`}>Open in designer</button>}
+      </div>
+      {creating && <CreateTeam key={pick.store} ctx={ctx} repo={repo} store={pick.store} project={project} close={() => setCreating(false)} />}
     </div>
   );
 }
@@ -1179,9 +1234,12 @@ function TeamPicker({ ctx, repo }: { ctx: Ctx; repo: Repo }) {
 // The Model menu's entry for an ID the provider's list lacks ("" is the provider's default).
 const OTHER_MODEL = "__custom__";
 
-function CreateTeam({ ctx, repo, close }: { ctx: Ctx; repo: Repo; close: () => void }) {
+/** A ready-made team for `repo` in a project of the Studio workspace `store`, by default `project` as it was when
+    the form opened (the picker opens the form again for another workspace). */
+function CreateTeam({ ctx, repo, store, project: preferred, close }: { ctx: Ctx; repo: Repo; store: string; project: string; close: () => void }) {
   const [options, setOptions] = useState<Projects>();
   const [error, setError] = useState("");
+  const [wanted] = useState(preferred);
   const [project, setProject] = useState("");
   const [name, setName] = useState("");
   const [live, setLive] = useState(false);
@@ -1193,10 +1251,10 @@ function CreateTeam({ ctx, repo, close }: { ctx: Ctx; repo: Repo; close: () => v
   const [listError, setListError] = useState("");
   useEffect(() => {
     let current = true;
-    projects().then((result) => {
+    projects(store).then((result) => {
       if (!current) return;
       setOptions(result);
-      setProject(result.projects.find((p) => p.project_id === repo.project_id)?.project_id ?? result.projects[0]?.project_id ?? "");
+      setProject(result.projects.find((p) => p.project_id === wanted)?.project_id ?? result.projects[0]?.project_id ?? "");
       setProvider(result.providers[0] ?? "");
     }).catch((e) => {
       if (!current) return;
@@ -1204,7 +1262,7 @@ function CreateTeam({ ctx, repo, close }: { ctx: Ctx; repo: Repo; close: () => v
       else setError(errText(e));
     });
     return () => { current = false; };
-  }, [repo.project_id]);
+  }, [store, wanted]);
   useEffect(() => {
     if (!live || !provider) return;
     let current = true;
@@ -1217,7 +1275,9 @@ function CreateTeam({ ctx, repo, close }: { ctx: Ctx; repo: Repo; close: () => v
   }, [live, provider]);
   if (error) return <div role="alert" className="eng-error">{error}</div>;
   if (!options) return <p>Loading projects…</p>;
-  if (!options.projects.length) return <p>No project yet. Open Agent Studio to set up the default workspace and create a project first. <button className="btn" onClick={() => ctx.onOpenStudio("")}>Open Agent Studio</button></p>;
+  const where = workspacesOf(ctx.state).length > 1 ? ` in the ${workspaceLabel(store)} workspace` : "";
+  if (!options.projects.length) return <p>No project yet{where}. Open Agent Studio to {store === ctx.state.default_store ? "set up the default workspace and " : ""}create
+    a project first. <button className="btn" onClick={() => ctx.onOpenStudio("", undefined, store)}>Open Agent Studio</button></p>;
   const canLive = options.live_enabled && !!options.providers.length;
   const busy = ctx.busy(`repo:${repo.id}`);
   const loadingModels = !list && !listError;
@@ -1235,14 +1295,14 @@ function CreateTeam({ ctx, repo, close }: { ctx: Ctx; repo: Repo; close: () => v
     if (live && !(await confirmAction({ title: `Use a live team on ${repo.slug}?`, confirmLabel: "Create and use team", danger: false,
       message: `Queued and future assignments may send issue text and code to ${provider}. Agents can change code with your account's permissions.` }))) return;
     await ctx.run(`repo:${repo.id}`, async () => {
-      const team = await createTeam({ project_id: project, name: name.trim() || undefined, ...(live ? { provider, model: model.trim() || undefined, variant: variant || undefined } : {}) });
+      const team = await createTeam({ store, project_id: project, name: name.trim() || undefined, ...(live ? { provider, model: model.trim() || undefined, variant: variant || undefined } : {}) });
       close();
-      try { await saveRepo(repo.id, { project_id: team.project_id, team_id: team.team_id }); }
-      catch (e) { throw new Error(`Created ${teamLabel(team)} in Studio. Select it with Use this team. ${errText(e)}`); }
+      try { await saveRepo(repo.id, { studio_store: team.store, project_id: team.project_id, team_id: team.team_id }); }
+      catch (e) { throw new Error(`Created ${teamLabel(team, ctx.state)} in Studio. Select it with Use this team. ${errText(e)}`); }
     }, `${repo.slug} now uses a ${live ? "live" : "simulated rehearsal"} team.`);
   };
   return <form className="eng-form" onSubmit={submit}>
-    <p className="small">Create an engineer and independent QA for queued and future assignments. Running missions keep their team.</p>
+    <p className="small">Create an engineer and independent QA{where} for queued and future assignments. Running missions keep their team.</p>
     <div className="eng-grid3">
       <label className="eng-field">Studio project<select value={project} onChange={(e) => setProject(e.target.value)}>
         {options.projects.map((p) => <option key={p.project_id} value={p.project_id}>{p.name}</option>)}
@@ -1348,7 +1408,11 @@ function Missions({ ctx }: { ctx: Ctx }) {
 function MissionCard({ ctx, item, meter }: { ctx: Ctx; item: Item; meter?: Usage }) {
   const repo = ctx.repoOf(item.repo_id);
   const detail = diagnostic(item);
-  const project = item.missions.find((m) => m.run_key === item.run_key)?.project_id || repo?.project_id;
+  // The current attempt's mission stays in its workspace (before one was recorded: the configured one), whatever the
+  // repository uses now.
+  const entry = item.missions.find((m) => m.run_key === item.run_key);
+  const [store, project] = entry?.project_id ? [entry.store || ctx.state.default_store, entry.project_id]
+    : [repo ? storeOf(repo, ctx.state) : ctx.state.default_store, repo?.project_id];
   const why = blockers(item, ctx.state.items);
   return (
     <article className={`eng-panel mission status-${item.status}`} data-testid={`eng-mission-${item.id}`} aria-label={`${itemRef(item)} ${item.title}`}>
@@ -1359,7 +1423,7 @@ function MissionCard({ ctx, item, meter }: { ctx: Ctx; item: Item; meter?: Usage
             {item.mission_id && <> · mission <span className="mono">{item.mission_id}</span></>}</div>
         </div>
         <ItemActions ctx={ctx} item={item} actions={["queue", "retry", "hold", "publish", "refresh", "release-launch", "abandon"]} />
-        {project && <button className="btn small" onClick={() => ctx.onOpenStudio(project)}>Open in Studio</button>}
+        {project && <button className="btn small" onClick={() => ctx.onOpenStudio(project, undefined, store)}>Open in Studio</button>}
       </div>
       {!ctx.state.recovery_failed && <ItemNotice item={item} repo={repo} />}
       {detail && <p className={item.status === "failed" ? "eng-error" : "small"}>{detail}</p>}
