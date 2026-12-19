@@ -154,6 +154,27 @@ def test_apply_with_a_project_skill_keeps_that_skill(st):
     assert d["generatedSkill"] is True
 
 
+def test_apply_to_content_a_revision_has_returns_that_revision_and_the_latest_stays(st):
+    a = new(st)
+    b = apply(st, a, instructions="Answer in one line.")
+    assert (b["number"], b["created"]) == (2, True)
+    # the instructions put back: r1 has that content (and its generated Skill that text), so Apply freezes nothing
+    back = apply(st, b, instructions=a["body"]["instructions"])
+    assert (back["revision"], back["number"], back["created"], back["handler"]) == (a["revision"], 1, False, a["handler"])
+    assert len(items(st, "agent")[0]["revisions"]) == 2 and len(items(st, "skill")[0]["revisions"]) == 2
+    # the Agent stays at r2: an Apply over r1 is stale
+    with pytest.raises(ApiError) as e:
+        apply(st, back, instructions="from r1")
+    assert e.value.code == "stale_revision" and e.value.details["number"] == 2
+    view = st.r(qa.agent_view, st.actor, a["definition"], back["revision"])
+    assert view["number"] == 1 and view["latest"]["number"] == 2
+    # a rename over a project Skill changes no content: the revision applied over, under the new name
+    own = st.skill("Own skill", "---\nname: own-skill\ndescription: Own.\nparameters: []\noutputs:\n  result: '\"fixed\"'\n---\n# Own\n")
+    c = apply(st, b, skill=own["revision"])
+    same = apply(st, c, name="Renamed")
+    assert (same["revision"], same["number"], same["created"], same["name"]) == (c["revision"], 3, False, "Renamed")
+
+
 def test_a_failure_leaves_nothing_behind(st):
     a = new(st)
     before = (len(items(st, "skill")[0]["revisions"]), len(items(st, "agent")[0]["revisions"]))

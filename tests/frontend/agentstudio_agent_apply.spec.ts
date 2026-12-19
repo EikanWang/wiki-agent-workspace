@@ -1,8 +1,9 @@
 /** Agent Studio Designer: Apply in a project Agent's inspector, past the happy path. Changed output ports are
  * reconciled on the node (a new typed record, a read one kept with a note naming its reader) in one undoable step;
  * unapplied edits survive selecting another node; a palette refresh that fails after the freeze says so and Retry
- * finishes the re-pin; a live Model is picked from this host's agent CLIs (provider, then model). Each test adds its
- * own store; no live call is made (the e2e server's agent CLIs are fakes, and nothing here runs). */
+ * finishes the re-pin; a live Model is picked from this host's agent CLIs (provider, then model); content an existing
+ * revision has is that revision (an earlier one is pinned, the edited one changes nothing). Each test adds its own
+ * store; no live call is made (the e2e server's agent CLIs are fakes, and nothing here runs). */
 import { expect, test, type Locator } from "@playwright/test";
 import { blankProject, catalog, components, create, dat, latest, login, op, place, port, selectNode } from "./agentstudio_helpers";
 
@@ -81,7 +82,7 @@ test("Agent Studio Designer: unapplied Agent edits survive selecting another nod
   expect(errs).toEqual([]);
 });
 
-test("Agent Studio Designer: a live Model is chosen from this host's agent CLIs, then a model, and Apply binds it", async ({ page }) => {
+test("Agent Studio Designer: a live Model is chosen from this host's agent CLIs, then a model, and Apply binds it (the same one again freezes nothing)", async ({ page }) => {
   const { call, errs } = await login(page);
   const store = `al-${Date.now().toString(36)}`;
   const { view, project } = await blankProject(page, store);
@@ -89,6 +90,7 @@ test("Agent Studio Designer: a live Model is chosen from this host's agent CLIs,
   await wf.getByTestId("ncv-agents").getByTestId("ncv-new-agent").click();
   const edit = wf.getByTestId("as-d-agent-edit");
   await expect(edit).toBeVisible();
+  const r1 = latest(await catalog(call, store, project), "Agent");
   await edit.getByTestId("as-d-agent-model").selectOption("__live");
   const live = edit.getByTestId("as-d-agent-live");
   await expect(live).toBeVisible();
@@ -100,6 +102,26 @@ test("Agent Studio Designer: a live Model is chosen from this host's agent CLIs,
   await expect(wf.getByTestId("as-d-agent-live-now")).toContainText("Live: opencode · fake/alpha");
   const items = await catalog(call, store, project);
   expect(items.filter((i) => i.kind === "model").map((i) => i.name).sort()).toEqual(["Live opencode fake-alpha", "Local test model"]);
+  const r2 = latest(items, "Agent");
+  await expect(edit).toHaveAttribute("data-revision", r2);
+  await expect(edit).toHaveAttribute("data-dirty", "false");
+
+  // the same live Model again: r2 has that content already, so the inspector shows r2 as it is and the draft gains no
+  // undo step (one Undo still restores r1)
+  await edit.getByTestId("as-d-agent-model").selectOption("__live");
+  await live.getByTestId("as-d-agent-live-model").fill("fake/alpha");
+  await edit.getByTestId("as-d-agent-apply").click();
+  await expect(shell(wf)).toContainText("Agent r2 already has this content");
+  await expect(shell(wf)).not.toContainText("pins it now");
+  await expect(edit).toHaveAttribute("data-dirty", "false");
+  await expect(live).toHaveCount(0);
+  await expect(wf.getByTestId("as-d-agent-live-now")).toContainText("Live: opencode · fake/alpha");
+  await expect(edit).toHaveAttribute("data-revision", r2);
+  const again = await catalog(call, store, project);
+  expect(latest(again, "Agent")).toBe(r2);
+  expect(again.filter((i) => i.kind === "model").map((i) => i.name).sort()).toEqual(["Live opencode fake-alpha", "Local test model"]);
+  await wf.getByTestId("as-d-undo").click();
+  await expect(edit).toHaveAttribute("data-revision", r1);
   expect(errs).toEqual([]);
 });
 
@@ -204,5 +226,48 @@ test("Agent Studio Designer: an Agent edits files of its Task Force workspace on
   await edit.getByTestId("as-d-agent-reset").click();
   await expect(box).toBeChecked();
   await expect(edit).toHaveAttribute("data-dirty", "false");
+  // unticked and applied, the content is r1's (one revision per content): the node pins r1, the Agent stays at r2
+  await box.uncheck();
+  await edit.getByTestId("as-d-agent-apply").click();
+  await expect(shell(wf)).toContainText("Agent r1 already has this content: this node pins it now");
+  await expect(edit).toHaveAttribute("data-revision", r1);
+  await expect(box).not.toBeChecked();
+  await expect(box).toBeDisabled();
+  await expect(wf.getByTestId("as-d-bound")).toHaveAttribute("data-revision", r1);
+  expect(latest(await catalog(call, store, project), "Agent")).toBe(r2);
+  expect(errs).toEqual([]);
+});
+
+test("Agent Studio Designer: an Apply back to an earlier revision's content pins that revision, and one Undo restores the newer one", async ({ page }) => {
+  const { call, errs } = await login(page);
+  const store = `back-${Date.now().toString(36)}`;
+  const { view, project } = await blankProject(page, store);
+  const wf = await create(view, "workflow", "Back");
+  await wf.getByTestId("ncv-agents").getByTestId("ncv-new-agent").click();
+  await expect(op(wf, "Agent")).toBeVisible();
+  const r1 = latest(await catalog(call, store, project), "Agent");
+  await selectNode(wf, "Agent");
+  const edit = wf.getByTestId("as-d-agent-edit"), text = edit.getByTestId("as-d-agent-instructions");
+  const first = await text.inputValue();
+  await text.fill("Answer in one line.");
+  await edit.getByTestId("as-d-agent-apply").click();
+  await expect(shell(wf)).toContainText("Agent r2 frozen");
+  const r2 = latest(await catalog(call, store, project), "Agent");
+  await expect(edit).toHaveAttribute("data-revision", r2);
+  await expect(edit).toHaveAttribute("data-dirty", "false");
+  // the instructions put back: that content is r1 (one revision per content), so the node pins r1 and the Agent stays at r2
+  await text.fill(first);
+  await edit.getByTestId("as-d-agent-apply").click();
+  await expect(shell(wf)).toContainText("Agent r1 already has this content: this node pins it now (Undo restores the old pin)");
+  await expect(edit).toHaveAttribute("data-revision", r1);
+  await expect(edit.getByTestId("as-d-agent-edit-old")).toContainText("This node pins r1; the Agent is at r2");
+  await expect(edit.getByTestId("as-d-agent-retry")).toHaveCount(0);
+  await expect(edit.getByTestId("as-d-agent-msg")).not.toHaveAttribute("data-error", "true");
+  expect(latest(await catalog(call, store, project), "Agent")).toBe(r2);
+  // one Undo: the newer pin, editable again
+  await wf.getByTestId("as-d-undo").click();
+  await expect(edit).toHaveAttribute("data-revision", r2);
+  await expect(edit.getByTestId("as-d-agent-edit-old")).toHaveCount(0);
+  await expect(text).toHaveValue("Answer in one line.");
   expect(errs).toEqual([]);
 });

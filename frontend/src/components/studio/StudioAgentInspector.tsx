@@ -1,7 +1,8 @@
 /* The editable inspector of a placed project Agent (the Designer's Agent node): its name, instructions, typed ports,
    outcomes, Model and Skill. Apply freezes the next revision of the Agent definition (backend/app/studio/quickagent.py;
-   an Agent that binds its generated Skill gets that Skill regenerated from its ports) and the Designer re-pins this
-   workflow's nodes of the edited revision to the new one: one undoable change of the draft. */
+   an Agent that binds its generated Skill gets that Skill regenerated from its ports; content an existing revision has
+   is that revision) and the Designer re-pins this workflow's nodes of the edited revision to it: one undoable change of
+   the draft. */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError } from "../../api";
 import { type Item, requestId, sget, spost, storePath } from "../agentStudioApi";
@@ -18,7 +19,7 @@ interface AgentView {
   liveModel: LiveChoice | null; draft: string | null;
 }
 const LIVE = "__live";
-export interface Applied { definition: string; name: string; revision: string; number: number; handler: string }
+export interface Applied { definition: string; name: string; revision: string; number: number; handler: string; created?: boolean }
 const GENERATED = "generated";
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 // edits not applied yet, per store and Agent revision: selecting another node (or another tab) keeps them for the return
@@ -96,9 +97,16 @@ export default function AgentInspector({ store, items, rev, ro, onApplied, onLea
       pending.delete(key);
       setUnpinned(null);
       setMsg(notes.length ? { text: `To check: ${notes.join("; ")}` } : null);
+      // the revision shown had this content already (a rename over a project Skill, the same live Model): the node keeps
+      // its pin, so no other inspector replaces this one, and it reads the Agent as it is now
+      if (u.a.revision === u.from) await sget<AgentView>(`${base}/agents/${cap(u.a.definition)}?revision=${cap(u.from)}`)
+        .then((v) => { frozen.current = false; setView(v); reset(v); },
+          (e) => setMsg({ text: `${u.a.name} could not be read again — ${errText(e)}: select its node again`, error: true }));
     } catch (e) {
       setUnpinned(u);
-      setMsg({ text: `${u.a.name} r${u.a.number} is frozen, but this workflow was not re-pinned — ${errText(e)}. Retry, or pin r${u.a.number} from the binding below.`, error: true });
+      // (an earlier revision is no newest one: the binding below offers only the newest)
+      const earlier = u.a.created === false;
+      setMsg({ text: `${u.a.name} r${u.a.number} ${earlier ? "already has this content" : "is frozen"}, but this workflow was not re-pinned — ${errText(e)}. Retry${earlier ? "" : `, or pin r${u.a.number} from the binding below`}.`, error: true });
     } finally { setBusy(false); }
   };
   const apply = async () => {

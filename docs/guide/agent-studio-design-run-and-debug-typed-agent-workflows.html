@@ -518,6 +518,14 @@ If someone froze the Agent since you opened it, Apply is refused: select the nod
 still shows, checks and runs its own (older) ports until you re-pin it. The palette offers only the newest.</p>
 </li>
 <li>
+<p>Edits that give the Agent the content of an earlier revision freeze nothing new. For example, you change the
+instructions, Apply, then put them back and Apply again. The message says <strong>Agent r1 already has this
+content</strong>, and this workflow's nodes pin r1 (<strong>Undo</strong> restores the old pin). The Agent itself stays at its
+newest revision, so the inspector shows r1 read-only. <strong>Pin r2 here</strong> below it lets you edit the newest again.
+When nothing frozen changes at all (you rename an Agent that binds your own Skill, or choose the same live
+Model again), the pin stays and the inspector shows the Agent as it is now.</p>
+</li>
+<li>
 <p>A field Apply can't use (an outcome without a list of outputs, a port without a known type, …) is refused at
 that field, and nothing is frozen.</p>
 </li>

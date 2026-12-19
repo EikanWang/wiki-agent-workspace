@@ -427,9 +427,9 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
   const selNow = useRef(sel);
   selNow.current = sel;
   // (with the Agent revisions the graph pins now: after Apply the old pin stays resolvable, so Undo restores a
-  // node that still shows its ports, validates and runs)
-  const palette = async () => {
-    const reg = { ...(await capi.registry("studio@1", edNow.current ? agentPins(edNow.current.def) : [])), source: capi.key };
+  // node that still shows its ports, validates and runs; `also`: revisions about to be pinned, e.g. an earlier one)
+  const palette = async (also: string[] = []) => {
+    const reg = { ...(await capi.registry("studio@1", [...(edNow.current ? agentPins(edNow.current.def) : []), ...also])), source: capi.key };
     setSt((current) => current && { ...current, reg });
     return reg;
   };
@@ -459,19 +459,22 @@ function Designer({ store, project, projectName, item, items, onChanged, onOpen,
     if (!e || e.readOnly) return null;
     const r = repinAgent(e.def, e.layout, reg, `agent.${from}`, to, { ...o, sel: selNow.current });
     if ("error" in r) throw new Error(r.error);
-    if (!r.nodes.length) return r;
+    // (nothing moved, e.g. an Apply that returned the revision pinned already: no undo step)
+    if (!r.nodes.length || (r.layout === e.layout && JSON.stringify(r.def) === JSON.stringify(e.def))) return r;
     e.commit(r.def, r.layout);
     if (r.sel && r.sel !== selNow.current) setSel(r.sel);
     return r;
   };
-  // Apply in the Agent inspector: every node of this workflow that pins the edited revision pins the new one
+  // Apply in the Agent inspector: every node of this workflow that pins the edited revision pins the one Apply returns.
+  // Content identical to an existing revision is that revision (`created: false`): an earlier one is pinned and the
+  // Agent's latest stays; the edited one itself keeps its pin (a rename still renames the nodes named after the Agent).
   const applied = async (a: Applied, from: string, names?: { from: string; to: string }) => {
-    const reg = await palette();
+    const reg = await palette([a.handler]);
     onChanged();
     const r = repin(reg, from, a.handler, { names });
-    const n = r?.nodes.length ?? 0;
-    const ren = Object.entries(r?.renamed ?? {}).map(([x, y]) => `${x} → ${y}`);
-    setMsg({ text: `${a.name} r${a.number} frozen${n ? `: ${n === 1 ? "this node pins" : `${n} nodes pin`} it now${ren.length ? ` (renamed ${ren.join(", ")})` : ""} (Undo restores the old pin)` : ""}${r?.notes.length ? ` — to check: ${r.notes.join("; ")}` : ""}`, error: false });
+    const n = a.handler === `agent.${from}` ? 0 : r?.nodes.length ?? 0;
+    const ren = Object.entries(r?.renamed ?? {}).map(([x, y]) => `${x} → ${y}`), renamed = ren.length ? ` (renamed ${ren.join(", ")})` : "";
+    setMsg({ text: `${a.name} r${a.number} ${a.created === false ? "already has this content" : "frozen"}${n ? `: ${n === 1 ? "this node pins" : `${n} nodes pin`} it now${renamed} (Undo restores the old pin)` : renamed}${r?.notes.length ? ` — to check: ${r.notes.join("; ")}` : ""}`, error: false });
     return r?.notes ?? [];
   };
   // what the author looks at is kept for the return (the viewport is the layout's own)

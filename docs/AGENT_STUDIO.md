@@ -44,10 +44,14 @@ value of the wrong shape.
 
 **Older pins.** The palette (`GET /stores/{store}/projects/{project}/palette`) offers each Agent's latest revision
 (`latest`). With `?agents=<rev>,<rev>` it also realises those exact older revisions of the project's visible Agents,
-at most 200. The Designer asks for every `agent.<rev>` its graph pins (`agentPins`) when it loads, after Apply, and
-whenever the graph gains a pin the palette lacks (an Undo). So a workflow that still pins r1 after another
-workflow's Apply froze r2 shows r1's own ports, validates without `unknown_handler` / `bad_binding`, freezes and
-runs. An Undo after Apply restores a pin that works. The Agents category lists only the `latest` ones.
+at most 200. The Designer asks for every `agent.<rev>` its graph pins (`agentPins`) when it loads, after Apply (with
+the one Apply returned), and whenever the graph gains a pin the palette lacks (an Undo). So a workflow that still
+pins r1 after another workflow's Apply froze r2 shows r1's own ports, validates without `unknown_handler` /
+`bad_binding`, freezes and runs. An Undo after Apply restores a pin that works. The Agents category lists only the
+`latest` ones. Content identical to an existing revision is that revision, so Apply may return one (with
+`created: false`). An earlier one is pinned like a new one while the Agent's latest stays: its inspector shows an
+older pin. The revision applied over keeps its pin, the draft gains no undo step, and the inspector reads it again
+(a rename).
 
 **Live Models.** Apply with `liveModel: {provider, model}` binds a Model of `provider.host-cli@1` (core pack,
 `impls/hostcli.py`; settings `provider`, `model`, `timeoutSeconds`, `maxOutputChars`, validated against the
