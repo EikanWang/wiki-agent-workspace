@@ -1158,6 +1158,10 @@ class ThreadService:
         if (pr_review or is_dev_path(doc.path) or is_pr_path(doc.path) or is_radar_path(doc.path)
                 or self._trend(doc) or self._radar(doc)):
             raise bad_request("an agent system can answer wiki discussions, folder chats and Local / machine chats only", "AGENT_SYSTEM_NOT_HERE")
+        if is_chat_path(doc.path) and self._private(doc):  # (a team's runs are kept apart from the chat: not private)
+            from .radar.people import SINGLE_AGENT
+
+            raise bad_request(SINGLE_AGENT, "AGENT_SYSTEM_NOT_HERE")
         about = self._local(doc)
         if not about or tree is None:
             return
@@ -1300,6 +1304,12 @@ class ThreadService:
         from .radar.chat import radar_of
 
         return radar_of(self.ctx, self.docs.workspace_id, doc.path)
+
+    def _private(self, doc: Document) -> bool:
+        """Whether it is a private chat: an AI Radar discussion of a person's post (radar.people.mark_private_chat)."""
+        from .radar.people import private_chat_owner
+
+        return private_chat_owner(self.ctx, self.docs.workspace_id, doc.path) is not None
 
     def _radar_ctx(self) -> dict[str, Any]:
         from .radar import settings as radar_settings

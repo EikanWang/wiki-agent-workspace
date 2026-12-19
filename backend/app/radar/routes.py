@@ -383,6 +383,8 @@ async def discuss(body: DiscussIn, request: Request, ctx: AppContext = Depends(r
     message_inputs.parse(body.items)  # (checked before a chat is made for it; ThreadCreateIn keeps them)
     key = body.discussion.strip()
     private = _private_key(ctx, request, key)
+    if private and config_dict(body.agent_config).get("system_id"):  # (refused before its chat is made)
+        raise ApiError(400, "AGENT_SYSTEM_NOT_HERE", pp.SINGLE_AGENT)
     title, brief, q = _material(ctx, key, body.days)
     if ctx.workspaces is None:
         raise ApiError(409, "NO_WIKI", "no wiki folder is open")

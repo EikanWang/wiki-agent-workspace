@@ -199,9 +199,10 @@ Your wiki folders are only read, except for edits you ask the agent to make, pre
 Everything the app itself stores is in one self-contained, relocatable folder — the state directory
 (`server.state_dir`, default `~/.local/share/wiki-agent-workspace`): `workspace.sqlite3` (see
 [docs/SCHEMA.md](docs/SCHEMA.md)), `snapshots/`, `tmux-socket`, `tmux.conf`. The config file with the token lives
-separately (`~/.config/wiki-agent-workspace/config.toml`). Backup, restore and moving are described in
-[docs/OPERATIONS.md](docs/OPERATIONS.md); in short: stop, copy the folder, point `server.state_dir` (and
-`workspace.root` if the wiki moved) at the new place, start.
+separately (`~/.config/wiki-agent-workspace/config.toml`). Account menu → **Download backup** saves the app's own
+data while it runs, and `scripts/restore.sh` puts such a backup back ([what it holds](docs/OPERATIONS.md#what-the-backup-holds)).
+Backup, restore and moving are described in [docs/OPERATIONS.md](docs/OPERATIONS.md); moving in short: stop, copy the
+folder, point `server.state_dir` (and `workspace.root` if the wiki moved) at the new place, start.
 
 ## Security model (summary)
 
@@ -216,7 +217,8 @@ separately (`~/.config/wiki-agent-workspace/config.toml`). Backup, restore and m
   through such symlinks is allowed (wikis commonly link to source corpora) and the tree marks those entries;
   `Idempotency-Key` prevents duplicate threads/jobs.
 - Tokens are never logged or placed in URLs; `/api/v1/health` exposes process health only; `/api/v1/export` downloads
-  a backup (SQLite + snapshots, Agent Studio stores and skills; no secrets) for the authenticated user.
+  a backup of the app's own data (its databases, snapshots, Agent Studio stores, skills and trusted host keys; no
+  secrets, and not AI Radar's People) for the authenticated user.
 - The terminal is the user's own shell with the user's own rights — no artificial sandbox, no per-command prompts.
   **Close terminal** (after an ordinary confirmation) is the only action that kills processes.
 - PR Development's editor (code-server) has the same rights as the terminal. It listens only on a 0600 Unix socket

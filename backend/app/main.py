@@ -143,14 +143,19 @@ async def global_events(request: Request, ctx: AppContext = Depends(require_auth
 
 @core.get("/export")
 def export_state(ctx: AppContext = Depends(require_auth)):
-    """Backup: a tar.gz of the SQLite database, app-managed snapshots, the Agent Studio stores and the skills (no
-    tokens or secrets; see backup.py). AI Radar's people (the owner's private monitoring) and their private
-    discussions are left out."""
+    """Backup: a tar.gz of the app's own data in the state directory (state_layout.BACKUP: the SQLite database, the
+    snapshots, the Agent Studio stores with their Skill drafts, the skills, the workflows' answers, the trusted SSH host
+    keys), without secrets, caches or work folders; see backup.py. AI Radar's people (the owner's private monitoring)
+    and their private discussions are left out. `scripts/restore.sh` puts it back."""
     import os
 
     from . import backup
 
-    f = backup.archive(ctx)
+    try:
+        f = backup.archive(ctx)
+    except ApiError as exc:  # (the Download backup link shows only the browser's own error: the log says why)
+        log.warning("Download backup failed: %s (%s)", exc.message, exc.code)
+        raise
     return StreamingResponse(backup.chunks(f), media_type="application/gzip",
                              headers={"Content-Disposition": f'attachment; filename="{backup.NAME}"',
                                       "Content-Length": str(os.fstat(f.fileno()).st_size)})
@@ -165,6 +170,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     if not settings.access_token or not settings.server_secret:
         raise SystemExit("Access token/server secret missing. Run `scripts/setup.sh` first (or set WAW_ACCESS_TOKEN).")
     ensure_state_dir(settings)
+    from .backup import clean_state
+
+    clean_state(settings.state_dir)  # (refuses to start while a restore runs)
     db = Database(settings.db_path)
     db.migrate()
     auth = AuthManager(settings, db)

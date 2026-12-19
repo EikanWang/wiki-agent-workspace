@@ -113,7 +113,7 @@ export function PeoplePage({ person, onPerson, sessions }: { person: string | nu
     if (choice && choice.key !== discKey) setChoice(null);
   }
   const choiceFor = (k: string) => (choice?.key === k ? choice.config : {});
-  const agentFor = (k: string) => <MaterialAgentPicker lookup="/radar/discussion" materialKey={k} rev={rev} value={choiceFor(k)} onChange={(c) => setChoice({ key: k, config: c })} />;
+  const agentFor = (k: string) => <MaterialAgentPicker lookup="/radar/discussion" materialKey={k} rev={rev} value={choiceFor(k)} onChange={(c) => setChoice({ key: k, config: c })} singleOnly />;
   useEffect(() => {
     if (pendingAsk && discKey === pendingAsk.key) {
       const p = pendingAsk;

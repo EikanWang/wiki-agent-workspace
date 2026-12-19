@@ -1,4 +1,4 @@
-"""Command-line entry point: `wiki-agent-workspace setup|serve|print-config|doctor`."""
+"""Command-line entry point: `wiki-agent-workspace setup|serve|print-config|doctor|restore`."""
 
 from __future__ import annotations
 
@@ -96,6 +96,18 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return 1 if any(c.level == "fail" for c in checks) else 0
 
 
+def cmd_restore(args: argparse.Namespace) -> int:
+    from .backup import RestoreError, restore
+
+    settings = load_settings(Path(args.config).expanduser() if args.config else None)
+    try:
+        restore(Path(args.archive), settings.state_dir)
+    except (RestoreError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="wiki-agent-workspace")
     parser.add_argument("--config", help="path to config.toml")
@@ -118,6 +130,10 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--quick", action="store_true", help="skip the slower checks (versions, gh login, the running server)")
     d.add_argument("--url", help="where the server answers (default: http://<bind>:<port>)")
     d.set_defaults(fn=cmd_doctor)
+    b = sub.add_parser("restore", help="put a backup (Download backup in the account menu) back into the state "
+                                       "directory; stop the app first (scripts/restore.sh checks that)")
+    b.add_argument("archive", help="the backup's .tar.gz file")
+    b.set_defaults(fn=cmd_restore)
     args = parser.parse_args(argv)
     return args.fn(args)
 

@@ -284,24 +284,54 @@ async def test_fetching_people_privacy_digests_discussions_and_the_backup(runnin
     assert chat not in json.dumps((await api.get("/api/v1/recent")).json())
     assert (await api.get(f"/api/v1/radar/people/{pid}/items")).status_code == 403
 
-    # the backup: no people, no state or marks, no private discussion (database rows and snapshot)
+    # what else names the person: the answer's other form, the message's inputs, a team run that answered (before teams
+    # were kept out of private discussions) with its step's job, a preview, an attachment
+    from backend.app.kv import kv_put
+    from backend.app.models import Message, MessageRendering, Preview, Thread
+
+    doc_id, job_id = d.json()["document_id"], d.json()["job_id"]
+    with h.ctx.db.read() as s:
+        thread = s.query(Thread).filter_by(document_id=doc_id).one().id
+        message = s.query(Message).filter_by(thread_id=thread, role="agent").first().id
+        session = s.get(Job, job_id).session_id
+    with h.ctx.db.write() as s:
+        s.add(MessageRendering(message_id=message, format="html", content="<p>Ada Lovelace</p>", status="completed"))
+        s.add(Job(id="team-step-job", session_id=session, prompt="a team step about Ada Lovelace", status="completed"))
+        s.add(Preview(id="private-preview", document_id=doc_id, job_id=job_id, base_sha256="0" * 64,
+                      proposed_snapshot_ref="previews/private-preview.md", status="ready"))
+    kv_put(h.ctx, f"message_inputs:{thread}:{message}", {"text": "Ada Lovelace asked"})
+    kv_put(h.ctx, f"agent_system_thread:{thread}", {"system_id": "sys", "run_id": "private-run"})
+    kv_put(h.ctx, "agent_system_run:private-run", {"id": "private-run", "steps": [{"job_id": "team-step-job", "output": "Ada Lovelace"}]})
+    kv_put(h.ctx, "agent_system_runs", [{"id": "private-run", "title": "Ada Lovelace"}, {"id": "other-run", "title": "kept"}])
+    snaps = h.ctx.settings.snapshots_dir
+    (snaps / "previews").mkdir(exist_ok=True)
+    (snaps / "previews" / "private-preview.md").write_text("Ada Lovelace preview")
+    (snaps / "attachments" / thread).mkdir(parents=True, exist_ok=True)
+    (snaps / "attachments" / thread / "note.txt").write_text("Ada Lovelace attachment")
+
+    # the backup: no people, no state or marks, no private discussion (database rows and snapshot files)
     r = await api.get("/api/v1/export")
     assert r.status_code == 200
     with tarfile.open(fileobj=io.BytesIO(r.content), mode="r:gz") as tar:
         names = tar.getnames()
-        db = tmp_path / "exported.sqlite3"
-        db.write_bytes(tar.extractfile("workspace.sqlite3").read())
+        files = {m.name: tar.extractfile(m).read() for m in tar.getmembers() if m.isfile()}
+    db = tmp_path / "exported.sqlite3"
+    db.write_bytes(files["workspace.sqlite3"])
     assert not any(n.endswith(chat.split("/")[-1]) for n in names)
     assert any(n.startswith("snapshots/") for n in names)
+    assert not [n for n, data in files.items() if b"Ada Lovelace" in data or b"x.com/ada" in data or b"rsshub.example" in data]
+    assert not [n for n in names if doc_id in n or thread in n or "private-preview" in n]
     con = sqlite3.connect(db)
     keys = [k for (k,) in con.execute("SELECT key FROM kv_settings")]
     assert "radar_settings" in keys and not [k for k in keys if k.startswith(("radar_people", "chat_private:")) or chat in k or "person-item:" in k]
+    assert not [k for k in keys if thread in k or k == "agent_system_run:private-run"]
+    assert [x["id"] for x in json.loads(con.execute("SELECT value FROM kv_settings WHERE key = 'agent_system_runs'").fetchone()[0])] == ["other-run"]
     assert con.execute("SELECT count(*) FROM documents WHERE path = ?", (chat,)).fetchone() == (0,)
     assert con.execute("SELECT count(*) FROM messages WHERE content LIKE '%x.com/ada%'").fetchone() == (0,)
     assert con.execute("SELECT count(*) FROM jobs WHERE prompt LIKE '%Ada Lovelace%'").fetchone() == (0,)
+    assert con.execute("SELECT count(*) FROM message_renderings").fetchone() == (0,)
+    assert con.execute("SELECT count(*) FROM previews").fetchone() == (0,)
     con.close()
-    raw = db.read_bytes()
-    assert b"Ada Lovelace" not in raw and b"rsshub.example" not in raw
     with h.ctx.db.read() as s:  # (the app's own database keeps them)
         assert s.query(Document).filter_by(path=chat).one_or_none() is not None
     assert pp.load(h.ctx)[0]["id"] == pid
@@ -311,6 +341,108 @@ async def test_fetching_people_privacy_digests_discussions_and_the_backup(runnin
     assert (await api.delete(f"/api/v1/radar/people/{pid}")).status_code == 200
     assert not f.exists() and pp.marks(h.ctx) == {} and pp.fetch_state(h.ctx) == {}
     assert (await api.get(f"/api/v1/radar/people/{pid}/items")).status_code == 404
+
+
+async def test_a_private_discussion_is_answered_by_a_single_agent(running_app, tmp_path):
+    # (a team's or a workflow's runs are kept apart from the chat, where nothing marks them private)
+    from test_agent_systems import agent, design
+    from test_chats import start_chat
+
+    from backend.app.kv import kv_get, kv_put
+
+    h, *_ = await make(running_app, tmp_path)
+    api = h.api
+    as_login(h, "github:Ada-Owner")
+    pid = (await api.post("/api/v1/radar/people", json={"name": "Ada Lovelace", "profiles": [{"kind": "github", "handle": "ada"}]})).json()["id"]
+    key = f"person-summary:{pid}"
+    team = await design(api, {"name": "Chat team", "entry": "lead", "agents": [agent("lead")]})
+
+    def refused(r):
+        return r.status_code == 400 and (r.json()["error"]["code"], r.json()["error"]["message"]) == ("AGENT_SYSTEM_NOT_HERE", pp.SINGLE_AGENT)
+
+    # a team chosen for it: refused before its chat is made
+    assert refused(await api.post("/api/v1/radar/discuss", json={"discussion": key, "agent_config": {"system_id": team["id"]}}))
+    assert (await api.get("/api/v1/radar/discussion", params={"key": key})).json()["discussion"] is None
+    # the Wiki chats' team (the preferences) answers a chat, not the private discussion
+    r = await api.put("/api/v1/agent-preferences", json={"feature": "chat", "scope": "feature", "config": {"system_id": team["id"]}})
+    assert r.status_code == 200, r.text
+    _, plain = await start_chat(api, "Team chat")
+    r = await api.post(f"/api/v1/documents/{plain['document_id']}/threads",
+                       json={"whole_document": True, "version_sha256": plain["sha256"], "question": "Hello"})
+    assert any(e["type"] == "agent_system" for e in await api.wait_job(r.json()["job_id"]))
+    d = await api.post("/api/v1/radar/discuss", json={"discussion": key})
+    assert d.status_code == 201, d.text
+    events = await api.wait_job(d.json()["job_id"])
+    assert events[-1]["type"] == "completed" and not [e for e in events if e["type"] == "agent_system"]
+    thread = d.json()["thread_id"]
+    assert kv_get(h.ctx, f"agent_system_thread:{thread}", None) is None
+    # in it: a new discussion or a message with a team or a Studio workflow is refused; a message goes on with an agent
+    doc = (await api.get("/api/v1/documents/open", params={"path": d.json()["path"]})).json()
+    for choice in (team["id"], "studio:main:wf1"):
+        assert refused(await api.post(f"/api/v1/documents/{doc['document_id']}/threads", json={
+            "whole_document": True, "version_sha256": doc["sha256"], "question": "Hello", "model_choice": {"agent_system": choice}})), choice
+        assert refused(await api.post(f"/api/v1/threads/{thread}/messages", json={"text": "Go on", "model_choice": {"agent_system": choice}})), choice
+    assert refused(await api.post(f"/api/v1/threads/{thread}/messages", json={"text": "Go on", "agent_config": {"system_id": team["id"]}}))
+    r = await api.post(f"/api/v1/threads/{thread}/messages", json={"text": "Go on"})
+    assert r.status_code == 201, r.text
+    assert not [e for e in await api.wait_job(r.json()["job_id"]) if e["type"] == "agent_system"]
+    # (the same choices in the other chat: not refused as private)
+    r = await api.post(f"/api/v1/documents/{plain['document_id']}/threads", json={
+        "whole_document": True, "version_sha256": plain["sha256"], "question": "Hi", "model_choice": {"agent_system": "studio:main:wf1"}})
+    assert r.status_code != 201 and r.json()["error"]["message"] != pp.SINGLE_AGENT
+    # a private discussion a team answered before teams were kept out: its team is not taken on, a cleared one is
+    kv_put(h.ctx, f"agent_system_thread:{thread}", {"system_id": team["id"], "run_id": "old-run"})
+    assert refused(await api.post(f"/api/v1/threads/{thread}/messages", json={"text": "Go on"}))
+    r = await api.post(f"/api/v1/threads/{thread}/messages", json={"text": "Go on", "agent_config": {"system_id": ""}})
+    assert r.status_code == 201, r.text
+    assert not [e for e in await api.wait_job(r.json()["job_id"]) if e["type"] == "agent_system"]
+
+
+async def test_a_private_discussion_started_while_the_backup_is_made_fails_it(running_app, tmp_path, monkeypatch, caplog):
+    """The database is copied first: a private discussion started after that is not in the copy, which so cannot leave
+    its files out of the archive. They are found once the archive is made, and the download fails; the next one has
+    none of them."""
+    import threading
+
+    from backend.app import backup
+
+    h, *_ = await make(running_app, tmp_path)
+    api = h.api
+    as_login(h, "github:Ada-Owner")
+    pid = (await api.post("/api/v1/radar/people", json={"name": "Ada Lovelace", "profiles": [{"kind": "github", "handle": "ada"}]})).json()["id"]
+    copied, go_on, real = threading.Event(), threading.Event(), backup._workspace_copy
+
+    def copy(*args):
+        out = real(*args)
+        copied.set()
+        go_on.wait(30)
+        return out
+
+    monkeypatch.setattr(backup, "_workspace_copy", copy)
+    with caplog.at_level("WARNING", logger="waw"):
+        export = asyncio.create_task(api.get("/api/v1/export"))
+        try:
+            assert await asyncio.to_thread(copied.wait, 30)
+            d = await api.post("/api/v1/radar/discuss", json={"discussion": f"person-summary:{pid}"})
+            assert d.status_code == 201, d.text
+            await api.wait_job(d.json()["job_id"])
+        finally:
+            go_on.set()
+        r = await export
+    assert r.status_code == 409, (r.status_code, r.headers.get("content-type"))
+    err = r.json()["error"]
+    assert (err["code"], err["retryable"]) == ("BACKUP_CHANGED", True) and "download it again" in err["message"]
+    assert [x.getMessage() for x in caplog.records if "BACKUP_CHANGED" in x.getMessage()] == [f"Download backup failed: {err['message']} (BACKUP_CHANGED)"]
+    assert not list(h.ctx.settings.state_dir.glob("export-*"))
+    doc_id = d.json()["document_id"]
+    assert (h.ctx.settings.snapshots_dir / doc_id).is_dir()  # (what the failed archive had)
+
+    monkeypatch.setattr(backup, "_workspace_copy", real)
+    r = await api.get("/api/v1/export")
+    assert r.status_code == 200, r.text
+    with tarfile.open(fileobj=io.BytesIO(r.content), mode="r:gz") as tar:
+        names = tar.getnames()
+    assert "snapshots" in names and not [n for n in names if doc_id in n or "ai-radar-private-" in n]
 
 
 async def test_a_missing_github_user_is_a_profile_error(running_app, tmp_path):

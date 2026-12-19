@@ -103,15 +103,21 @@ agent also searches the web for their posts of those days and lists what it find
 each post marked <strong>found by search</strong> with its link, its date and how sure the agent is. Search results can be old,
 incomplete or about someone else, so treat them as leads. This needs an agent with a web search tool (OpenCode's,
 or Codex's live search, which the app turns on for these turns); without one the agent says so. The rest of the
-summary works from the items already fetched, so <strong>⟳ Fetch now</strong> first for the latest. <strong>Edit</strong>
-and <strong>Remove</strong> (which deletes their items and marks) are on the person's page.</p>
+summary works from the items already fetched, so <strong>⟳ Fetch now</strong> first for the latest. These private discussions
+are answered by a single agent: the agent dropdown next to <strong>💬 Explain</strong> and <strong>✨ Summary</strong> lists no teams or Studio
+workflows, and a team or workflow chosen in the discussion itself is refused with a message (a team's or workflow's
+runs are kept outside the discussion, where they would not be private). A team set for all Wiki chats in <strong>Agent
+preferences</strong> answers your other chats and is skipped here. <strong>Edit</strong> and <strong>Remove</strong> (which deletes their items and
+marks) are on the person's page.</p>
 <p><strong>Private</strong>: other logins (the access token, other allowed GitHub or Google accounts) see no People page and the
 API refuses them. The people and their posts are not in AI Radar's items, counts, digests, reports or chats, and are
 never sent to the digest model — unless you tick <strong>Include in the daily digests</strong> for a person (off by default; their
 new items then go to the model and into the digests, which every login sees). They are kept in
 <code>&lt;state dir&gt;/radar-people/</code> (outside the radar's data folder and any wiki folder) and are left out of the backup
-export, together with the discussions of their posts and the summaries. Private means hidden in the app: another
-login can still read these files from a terminal (see <a href="signing-in.html#signing-in">Signing in</a>).</p>
+export, together with the discussions of their posts and the summaries. Restoring a backup keeps the people you
+follow, but these discussions are not restored: they were never in it
+(<a href="../OPERATIONS.md#backup">Backup and restore</a>). Private means hidden in the app: another login can still read these
+files from a terminal (see <a href="signing-in.html#signing-in">Signing in</a>).</p>
 </li>
 </ul>
 <nav><span>← <a href="repo-insights.html">Repo Insights</a></span><span><a href="to-do-list.html">To-do list</a> →</span></nav>

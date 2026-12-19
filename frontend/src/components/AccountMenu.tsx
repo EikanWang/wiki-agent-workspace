@@ -92,7 +92,7 @@ export default function AccountMenu({ identity, onSignOut, onNotify }: { identit
           </div>
           <button className="ws-menu-new" onClick={() => { setOpen(false); setAgentDefaults(true); }} data-testid="agent-defaults" title="The agent and model every new agent session starts with">Default agent and model…</button>
           <button className="ws-menu-new" onClick={() => { setOpen(false); setAgentPrefs(true); }} data-testid="agent-preferences" title="The agent, model, reasoning level and instructions of each feature, per project">Agent preferences…</button>
-          <a className="ws-menu-new" href="/api/v1/export" download title="Download a backup of the database, document snapshots, Agent Studio stores and skills (no secrets)" data-testid="backup">Download backup</a>
+          <a className="ws-menu-new" href="/api/v1/export" download title="Download a backup of the app's own data: the database, document snapshots, Agent Studio stores, skills and trusted host keys (no secrets, no Repo Insights / AI Radar data, not AI Radar's People). Put it back with scripts/restore.sh" data-testid="backup">Download backup</a>
           <button className="ws-menu-new" onClick={() => { forgetAnswerFormats(); onSignOut(); }} data-testid="sign-out">{provider ? `Sign out ${who}` : "Sign out"}</button>
         </div>
       )}

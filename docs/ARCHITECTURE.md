@@ -14,10 +14,15 @@ backend/app/
                    jobs, follow commands still running on machines, reconcile tmux and benchmarks, detect providers,
                    start watchers, the Insights / Radar schedulers and the search index; /auth, /health, /bootstrap,
                    /events (global SSE), /export; security headers (CSP, framing); SPA serving
-  backup.py        the /export archive: consistent read-only copies of workspace.sqlite3 (write lock held for that copy
-                   only; radar.people.scrub_export) and each Agent Studio store, snapshots/ and the skill folders read
-                   file by file, built in a temporary file under <state_dir> that is unlinked before it is streamed
-  cli.py           `setup` / `serve` / `print-config` / `doctor` entry points (python -m backend.app.cli …)
+  backup.py        the /export archive of state_layout.BACKUP: workspace.sqlite3 by VACUUM INTO through a read-only
+                   connection (radar.people.scrub_export, then copied again), each Agent Studio store by SQLite's
+                   online backup, the folders read file by file; built in a locked export-… folder of <state_dir>,
+                   unlinked before it is streamed (nothing holds up the app's writes). restore (cli `restore`,
+                   scripts/restore.sh): the app stopped (flock + /proc), the whole archive checked, then each unit
+                   swapped in and what it replaced moved to before-restore-…/; clean_state at startup
+  state_layout.py  every path the app makes in <state_dir>, with its kind (data / secret / private / feature / cache /
+                   work / runtime): what the backup holds and a restore replaces (test_state_layout.py checks the code)
+  cli.py           `setup` / `serve` / `print-config` / `doctor` / `restore` entry points (python -m backend.app.cli …)
   doctor.py        `doctor`: checks an installation feature by feature (ok / warn / fail + the fix); changes nothing
   config.py        TOML + env loading, Settings/ProviderConfig dataclasses ([[workspaces]] list), secret generation,
                    default provider detection (opencode → codex → antigravity)
@@ -678,8 +683,8 @@ backend/app/
     people.py      People: the owner's private monitoring of people — GitHub activity (gh GraphQL), feeds and pages
                    of their other profiles; kv radar_people, radar_people_state, radar_people_marks; items in
                    <state_dir>/radar-people/<id>.json (outside data_dir and snapshots); private discussion chats
-                   (kv chat_private:…, read only by their owner via chats.can_read_chat); scrub_export strips it all
-                   from the backup
+                   (kv chat_private:…, read only by their owner via chats.can_read_chat; answered by a single agent,
+                   SINGLE_AGENT); private_files / scrub_export keep it all out of the backup
     routes.py      /radar/… (/radar/people… behind github_hub.require_owner, like PR Review)
   todos.py         the to-do list (/todos/…): new things of Repo Insights / AI Radar (or your own) to follow up
                    (table todos); its discussions (kv insights_disc:@todos:todo:<id>); GitHub issues (one at a

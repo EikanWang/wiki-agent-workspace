@@ -293,7 +293,7 @@ Agent turns on a machine use its own CLI, so OpenCode must be in CLI mode (`agen
 default); the machine's sessions stay on the machine.
 
 Machines added in the app live in the database; the host keys you trusted are in `<state_dir>/ssh/known_hosts`
-(back it up with the database, or trust them again after a restore).
+(in the backup with the database).
 
 ## 9. Remote access
 
@@ -330,8 +330,9 @@ cd ~/wiki-agent-workspace && git pull --ff-only && scripts/install.sh --yes --no
 (or `git pull && scripts/setup.sh && scripts/service.sh restart`). Database migrations run at startup and keep your
 data, but they only go forward: to be able to go back to the old version, back up first (stop, copy the data folder;
 or download `/api/v1/export` while logged in — [OPERATIONS.md](OPERATIONS.md#backup)) and note the old commit
-(`git rev-parse HEAD`). Rolling back is then: stop, `git checkout <old commit> && scripts/setup.sh`, put the data
-folder back, start ([AGENT_DEPLOYMENT.md §7](AGENT_DEPLOYMENT.md#7-upgrade-and-roll-back)).
+(`git rev-parse HEAD`). Rolling back is then: stop, put the data folder back (or run `scripts/restore.sh` with the
+downloaded backup), `git checkout <old commit> && scripts/setup.sh`, start
+([AGENT_DEPLOYMENT.md §7](AGENT_DEPLOYMENT.md#7-upgrade-and-roll-back)).
 
 ## 11. Uninstall
 

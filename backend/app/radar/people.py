@@ -6,7 +6,8 @@ shows (LinkedIn's posts, X's public timeline, a site's new links: `crawl_mode`).
 Private to the owner (the server's gh account signed in with GitHub, as PR Review): only the `/radar/people…` routes
 show it, and they refuse everyone else. Nothing of it is in the general radar's items, counts or chats, nor in the
 digests and reports (the external model) unless a person is explicitly included; it is kept out of the backup
-export (`scrub_export`) and lives outside the radar's data folder and the snapshots:
+export (`scrub_export`, `private_files`), its private discussions are answered by a single agent (never a team or a
+Studio workflow, whose runs are kept elsewhere), and it lives outside the radar's data folder and the snapshots:
 
   <state_dir>/radar-people/<person id>.json   {"items": [... newest first], "seen": {item id: day}}
 
@@ -39,6 +40,8 @@ KEY = "radar_people"
 STATE_KEY = "radar_people_state"  # {"<person id>/<profile id>": {at, ok_at, error, new, total}}
 MARKS_KEY = "radar_people_marks"  # {item id: {star, read, at}}
 PRIVATE_CHAT = "chat_private:"  # chat_private:<ws>:<path> = {"owner": identity}: a chat only its owner can read (chats.can_read_chat)
+SINGLE_AGENT = ("a private discussion of someone you follow in AI Radar is answered by a single agent: choose an agent, "
+                "not a team or a Studio workflow")
 DISC_PREFIX = "person-item:"  # the radar discussion key of a person's item
 KINDS = ("github", "x", "facebook", "linkedin", "bluesky", "mastodon", "youtube", "blog", "other")
 MAX_PEOPLE = 200
@@ -865,39 +868,80 @@ def private_chat_owner(ctx: Any, workspace_id: str, norm: str) -> str | None:
     return str(v.get("owner") or "") if isinstance(v, dict) else None
 
 
-def private_chat_files(ctx: Any) -> set[Path]:
-    """The snapshot files of the private chats (left out of the backup)."""
-    from ..chats import chat_snapshot_path
-    from ..models import KvSetting
+def _private_chats(conn: sqlite3.Connection) -> list[tuple[str, str, str]]:
+    rows = conn.execute("SELECT key FROM kv_settings WHERE key LIKE ?", (f"{PRIVATE_CHAT}%",)).fetchall()
+    return [(k, *k[len(PRIVATE_CHAT):].partition(":")[::2]) for (k,) in rows if k.startswith(PRIVATE_CHAT)]
 
-    with ctx.db.read() as s:
-        keys = [r.key for r in s.query(KvSetting).filter(KvSetting.key.like(f"{PRIVATE_CHAT}%")).all()]
-    out = set()
-    for k in keys:
-        ws, _, norm = k[len(PRIVATE_CHAT):].partition(":")
-        p = chat_snapshot_path(ctx.settings.snapshots_dir, ws, norm)
+
+def private_files(conn: sqlite3.Connection, snapshots: Path) -> set[Path]:
+    """What the snapshots folder `snapshots` holds of the private chats the database open in `conn` knows (left out of
+    the backup): each chat's file, its versions (the folder `<document id>/`), its threads' attachments
+    (`attachments/<thread id>/`) and the files of its previews."""
+    from ..chats import chat_snapshot_path
+
+    out: set[Path] = set()
+    for _, ws, norm in _private_chats(conn):
+        p = chat_snapshot_path(snapshots, ws, norm)
         if p is not None:
-            out.add(p.resolve())
+            out.add(p)
+        for (doc,) in conn.execute("SELECT id FROM documents WHERE workspace_id = ? AND path = ?", (ws, norm)).fetchall():
+            out.add(snapshots / doc)
+            out.update(snapshots / "attachments" / t for (t,) in conn.execute("SELECT id FROM threads WHERE document_id = ?", (doc,)))
+            for pid, ref in conn.execute("SELECT id, proposed_snapshot_ref FROM previews WHERE document_id = ?", (doc,)).fetchall():
+                out.add(snapshots / "previews" / f"{pid}.md")  # (written before the preview's row names it)
+                if ref:
+                    out.add(snapshots / ref)
     return out
+
+
+def _value(conn: sqlite3.Connection, key: str) -> Any:
+    row = conn.execute("SELECT value FROM kv_settings WHERE key = ?", (key,)).fetchone()
+    try:
+        return json.loads(row[0]) if row else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _job_ids(v: Any) -> set[str]:
+    """The ids of the agent jobs a team run records (its steps' `job_id`, at any depth)."""
+    if isinstance(v, dict):
+        return {x for k, x in v.items() if k == "job_id" and isinstance(x, str)} | {j for x in v.values() for j in _job_ids(x)}
+    return {j for x in v for j in _job_ids(x)} if isinstance(v, list) else set()
+
+
+def _drop_job(conn: sqlite3.Connection, job: str) -> None:
+    conn.execute("DELETE FROM job_events WHERE job_id = ?", (job,))
+    conn.execute("DELETE FROM message_renderings WHERE job_id = ?", (job,))
+    conn.execute("UPDATE reviews SET job_id = NULL WHERE job_id = ?", (job,))
+    conn.execute("DELETE FROM previews WHERE job_id = ?", (job,))
+    conn.execute("DELETE FROM jobs WHERE id = ?", (job,))
 
 
 def scrub_export(conn: sqlite3.Connection) -> None:
     """Removes from a copy of the database (the backup) the people, their state and marks, and the private chats with
-    their threads, messages and agent jobs."""
+    their threads, messages (their other forms and inputs), agent jobs and the team runs that answered them (before
+    teams were kept out of private chats). (The copy's connection does not enforce foreign keys: nothing is removed by
+    cascade.)"""
     conn.execute("DELETE FROM kv_settings WHERE key IN (?, ?, ?) OR key LIKE ? OR key LIKE ?",
                  (KEY, STATE_KEY, MARKS_KEY, f"insights_disc:@radar:{DISC_PREFIX}%", f"insights_disc:@radar:{SUMMARY_PREFIX}%"))
-    for (key,) in conn.execute("SELECT key FROM kv_settings WHERE key LIKE ?", (f"{PRIVATE_CHAT}%",)).fetchall():
-        ws, _, norm = key[len(PRIVATE_CHAT):].partition(":")
+    runs: set[str] = set()
+    for key, ws, norm in _private_chats(conn):
         docs = [r[0] for r in conn.execute("SELECT id FROM documents WHERE workspace_id = ? AND path = ?", (ws, norm))]
         for doc in docs:
             threads = [r[0] for r in conn.execute("SELECT id FROM threads WHERE document_id = ?", (doc,))]
             for t in threads:
-                jobs = [r[0] for r in conn.execute("SELECT id FROM jobs WHERE thread_id = ?", (t,))]
-                for j in jobs:
-                    conn.execute("DELETE FROM job_events WHERE job_id = ?", (j,))
-                    conn.execute("UPDATE reviews SET job_id = NULL WHERE job_id = ?", (j,))
-                    conn.execute("DELETE FROM previews WHERE job_id = ?", (j,))
-                conn.execute("DELETE FROM jobs WHERE thread_id = ?", (t,))
+                for (j,) in conn.execute("SELECT id FROM jobs WHERE thread_id = ?", (t,)).fetchall():
+                    _drop_job(conn, j)
+                team = _value(conn, f"agent_system_thread:{t}")
+                rid = team.get("run_id") if isinstance(team, dict) else None
+                if isinstance(rid, str):
+                    for j in _job_ids(_value(conn, f"agent_system_run:{rid}")):
+                        _drop_job(conn, j)
+                    conn.execute("DELETE FROM kv_settings WHERE key = ?", (f"agent_system_run:{rid}",))
+                    runs.add(rid)
+                inputs = f"message_inputs:{t}:"
+                conn.execute("DELETE FROM kv_settings WHERE key = ? OR substr(key, 1, ?) = ?", (f"agent_system_thread:{t}", len(inputs), inputs))
+                conn.execute("DELETE FROM message_renderings WHERE message_id IN (SELECT id FROM messages WHERE thread_id = ?)", (t,))
                 conn.execute("DELETE FROM messages WHERE thread_id = ?", (t,))
                 conn.execute("DELETE FROM anchor_history WHERE thread_id = ?", (t,))
                 conn.execute("UPDATE review_comments SET thread_id = NULL WHERE thread_id = ?", (t,))
@@ -908,4 +952,8 @@ def scrub_export(conn: sqlite3.Connection) -> None:
             conn.execute("DELETE FROM documents WHERE id = ?", (doc,))
         conn.execute("DELETE FROM kv_settings WHERE key LIKE ? ESCAPE '\\'", ("%:" + norm.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_"),))
         conn.execute("DELETE FROM kv_settings WHERE key = ?", (key,))
+    index = _value(conn, "agent_system_runs") if runs else None  # (agent_systems.RUNS_KEY)
+    if isinstance(index, list):
+        conn.execute("UPDATE kv_settings SET value = ? WHERE key = 'agent_system_runs'",
+                     (json.dumps([x for x in index if not (isinstance(x, dict) and x.get("id") in runs)], ensure_ascii=False),))
     conn.commit()

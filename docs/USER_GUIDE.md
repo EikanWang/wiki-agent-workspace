@@ -20,7 +20,7 @@ Read wikis, ask agents questions and review changes in your browser. Build workf
 - **Track work and review code:** [Recent work](#recent-work) · [After a reload](#after-a-reload-or-closing-the-browser) · [To-do list](#to-do-list) · [GitHub reviews](#reviews-github) · [PR Development](#pr-development) · [Repo Insights](#repo-insights)
 - **Run tools and automate tasks:** [Terminal](#terminal) · [Machines](#machines) · [Monitor agents](#agents-monitor) · [Agent Studio](#agent-studio-design-run-and-debug-typed-agent-workflows) · [Teams](#agent-systems-teams-of-agents) · [Shared workflows](#workflows-versioned-durable-agent-workflows) · [AI Radar](#ai-radar)
 
-[Installation](DEPLOYMENT.md) · [Configuration](CONFIGURATION.md) · [Troubleshooting](OPERATIONS.md)
+[Installation](DEPLOYMENT.md) · [Configuration](CONFIGURATION.md) · [Backup and restore](OPERATIONS.md#backup) · [Troubleshooting](OPERATIONS.md)
 
 For individual feature pages, open the [HTML guide](guide/index.html) in your browser.
 
@@ -4435,16 +4435,22 @@ interests. A **•** on the icon means a new digest.
   each post marked **found by search** with its link, its date and how sure the agent is. Search results can be old,
   incomplete or about someone else, so treat them as leads. This needs an agent with a web search tool (OpenCode's,
   or Codex's live search, which the app turns on for these turns); without one the agent says so. The rest of the
-  summary works from the items already fetched, so **⟳ Fetch now** first for the latest. **Edit**
-  and **Remove** (which deletes their items and marks) are on the person's page.
+  summary works from the items already fetched, so **⟳ Fetch now** first for the latest. These private discussions
+  are answered by a single agent: the agent dropdown next to **💬 Explain** and **✨ Summary** lists no teams or Studio
+  workflows, and a team or workflow chosen in the discussion itself is refused with a message (a team's or workflow's
+  runs are kept outside the discussion, where they would not be private). A team set for all Wiki chats in **Agent
+  preferences** answers your other chats and is skipped here. **Edit** and **Remove** (which deletes their items and
+  marks) are on the person's page.
 
   **Private**: other logins (the access token, other allowed GitHub or Google accounts) see no People page and the
   API refuses them. The people and their posts are not in AI Radar's items, counts, digests, reports or chats, and are
   never sent to the digest model — unless you tick **Include in the daily digests** for a person (off by default; their
   new items then go to the model and into the digests, which every login sees). They are kept in
   `<state dir>/radar-people/` (outside the radar's data folder and any wiki folder) and are left out of the backup
-  export, together with the discussions of their posts and the summaries. Private means hidden in the app: another
-  login can still read these files from a terminal (see [Signing in](#signing-in)).
+  export, together with the discussions of their posts and the summaries. Restoring a backup keeps the people you
+  follow, but these discussions are not restored: they were never in it
+  ([Backup and restore](OPERATIONS.md#backup)). Private means hidden in the app: another login can still read these
+  files from a terminal (see [Signing in](#signing-in)).
 
 ## To-do list
 

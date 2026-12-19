@@ -14,8 +14,10 @@ type Lookup = { discussion: DiscussionDoc | null; workspace_id?: string | null }
 /** The agent of the next discussion about one material (`materialKey`, looked up at `lookup`): over the Wiki chat
  * preferences of the wiki folder that discussion runs in and of the session it continues, both resolved for that
  * material itself (not taken from the one open before). `rev` looks them up again (after a discussion started). */
-export function MaterialAgentPicker({ lookup, materialKey, rev = 0, value, onChange }: {
+export function MaterialAgentPicker({ lookup, materialKey, rev = 0, value, onChange, singleOnly = false }: {
   lookup: string; materialKey: string | null; rev?: number; value: AgentConfig; onChange: (v: AgentConfig) => void;
+  /** a single agent only (AI Radar's private discussions: no team or Studio workflow) */
+  singleOnly?: boolean;
 }) {
   const [at, setAt] = useState<{ key: string; project?: string; session: string | null } | null>(null);
   useEffect(() => {
@@ -27,7 +29,7 @@ export function MaterialAgentPicker({ lookup, materialKey, rev = 0, value, onCha
     return () => { alive = false; };
   }, [lookup, materialKey, rev]);
   const ok = !!at && at.key === materialKey;
-  return <AgentPicker feature="chat" project={ok ? at.project : undefined} sessionId={ok ? at.session : null} value={value} onChange={onChange} disabled={!ok} />;
+  return <AgentPicker feature="chat" project={ok ? at.project : undefined} sessionId={ok ? at.session : null} value={value} onChange={onChange} disabled={!ok} singleOnly={singleOnly} />;
 }
 export type Started = DiscussionDoc & { thread_id: string; job_id: string };
 /** what starts a discussion about the material: its quote / question / folders / agent (the server adds the material) */
