@@ -166,10 +166,11 @@ it; it is not the documented candidate.
 
 ## Regenerating the evidence
 
-On a clean tree at the candidate commit, with the candidate built and an unpacked copy of the handoff:
+On a clean tree at the candidate commit, with the candidate built, use the tracked handoff at
+`requirements/20261215/Agent_Studio_V15_4` or pass another handoff directory as the first argument:
 
 ```bash
-docs/studio/ms1/tools/run_evidence.sh /path/to/Agent_Studio_V15_4
+docs/studio/ms1/tools/run_evidence.sh
 ```
 
 This command:

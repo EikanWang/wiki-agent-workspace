@@ -8,14 +8,13 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, rmSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { blankProject, type Call, login } from "./agentstudio_helpers";
-import { fixture, graph, hasSample, launch, outputs, profile, reopen } from "./agentstudio_profile";
+import { blankProject, type Call, login, personalReady } from "./agentstudio_helpers";
+import { fixture, graph, launch, outputs, profile, reopen } from "./agentstudio_profile";
 
 test.use({ viewport: { width: 1680, height: 1300 } });
 test.setTimeout(300000);
 test.use({ actionTimeout: 15000 });
 test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
-test.skip(!hasSample(), "the V13 profile sample is not available");
 
 const sql = (db: string, q: string) => execFileSync("sqlite3", ["-cmd", ".timeout 5000", db, q], { encoding: "utf8" }).trim();
 /** Remove a Skill revision's bytes: its blobs and its materialised package (the removed blobs, as hex, are returned). */
@@ -62,6 +61,7 @@ const asPrincipal = async (page: Page, view: Locator, token: string) => {
 };
 
 async function sample(page: Page, call: Call, store: string, extra = false) {
+  await personalReady(call);
   const { view, project } = await blankProject(page, store);
   const P = await profile(call, store, project, { Analysis: (a) => graph(a) });
   await P.freeze("goalUs", "LatencyUs", 70);
@@ -96,6 +96,7 @@ test("Agent Studio catalog: LIB-03 — an archived pin reopens its run exactly; 
 
   // archive r1 in the Library catalog: the run reopens on the same revision and digest, marked archived
   let lib = await library(view);
+  await lib.getByTestId("lib-archived").check(); // keep r1 visible when the catalog refreshes after archiving
   await lib.locator(`[data-testid="lib-item"][data-kind="skill"][data-id="${P.skill.definition}"]`).click();
   const r1 = lib.locator(`[data-testid="lib-revision"][data-ref="${sk1}"]`);
   await r1.getByTestId("lib-archive").click();

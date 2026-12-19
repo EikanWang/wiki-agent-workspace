@@ -2,13 +2,13 @@
 # Produce the U01 receipts for the frozen candidate into docs/studio/ms1/receipts, then assemble TraceEvidence.csv
 # and run the handoff's checker on it. Usage (from the repository root, on a clean tree at the candidate commit):
 #   docs/studio/ms1/tools/run_evidence.sh [HANDOFF_ROOT]
-# HANDOFF_ROOT defaults to /tmp/opencode/pkg/Agent_Studio_V15_4 (an unpacked copy of the handoff); the candidate
+# HANDOFF_ROOT defaults to the tracked handoff at requirements/20261215/Agent_Studio_V15_4; the candidate
 # directory is the sandbox $STUDIO_CANDIDATE (default /tmp/opencode/agent-studio-ms1), built from the same clean commit
 # with `STUDIO_CANDIDATE=DIR scripts/studio-candidate.sh build`, which writes its manifests to
 # DIR/state/agent-studio/manifests. The installed service is never used here.
 set -uo pipefail
 cd "$(dirname "$0")/../../../.."
-HANDOFF=${1:-/tmp/opencode/pkg/Agent_Studio_V15_4}
+HANDOFF=${1:-$PWD/requirements/20261215/Agent_Studio_V15_4}
 CAND=${STUDIO_CANDIDATE:-/tmp/opencode/agent-studio-ms1}
 export STUDIO_CANDIDATE="$CAND"
 MANIFESTS="$CAND/state/agent-studio/manifests"

@@ -1,11 +1,12 @@
 /** The V13 profile sample for the Agent Studio specs (agentstudio_data, agentstudio_catalog): its types, the Analyst and
  * its workflows made from a blank project through the store's API (as a script would; the authoring of each kind is
  * tested in agentstudio_editors and agentstudio_designer), and the reopen / launch / outputs steps of the Designer. */
-import { readFileSync, existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { expect, type Locator, type Page } from "@playwright/test";
 import { type Call, components } from "./agentstudio_helpers";
 
-export const FIX = "/tmp/opencode/pkg/Agent_Studio_V15_4/reference/baseline/V13/fixtures/profile";
+const FIX = resolve(__dirname, "../../requirements/20261215/Agent_Studio_V15_4/reference/baseline/V13/fixtures/profile");
 export const fixture = (name: string) => JSON.parse(readFileSync(`${FIX}/${name}`, "utf8"));
 const F = (id: string, type: unknown, required = true, visibility = "public") => ({ id, type, required, nullable: false, visibility });
 const S = (base: string, unit?: string) => ({ kind: "scalar", base, ...(unit ? { unit } : {}) });
@@ -29,6 +30,7 @@ export function graph(agent: string, extra: (g: any) => void = () => undefined) 
 
 /** The profile project, from a blank project: the pack, five types, the Analyst and the workflow(s). */
 export async function profile(call: Call, store: string, project: string, flows: Record<string, (agent: string) => unknown>) {
+  if (!existsSync(FIX)) throw new Error(`Missing V13 profile sample: ${FIX}`);
   const ok = async (method: string, url: string, body?: unknown) => {
     const r = await call(method, `/studio/stores/${store}${url}`, body);
     expect(r.status, `${method} ${url}: ${JSON.stringify(r.body)}`).toBeLessThan(300);
@@ -99,5 +101,3 @@ export async function launch(wf: Locator, versions: Record<string, string>, revi
 }
 export const revisionsOf = async (call: Call, store: string, project: string) =>
   ((await call("GET", `/studio/stores/${store}/projects/${project}/catalog`)).body.definitions as { revisions: unknown[] }[]).reduce((a, d) => a + d.revisions.length, 0);
-
-export const hasSample = () => existsSync(FIX);

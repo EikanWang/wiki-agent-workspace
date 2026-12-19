@@ -7,18 +7,17 @@
  * authoring of each is tested in agentstudio_editors and agentstudio_designer); the data steps are made in the UI.
  * The values come from the V13 profile sample. Each test adds its own store. */
 import { expect, test } from "@playwright/test";
-import { blankProject, dat, login, op, selectData, selectNode, shellMsg } from "./agentstudio_helpers";
-import { fixture, graph, hasSample, launch, outputs, profile, reopen, revisionsOf } from "./agentstudio_profile";
+import { blankProject, dat, login, op, personalReady, selectData, selectNode, shellMsg } from "./agentstudio_helpers";
+import { fixture, graph, launch, outputs, profile, reopen, revisionsOf } from "./agentstudio_profile";
 
 test.use({ viewport: { width: 1680, height: 1300 } });
 test.setTimeout(300000);
 test.use({ actionTimeout: 15000 });
 test.beforeEach(async ({ request }) => { await request.post("/e2e/reset-ui-state"); });
 
-test.skip(!hasSample(), "the V13 profile sample is not available");
-
 test("Agent Studio data: DAT-01, DAT-04 and NATIVE/DATA — a row appended, a map entry, a document and an attachment become new value versions that survive a reload; the preview runs nothing and the Analyst still receives expected A", async ({ page }) => {
   const { call, errs } = await login(page);
+  await personalReady(call);
   const store = `da-${Date.now().toString(36)}`;
   const { view, project } = await blankProject(page, store);
   const P = await profile(call, store, project, { Analysis: (a) => graph(a) });
@@ -106,6 +105,7 @@ test("Agent Studio data: DAT-01, DAT-04 and NATIVE/DATA — a row appended, a ma
 
 test("Agent Studio data: DAT-02, DAT-03 and UIX-02 — a reviewed projection change gives only its binding L2 in selection order; the inspector shows a type's impact, an optional field is adopted, a unit change is blocked at the port and the old run and the other site stay unchanged", async ({ page }) => {
   const { call, errs } = await login(page);
+  await personalReady(call);
   const store = `db-${Date.now().toString(36)}`;
   const { view, project } = await blankProject(page, store);
   const P = await profile(call, store, project, { Analysis: (a) => graph(a), "Other analysis": (a) => graph(a) });
@@ -205,6 +205,7 @@ test("Agent Studio data: DAT-02, DAT-03 and UIX-02 — a reviewed projection cha
 
 test("Agent Studio data: DAT-07 — one collection of 100 rows stays one data node on one port; pinning a row is layout only; exposing it adds one typed projection task as a new revision and the run reads that row", async ({ page }) => {
   const { call, errs } = await login(page);
+  await personalReady(call);
   const store = `dc-${Date.now().toString(36)}`;
   const { view, project } = await blankProject(page, store);
   const P = await profile(call, store, project, {});

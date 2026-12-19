@@ -12,7 +12,7 @@ from backend.app.studio import access, data, service
 from backend.app.errors import ApiError
 from studio_support import Studio
 
-FIX = Path("/tmp/opencode/pkg/Agent_Studio_V15_4/reference/baseline/V13/fixtures/profile")
+FIX = Path(__file__).resolve().parents[2] / "requirements/20261215/Agent_Studio_V15_4/reference/baseline/V13/fixtures/profile"
 F = lambda i, t, req=True, vis="public": {"id": i, "type": t, "required": req, "nullable": False, "visibility": vis}  # noqa: E731
 S = lambda base, unit=None: {"kind": "scalar", "base": base, **({"unit": unit} if unit else {})}  # noqa: E731
 MAP_A = {"include": ["latencyUs", "counters"], "requiredIds": ["bandwidth"], "itemFields": ["id", "value", "unit"]}
@@ -28,9 +28,7 @@ Return the latency minus the goal and the ids of the rows received, in order.
 
 
 def fixture(name):
-    if (FIX / name).exists():
-        return json.loads((FIX / name).read_text())
-    pytest.skip(f"the V13 profile sample ({name}) is not available")
+    return json.loads((FIX / name).read_text())
 
 
 def profile_type(latency_unit="µs", extra_fields=()):
