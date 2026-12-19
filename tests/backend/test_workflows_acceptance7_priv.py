@@ -382,7 +382,9 @@ async def test_e15_an_execution_revoked_while_a_caller_waits_stops_it_at_the_nex
     assert again["status"] == "completed", again
 
 
-async def test_e15_a_revoked_source_closes_the_drafts_made_from_it_and_the_forks_of_its_workflow(running_app, monkeypatch):
+async def test_e15_a_revoked_source_closes_the_drafts_made_from_it_and_the_forks_of_its_workflow(
+    running_app, monkeypatch, tmp_path
+):
     h = await running_app()
     api = h.api
     await optimize_run(api, monkeypatch)
@@ -397,6 +399,9 @@ async def test_e15_a_revoked_source_closes_the_drafts_made_from_it_and_the_forks
                                                 "baseRevision": 0})
     assert pub.status_code in (200, 201), pub.text
     D = f"{SP}/drafts/{did}"
+    target = tmp_path / "never.zip"
+    # Make the snapshot exportable before revoking access, since /check will also be denied.
+    assert (await api.post(f"{D}/check", json={"snapshot": snap})).json()["ok"]
 
     def ops(q: str) -> list:
         sep = "&" if q else "?"
@@ -404,7 +409,7 @@ async def test_e15_a_revoked_source_closes_the_drafts_made_from_it_and_the_forks
                 ("get", f"{D}/archive{q}{sep}snapshot={snap}", None),
                 ("post", f"{D}/working{q}", {"ops": []}), ("post", f"{D}/save{q}", {"token": token, "ops": []}),
                 ("post", f"{D}/fork{q}", {"ops": []}), ("post", f"{D}/check{q}", {"snapshot": snap}),
-                ("post", f"{D}/export{q}", {"snapshot": snap, "format": "zip", "target": "/tmp/opencode/never.zip"}),
+                ("post", f"{D}/export{q}", {"snapshot": snap, "format": "zip", "target": str(target)}),
                 ("get", f"{SP}/bound/file?host=local&workflow=cand-copy&revision=1&path=analyze&file=SKILL.md"
                         + (f"&as={q[4:]}" if q else ""), None)]
 
@@ -423,7 +428,7 @@ async def test_e15_a_revoked_source_closes_the_drafts_made_from_it_and_the_forks
     for q in ("", "?as=author"):  # reopen, read, work on, save, fork, check, export, archive; the fork of the workflow
         assert await codes(q) == ["source_denied"] * 9, q
     assert (await api.get(f"{D}/file?path=SKILL.md&as=reviewer")).status_code == 200  # only the author's was revoked
-    assert not list(__import__("pathlib").Path("/tmp/opencode").glob("never.zip"))
+    assert not target.exists()
     # granting it again opens the draft as it was; discarding it is always possible
     await api.post(f"{L}/access", json={"workflow": "candidate", "principal": "author", "privilege": "source",
                                         "granted": True})

@@ -453,7 +453,6 @@ test("layout: font settings, foldable/resizable file tree and discussion panel, 
   expect((await page.getByTestId("discussion-panel").boundingBox())!.width).toBeGreaterThan(p0 + 120);
   await page.getByTestId("toggle-sidebar").click();
   await expect(page.locator(".sidebar .activity-bar")).toBeVisible();
-  await page.screenshot({ path: "/tmp/opencode/shot5.png" });
 });
 
 test("folding the file tree and discussion panel enlarges the document area", async ({ page }) => {
@@ -472,7 +471,6 @@ test("folding the file tree and discussion panel enlarges the document area", as
   // nearly the whole viewport is now used by the document (minus outline, paddings, the strips of the folded sidebar and panel)
   const vw = page.viewportSize()!.width;
   expect((await body.boundingBox())!.width).toBeGreaterThan(vw * 0.75 - 22);
-  await page.screenshot({ path: "/tmp/opencode/shot6.png" });
 });
 
 /** The layout's keys in this browser's storage removed: what the page shows afterwards came from the server. */
