@@ -29,7 +29,7 @@ export type Item =
   | { kind: "answer"; turn: number; version: string; cursor: number; text: string | null; questionId: string; receipt: string; op: string };
 export interface Transcript {
   run: string; project: string; revision: string; mode: string; cut: number; items: Item[];
-  result: { status: string; exitReason: string | null; outputs: Record<string, unknown>; op: string; cursor: number; node: string | null } | null;
+  result: { status: string; exitReason: string | null; outputs: Record<string, unknown>; op: string | null; cursor: number; node: string | null } | null;
   open: Question[];
 }
 

@@ -3085,7 +3085,8 @@ which close with Escape.
 - **Following a run.** The run shows its status, events, values and usage. A held run offers **step**,
   **continue** and **stop**. A Wait offers **Approve** / **Refuse** or an answer field; when the Wait expects a
   structured record (for example a KernelBench handoff), the field takes the record as JSON. A reply the Wait does not
-  accept (one that cites the wrong digest or kernel) is reported as not accepted and the Wait stays open. **Rounds** lists the Loop
+  accept (one that cites the wrong digest or kernel) is reported as not accepted and the Wait stays open. A run that
+  is stopped, fails or is blocked while it waits closes its Waits: they no longer offer a reply. **Rounds** lists the Loop
   Rounds; pick one to fork the run from that Round with changed values (preview first). A fork can start before or
   after a Round, change a Loop value, a run input from that Round on (for example the goal) or a simulated reading
   that only the new run sees. Selecting a step inside a nested workflow offers the start of its outer Round instead.
@@ -3168,7 +3169,10 @@ which close with Escape.
   Enter adds a line; **Start run** or Ctrl/⌘+Enter starts a new run.
   **Answer** continues the existing run. The run's transcript, its
   questions (each with its own **Answer** box) and its result appear there; **operation …** on the result opens the
-  run on its last step. Approvals the run waits for are listed separately and are given in the run view, never from
+  run on its last step. A run that fails or is blocked shows that as its result too, with the error, and opens on the
+  step that failed. A run that was cancelled or ran out of budget between steps shows **open run** instead, which
+  opens it where it stopped. Once a run has ended, its questions close and their **Answer** boxes go away.
+  Approvals the run waits for are listed separately and are given in the run view, never from
   Interact. Switching side panel tabs or hiding the panel keeps the conversation, unsent message and unfinished answers.
   Unsent message text stays with its workflow while you look at other projects. If your access is removed,
   the tab clears what it showed. **Design Time** is shown but not available yet.

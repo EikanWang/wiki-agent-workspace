@@ -910,7 +910,9 @@ an audit record (who delivered what into which run, the inbox event and the runs
 is completed by its replay.
 
 A Wait whose `timeoutSeconds` (the core Approval and Clarification: 86400) passes takes its `timeout` route: the
-server checks every 30 seconds and drives the run on; a reply sent after that is refused (409 `wait_closed`).
+server checks every 30 seconds and drives the run on; a reply sent after that is refused (409 `wait_closed`). A run
+that ends while it waits (cancelled, failed or blocked) cancels its open Waits in the commit that ends it: the run's
+`waits` and `questions` no longer list them and a reply is refused (409 `wait_closed`).
 Continuing a debug run held at an Approval never approves it.
 
 **Usage** (`GET …/runs/{run}/usage`) gives, per metric, `[subtotal, covered, eligible, total]`: `eligible` attempts
@@ -1139,14 +1141,16 @@ resolution fences the answer and fails the run with `access_denied`.
 | `POST /messages[?wait=true]` | `{target, project, revision, port?, message, requestId, mode?, plan?, budget?, correctionOf?}` → 201 `{run, inputVersion, digest, origin, status}` |
 | `GET /runs/{run}/questions` | the open questions: wait, questionId, revision, subjectDigest, deadline, fields, prompt, turnsLeft |
 | `POST /runs/{run}/waits/{wait}/answers` | `{requestId, questionId, expectedWaitRevision, subjectDigest, answer: {text, attachmentRefs}}` → 202 receipt |
-| `GET /runs/{run}/transcript[?cut=N]` | message, question and answer items at their event cursors and the result with its End operation; reading sends nothing |
+| `GET /runs/{run}/transcript[?cut=N]` | message, question and answer items at their event cursors and the result with the operation that ended the run (its End, or the step that failed or blocked it; none when it stopped between steps) and that node's path; reading sends nothing |
 
 The Interaction Panel (`frontend/src/components/StudioInteractionPanel.tsx`, API `studioInteractionApi.ts`) is the
 **Interact** tab of the Designer's dock. It stays mounted across tab changes and dock collapse, preserving the
 conversation and in-progress answers. **Start run** creates a run; **Answer** continues one. The composer identifies the workflow and its frozen revisions (newest first; a selected older
 revision is never replaced by a newer one), Run Time as the only enabled target, the transcript of the current run,
 one answer box per open question and the run's other pending actions (an approval, with its grant) listed apart with
-no answer box. The result names its End operation and opens the run on that node. The unsent text is kept per store,
+no answer box; a run read as ended shows neither, even beside questions read just before its end. The result names its End operation and opens the run on that node; a failed or blocked run's result
+names the step that ended it and opens there (**open run** at the node where it stopped when no step ended it, e.g.
+cancelled or out of budget). The unsent text is kept per store,
 project and workflow (session storage): it survives switching projects and is never offered to another workflow. A
 refused refresh (403/404) clears the shown transcript and questions and stops refreshing.
 

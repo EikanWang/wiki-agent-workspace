@@ -544,13 +544,16 @@ def transcript(host: Any, actor: str, rid: str, cut: int | None = None) -> dict[
                               "text": json.loads(v["value"]).get("text") if v is not None else None,
                               "questionId": b.get("questionId"), "receipt": b.get("receipt"), "op": e["op"]})
     root = host.engine.load(rid) if runs.status_of(host, rid) != "launching" else None
-    end = next((e for e in reversed(evs) if e["run"] == rid and e["kind"] in ("end", "failed", "blocked")), None)
+    # the transition that ended the run: its End, or the step that failed or blocked it (no operation when it was
+    # stopped between steps: cancelled, out of budget, access removed), at its node's path on the canvas
+    end = next((e for e in reversed(evs) if e["run"] == rid and e["kind"] in ("end", "fail", "block")), None)
     result = None
     if end is not None and root is not None and root.status in runs.TERMINAL:
         got = runs.get_run(host, actor, rid)
         out = got["outputs"] or {}
         result = {"status": got["status"], "exitReason": got["exitReason"], "outputs": out.get("outputs", out),
-                  "op": end["op"], "cursor": end["cursor"], "node": end.get("node")}
+                  "op": end["op"], "cursor": end["cursor"],
+                  "node": runs._site(end.get("loop"), end["node"]) if end.get("node") else None}
     items.sort(key=lambda i: (i["cursor"], i.get("turn") or 0))
     return {"run": rid, "project": meta["project_id"], "revision": meta["root_rev"], "mode": meta["mode"],
             "cut": cut if cut is not None else (evs[-1]["cursor"] if evs else 0), "items": items, "result": result,

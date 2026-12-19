@@ -44,10 +44,10 @@ async function edit(call: Call, store: string, project: string, rev: string, cha
   return ok(call, "POST", `${S(store)}/drafts/${d.draft}/freeze`, { generation: u.generation, requestId: key("f") });
 }
 
-async function agent(call: Call, store: string, project: string, name: string, iface: unknown, skillText: string, provider = "provider.expr@1") {
+async function agent(call: Call, store: string, project: string, name: string, iface: unknown, skillText: string, provider = "provider.expr@1", settings: Record<string, unknown> = {}) {
   const root = (/^name:\s*(.+)$/m.exec(skillText) ?? /"name":"([^"]+)"/.exec(skillText))![1].trim();
   const sk = await component(call, store, project, "skill", `${name} skill`, { root, files: { "SKILL.md": { text: skillText } } });
-  const mo = await component(call, store, project, "model", `${name} model`, { provider, settings: {} });
+  const mo = await component(call, store, project, "model", `${name} model`, { provider, settings });
   const ag = await component(call, store, project, "agent", name, { interface: iface, instructions: `You are ${name}.`, model: mo.revision, skill: sk.revision, tools: [], policy: null });
   return ag.revision as string;
 }
@@ -299,6 +299,77 @@ test("Interaction Panel: an answer given while the panel reads the run is read a
   await expect(ip.getByTestId("as-ip-question")).toHaveCount(0);
   await expect(ip.getByTestId("as-ip-result")).toContainText("completed", { timeout: 20000 });
   expect(await page.evaluate(() => (window as unknown as { __most: number }).__most)).toBe(1);
+  expect(errs).toEqual([]);
+});
+
+test("Interaction Panel: a run that fails shows that as its result, linked to the step that failed", async ({ page }) => {
+  const { call, errs } = await login(page);
+  const store = key("ipfail").replace(/-/g, "");
+  const [project] = await stores(call, store, ["Intake"]);
+  // the interpreter's test double answers with a malformed proposal: the step fails (invalid_output)
+  const interp = await agent(call, store, project, "Interpret", INTERP_IFACE, INTERP_SKILL, "provider.intake-double@1", { malformed: true });
+  await component(call, store, project, "workflow", "Prepare task", prepareGraph(interp));
+  await openStudio(page, store);
+  const { wf, ip } = await messages(page, "Intake", "Prepare task");
+  await send(ip, REQUEST);
+  const result = ip.getByTestId("as-ip-result");
+  await expect(result).toContainText("failed (invalid_output)");
+  const [{ run: rid }] = await runsOf(call, store, project);
+  const fails = (await ok(call, "GET", `${S(store)}/runs/${rid}/events?after=0`)).events.filter((e: any) => e.run === rid && e.kind === "fail");
+  expect(fails).toHaveLength(1);
+  expect(fails[0].op).toBeTruthy();
+  const op = ip.getByTestId("as-ip-result-op");
+  await expect(op).toHaveText(`operation ${fails[0].op}`);
+  await expect(op).toHaveAttribute("data-cursor", String(fails[0].cursor));
+  await expect(op).toHaveAttribute("data-node", "Intake/Interpret"); // the step's path in its Loop
+  await expect(result.locator("pre")).toContainText("Intake/Interpret"); // the error names the step
+  await expect(ip.getByTestId("as-ip-question")).toHaveCount(0);
+  // the displayed result opens its run on the step that failed
+  await op.click();
+  await expect(wf).toHaveAttribute("data-selection", "run");
+  await expect(wf.getByTestId("as-tab-runs")).toHaveAttribute("aria-selected", "true");
+  await expect(wf.getByTestId("as-run")).toHaveAttribute("data-run", rid);
+  await expect(wf.getByTestId("as-run-status")).toHaveText("failed");
+  await expect(wf.getByTestId("as-run").locator('[data-testid="as-event"][data-kind="fail"]')).toHaveCount(1);
+  const ins = wf.getByTestId("ncv-replay-inspector");
+  await expect(ins).toHaveAttribute("data-node", "Intake/Interpret");
+  await expect(ins).toHaveAttribute("data-state", "failed");
+  expect(errs).toEqual([]);
+});
+
+test("Interaction Panel: a run cancelled while it waits for an answer shows that as its result", async ({ page }) => {
+  const { call, errs } = await login(page);
+  const store = key("ipstop").replace(/-/g, "");
+  const [project] = await stores(call, store, ["Intake"]);
+  const interp = await agent(call, store, project, "Interpret", INTERP_IFACE, INTERP_SKILL, "provider.intake-local@1");
+  await component(call, store, project, "workflow", "Prepare task", prepareGraph(interp));
+  await openStudio(page, store);
+  const { wf, ip } = await messages(page, "Intake", "Prepare task");
+  await send(ip, REQUEST);
+  await expect(ip.getByTestId("as-ip-question")).toHaveCount(1);
+  const [{ run: rid }] = await runsOf(call, store, project);
+  // from here on the panel's reads of the questions are answered as if read just before the end: beside the run read
+  // as ended they still offer nothing to answer
+  const asked = await ok(call, "GET", `${S(store)}/runs/${rid}/questions`);
+  expect(asked.questions).toHaveLength(1);
+  await page.route((u) => u.pathname === `/api/v1${S(store)}/runs/${rid}/questions`, (route) => route.fulfill({ json: asked }));
+  await ok(call, "POST", `${S(store)}/runs/${rid}/cancel`);
+  expect((await ok(call, "GET", `${S(store)}/runs/${rid}`)).waits).toEqual([]); // its end closed the wait
+  // ended between its steps, at no operation of its own: the result opens the run at the wait where it stopped
+  await expect(ip.getByTestId("as-ip-result")).toContainText("failed (cancelled)");
+  const open = ip.getByTestId("as-ip-result-op");
+  await expect(open).toHaveText("open run");
+  await expect(open).toHaveAttribute("data-op", "");
+  await expect(open).toHaveAttribute("data-node", "Intake/Ask");
+  await expect(ip.getByTestId("as-ip-question")).toHaveCount(0);
+  await expect(ip.getByTestId("as-ip-other")).toHaveCount(0);
+  await expect(ip.getByTestId("as-ip-t-question")).toHaveCount(1); // the conversation stays
+  await open.click();
+  await expect(wf).toHaveAttribute("data-selection", "run");
+  await expect(wf.getByTestId("as-tab-runs")).toHaveAttribute("aria-selected", "true");
+  await expect(wf.getByTestId("as-run")).toHaveAttribute("data-run", rid);
+  await expect(wf.getByTestId("as-run-status")).toHaveText("failed");
+  await expect(wf.getByTestId("ncv-replay-inspector")).toHaveAttribute("data-node", "Intake/Ask");
   expect(errs).toEqual([]);
 });
 

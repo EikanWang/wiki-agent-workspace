@@ -481,6 +481,92 @@ def test_rt01_each_send_is_one_run_with_the_exact_text_and_a_linked_result(lab, 
     assert len(set(rids)) == 3 and lab.count("run_meta") == 3
 
 
+def test_a_failed_blocked_or_cancelled_run_shows_its_result_at_the_step_that_ended_it(lab, texted):
+    """A run that ends without its End still has a result in the transcript: its status, exit reason and output
+    record, at the transition that ended it with that step's operation (none for a run stopped between steps) and
+    the step's path on the canvas (a node in a Loop under the Loop)."""
+    def shown(rid):
+        tr = interaction.transcript(lab.st.host, lab.st.actor, rid)
+        [last] = [e for e in lab.st.events(rid) if e["run"] == rid and e["kind"] in ("fail", "block")]
+        status, reason, out = lab.result(rid)
+        assert tr["result"] == {"status": status, "exitReason": reason, "outputs": out, "op": last["op"],
+                                "cursor": last["cursor"], "node": tr["result"]["node"]}
+        return tr["result"]
+
+    # a step fails: the interpreter's proposal is malformed
+    failed = shown(lab.send(lab.prepare(settings={"malformed": True}, provider=DOUBLE), COMPLETE)["run"])
+    assert (failed["status"], failed["exitReason"], failed["node"]) == ("failed", "invalid_output", "Intake/Interpret")
+    assert failed["op"] and failed["outputs"]["failedOperation"] == failed["op"]
+    # the root budget runs out before the End
+    blocked = shown(lab.send(texted, "Over budget", budget=1)["run"])
+    assert (blocked["status"], blocked["exitReason"], blocked["op"], blocked["node"]) == \
+        ("blocked", "root_budget_exhausted", None, "Out")
+    # cancelled while it waits for an answer
+    rid = lab.send(lab.prepare(), REQUEST)["run"]
+    assert lab.questions(rid)
+    runs.cancel(lab.st.host, lab.st.actor, rid)
+    cancelled = shown(rid)
+    assert (cancelled["status"], cancelled["exitReason"], cancelled["op"], cancelled["node"]) == \
+        ("failed", "cancelled", None, "Intake/Ask")
+
+
+def question_and_approval_graph(prepare):
+    """The intake child in one arm of a Fork and an approval Wait in the other: a question and an approval open in
+    the same run."""
+    return {"schemaVersion": 4, "registry": "studio@1", "entry": "Fork", "returns": ["completed"],
+            "data": {"request": {"type": "UserMessage", "input": "request"},
+                     "subject": {"type": "Text", "literal": "Publish the summary"},
+                     "opened": {"type": "ArmList"}, "arrived": {"type": "ArmList"}, "p_ready": {"type": "Boolean"},
+                     "p_result": {"type": "IntakeResult"}, "reviewer": {"type": "Text"}, "text": {"type": "Text"}},
+            "nodes": {
+                "Fork": {"kind": "fork", "arms": [{"id": "intake", "node": "Prepare"},
+                                                  {"id": "review", "node": "Approve"}],
+                         "out": {"openedArms": "opened"}, "join": "Join"},
+                "Prepare": {"kind": "workflowAgent", "workflow": ref(prepare), "in": {"request": "request"},
+                            "out": {"ready": "p_ready", "result": "p_result"},
+                            "next": {"completed": {"node": "Join"}, "partial": {"node": "Join"}}},
+                "Approve": {"kind": "wait", "handler": "core.approval@1", "in": {"subject": "subject"},
+                            "out": {"reviewer": "reviewer"},
+                            "next": {"approved": {"node": "Join"}, "refused": {"node": "Join"},
+                                     "timeout": {"node": "Join"}}},
+                "Join": {"kind": "join", "fork": "Fork", "in": {"ready": "p_ready"},
+                         "out": {"completedArms": "arrived"}, "next": {"done": {"node": "Out"}}},
+                "Out": {"kind": "end", "handler": "core.text-end@1", "in": {"text": "subject"},
+                        "out": {"text": "text"}}}}
+
+
+def test_a_run_that_ends_while_it_waits_offers_its_question_and_approval_no_more(lab):
+    """A run cancelled at a question, or blocked while it waits for an approval, closes what it waited for with its
+    end: nothing is offered as open any more and a late answer or approval is refused, never admitted."""
+    st = lab.st
+    # cancelled while it waits for an answer
+    rid = lab.send(lab.prepare(), REQUEST)["run"]
+    [q] = lab.questions(rid)
+    runs.cancel(st.host, st.actor, rid)
+    assert lab.questions(rid) == [] and runs.waits(st.host, st.actor, rid) == []
+    assert [w["status"] for w in lab.waits(rid)] == ["cancelled"]
+    expect(lambda: lab.answer(rid, ANSWER, q), 409, "wait_closed")
+    assert [t["kind"] for t in lab.turns(rid)] == ["message"]
+
+    # a question and an approval open together; the question's answer exhausts the budget: the child blocks and
+    # its caller with it, at the call that ended it, and the approval closes with the run
+    wf = st.freeze(st.draft("workflow", "Ask and approve", question_and_approval_graph(lab.prepare())))
+    probe = lab.send(wf, REQUEST)["run"]
+    assert len(lab.questions(probe)) == 1 and sorted(w["grant"] for w in runs.waits(st.host, st.actor, probe)) == \
+        ["answer", "approve"]
+    rid = lab.send(wf, REQUEST, budget=lab.charged(probe))["run"]
+    [approve] = [w for w in runs.waits(st.host, st.actor, rid) if w["grant"] == "approve"]
+    lab.answer(rid, ANSWER)
+    assert lab.result(rid)[:2] == ("blocked", "root_budget_exhausted")
+    assert runs.waits(st.host, st.actor, rid) == [] and "active" not in [w["status"] for w in lab.waits(rid)]
+    res = interaction.transcript(st.host, st.actor, rid)["result"]
+    assert (res["status"], res["exitReason"], res["node"]) == ("blocked", "root_budget_exhausted", "Prepare")
+    assert res["op"] == lab.children(rid, "Prepare")[0].call_key
+    expect(lambda: asyncio.run(runs.reply(st.host, st.actor, rid, {"wait": approve["wait"], "value": True,
+                                                                     "requestId": st.key("ok")})),
+           409, "wait_closed")
+
+
 def test_rt02_invalid_entries_enqueue_nothing_and_valid_content_is_frozen(lab, texted):
     st = lab.st
     before = (lab.count("run_meta"), lab.count("input_version"), lab.count("dispatch_record"))

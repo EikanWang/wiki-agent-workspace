@@ -872,16 +872,23 @@ class Engine:
 
     def _terminal(self, run: RunView, status: str, reason: str, message: str, op_id: str | None = None,
                   extra: dict[str, Any] | None = None, rows: list[Any] | None = None) -> None:
-        """An engine-level terminal path (§7.3): an uncertain external write, an executor or handler error."""
+        """An engine-level terminal path (§7.3): an uncertain external write, an executor or handler error. The
+        run's open waits are cancelled with it (a run stopped while it waits, or another arm's wait): an ended run
+        takes no reply."""
         out = {"status": status, "exitReason": reason, "error": message[:4000], "lastVerifiedState": run.state,
                "failedOperation": op_id, **(extra or {})}
+
+        def close_waits(s: Any) -> None:
+            for w in s.scalars(select(WfWait).where(WfWait.run_id == run.id, WfWait.status == "active")):
+                w.status, w.resolved_at = "cancelled", utcnow()
+
         self._commit(run, values=dict(status=status, exit_reason=reason, error_code=reason, error=message[:4000],
                                       finished_at=utcnow(), output_json=_dumps(out)),
                      transitions=[dict(kind="fail" if status == "failed" else "block", loop_node=run.loop,
                                        iteration=run.iteration, node=run.node, attempt=run.attempt, op_id=op_id,
                                        outcome=reason, note=message[:4000],
                                        decision_json=_dumps(extra) if extra else None)],
-                     op=(op_id, "failed", None) if op_id else None, rows=rows)
+                     op=(op_id, "failed", None) if op_id else None, rows=rows, hook=close_waits)
 
     def _fail(self, run: RunView, code: str, message: str, op_id: str | None = None, status: str = "failed") -> None:
         self._terminal(run, status, code, message, op_id)

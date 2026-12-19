@@ -183,17 +183,19 @@ export function StudioInteractionPanel({ store, project, workflow, revisions, sc
   }, [clear]);
 
   // the run and its questions are read before its transcript: a run read as ended is shown with a transcript read
-  // after its end, so with its result (read together, the transcript could be one from before the end). A read that
-  // returns after the panel moved on (another run, or closed: `live` false) changes nothing.
+  // after its end, so with its result (read together, the transcript could be one from before the end), and with
+  // nothing left to answer (the questions read alongside could be from before the end). A read that returns after
+  // the panel moved on (another run, or closed: `live` false) changes nothing.
   const refresh = useCallback(async (rid: string, live: () => boolean) => {
     try {
       const [v, qs] = await Promise.all([runView(store, rid), openQuestions(store, rid)]);
       const t = await transcript(store, rid);
       if (!live()) return "gone";
+      const ended = TERMINAL.has(v.status);
       setTr(t);
-      setQuestions(qs);
+      setQuestions(ended ? [] : qs);
       const asked = new Set(qs.map((q) => q.wait));
-      setOthers((v.waits ?? []).filter((w) => !asked.has(w.wait)));
+      setOthers(ended ? [] : (v.waits ?? []).filter((w) => !asked.has(w.wait)));
       return v.status;
     } catch (e) {
       if (!live()) return "gone";
@@ -251,7 +253,8 @@ export function StudioInteractionPanel({ store, project, workflow, revisions, sc
         {tr?.result && (
           <div className="as-ip-item as-ip-result" data-testid="as-ip-result">
             <b className="small">Result</b> {tr.result.status}{tr.result.exitReason ? ` (${tr.result.exitReason})` : ""}{" "}
-            <button className="btn small" onClick={() => onOpenRun?.(tr.run, tr.result!.op, tr.result!.cursor, tr.result!.node)} data-testid="as-ip-result-op" data-op={tr.result.op} data-cursor={tr.result.cursor} data-node={tr.result.node ?? ""}>operation {tr.result.op}</button>
+            {/* a run stopped between its steps (cancelled, out of budget, access removed) ended at no operation */}
+            <button className="btn small" onClick={() => onOpenRun?.(tr.run, tr.result!.op ?? undefined, tr.result!.cursor, tr.result!.node)} data-testid="as-ip-result-op" data-op={tr.result.op ?? ""} data-cursor={tr.result.cursor} data-node={tr.result.node ?? ""}>{tr.result.op ? `operation ${tr.result.op}` : "open run"}</button>
             <pre className="as-pre">{JSON.stringify(tr.result.outputs, null, 2)}</pre>
           </div>
         )}
