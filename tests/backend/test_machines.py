@@ -504,7 +504,9 @@ def sshd(tmp_path):
     os.chmod(d / "authorized_keys", 0o600)
     port = _free_port()
     (d / "sshd_config").write_text(
-        f"Port {port}\nListenAddress 127.0.0.1\nHostKey {d / 'host_key'}\nPidFile {d / 'sshd.pid'}\n"
+        # ::1 too: where localhost resolves to ::1 first (GitHub's runners), ssh falls back to 127.0.0.1 but
+        # ssh-keyscan does not (it finds no keys); without IPv6 sshd still listens on 127.0.0.1
+        f"Port {port}\nListenAddress 127.0.0.1\nListenAddress ::1\nHostKey {d / 'host_key'}\nPidFile {d / 'sshd.pid'}\n"
         f"AuthorizedKeysFile {d / 'authorized_keys'}\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n"
         "UsePAM no\nStrictModes no\nAllowTcpForwarding yes\nPermitUserEnvironment no\nMaxStartups 100:30:200\n"
         # many short connections from one address in a row (host-key refusals, keyscans): no penalty box
